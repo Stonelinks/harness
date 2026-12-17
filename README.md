@@ -79,7 +79,7 @@ func main() {
 }
 ```
 
-Go records the selected commit in your module. Registry lookups work offline. To run an ACP turn, put the provider executable on PATH. Claude and Codex also use the adapters in the checkout’s `dist/bin` directory. The request accepts a context through `ACPPrompt`, an `OnUpdate` callback for streaming, an `Approve` callback for permission requests, and an optional transport. The reply includes the provider's session ID.
+To match a CLI checkout, use its Git commit hash in place of `main`. Go records the resolved version in `go.mod`. Registry lookups work offline. To run an ACP turn, put the provider executable on PATH. Claude and Codex also use the adapters in the checkout’s `dist/bin` directory. The request accepts a context through `ACPPrompt`, an `OnUpdate` callback for streaming, an `Approve` callback for permission requests, and an optional transport. The reply includes the provider's session ID.
 
 ## Development
 
