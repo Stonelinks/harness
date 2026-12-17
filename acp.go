@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"slices"
 	"sort"
 	"sync"
 	"syscall"
@@ -54,6 +55,13 @@ func ACPCommand(harnessID string) (argv, env []string, err error) {
 	}
 	adapter, ok := acpAdapters[id]
 	if !ok {
+		if reg, _, err := Load(LoadOptions{}); err == nil && reg.Agent(id) != nil {
+			argv := slices.Clone(reg.Agent(id).ACP)
+			if argv[0], err = exec.LookPath(argv[0]); err != nil {
+				return nil, nil, fmt.Errorf("%s: %w", id, ErrNotInstalled)
+			}
+			return argv, nil, nil
+		}
 		return nil, nil, fmt.Errorf("%s has no ACP server here yet", harnessID)
 	}
 	bin, err := exec.LookPath(ResolveCommand(adapter.bin))

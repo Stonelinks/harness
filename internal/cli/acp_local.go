@@ -55,6 +55,25 @@ func (c Config) ACPPrompt(ctx context.Context, req harness.ACPRequest) (string, 
 	return start.Session.Id, reply, err
 }
 
+// AgentTurn runs one turn of a registry agent over ACP in this process,
+// recorded in history. A nil session starts a conversation; one from
+// SavedSession continues it. yolo approves what the agent asks.
+func AgentTurn(ctx context.Context, session *pb.Session, res harness.Resolution, dir, prompt string, yolo bool, observe func(*pb.Update)) (string, harness.ACPReply, error) {
+	start := &pb.Start{Session: session, Prompt: prompt}
+	if session == nil {
+		dir, err := filepath.Abs(dir)
+		if err != nil {
+			return "", harness.ACPReply{}, err
+		}
+		start = newTurn(res, dir, prompt, yolo)
+	}
+	yolo = start.Session.Yolo
+	reply, err := recordTurn(ctx, start, session != nil, observe, func(emit emitUpdate) (acp.StopReason, error) {
+		return driveACP(ctx, start, harness.ACPRequest{Approve: func(string) bool { return yolo }}, emit)
+	})
+	return start.Session.Id, reply, err
+}
+
 // RecallServer is the MCP server that gives an agent the recall tool over this
 // configuration's bank: the installed harness CLI, which serves it.
 func (c Config) RecallServer() (harness.Server, error) {

@@ -47,6 +47,16 @@ Local delegation needs no setup: runs, resumes and delegations start one backgro
 
 The CLI stores session history, unredacted transcripts and remembered SSH destinations in `~/.local/share/harness/history.db`. Native resume uses the provider's original transcript and working directory. The CLI delivers every harness's conversations to one bank in a local Hindsight service, and gives each agent a `recall` tool that searches it, so a harness can use what another one learned. Agents learn what harness offers from a guide it generates from its own help text, tier table and tool list: `harness skill` prints it, every run keeps it installed as the `harness` skill of each agent CLI, and the same server gives it to agents as a `guide` tool. A delegated agent recalls from the memory of the machine that delegated, wherever it runs. Antigravity takes per-run tools only when delegated to, so run `harness mcp install` once to save the harness tools in its own configuration. Runs, resumes and delegations refuse to start while Hindsight is unreachable; set `HARNESS_MEMORY_OPTIONAL=1` to start anyway. `HARNESS_MEMORY_BANK` names another bank by URL, or is `off` for no upload, no recall tool and no check.
 
+### Other agents
+
+Anything that serves ACP on its standard streams can be driven like a harness: a chat bot, a service, another program's agent. List such agents in a JSON file and name it in `HARNESS_AGENTS`:
+
+```json
+{ "agents": [{ "id": "helpdesk", "label": "Helpdesk bot", "acp": ["helpdesk-acp", "--team", "support"] }] }
+```
+
+`harness helpdesk "Is the VPN down?"` then runs one turn and records it, `harness --continue <session> "And now?"` continues it, and `harness delegate helpdesk "…"` reaches it from another agent. An agent chooses its own model, so a tier is accepted and ignored, and it has no TUI. It is left out of `harness tiers`, `harness check` and the random pick. Delegation goes through the daemon, which knows the agents only when it was started with the same `HARNESS_AGENTS`. On a remote machine the agent's command has to be installed there. In Go, `Registry.Agent`, `Registry.Resolve` and `ACPCommand` treat an agent's id like a harness id, so `ACPPrompt` and `OpenACPSession` take it unchanged.
+
 ## Use the Go module
 
 ```sh

@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/Stonelinks/harness"
 	"github.com/Stonelinks/harness/internal/cli"
 	"golang.org/x/term"
 )
@@ -19,6 +20,15 @@ import (
 func resume(id, prompt string, safe bool) error {
 	if err := prepare(context.Background()); err != nil {
 		return err
+	}
+	// A registry agent has no CLI of its own to reopen: its turns go over ACP.
+	if reg, _, err := harness.Load(harness.LoadOptions{}); err == nil && len(reg.Agents) > 0 {
+		if session, err := cli.SavedSession(id, safe); err == nil && reg.Agent(session.Provider) != nil {
+			if prompt == "" {
+				return usageErr("%s is an agent with no TUI: give it a prompt", session.Provider)
+			}
+			return agentTurn(session, harness.Resolution{}, prompt, false, os.Stderr)
+		}
 	}
 	ensureDaemon(os.Stderr)
 	code, err := cli.Resume(id, prompt, safe)

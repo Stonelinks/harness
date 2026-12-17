@@ -28,6 +28,9 @@ const (
 	// RegistryEnv names a registry file that takes priority over the cache
 	// and the embedded copy.
 	RegistryEnv = "HARNESS_REGISTRY"
+	// AgentsEnv names a JSON file, {"agents": [...]}, whose agents are added
+	// to whichever registry Load returns.
+	AgentsEnv = "HARNESS_AGENTS"
 )
 
 // Tiers is the ladder, lowest first.
@@ -37,6 +40,17 @@ var Tiers = []string{"easy", "medium", "hard", "max"}
 type Registry struct {
 	Revision  string    `json:"_revision,omitempty"`
 	Harnesses []Harness `json:"harnesses"`
+	Agents    []Agent   `json:"agents,omitempty"`
+}
+
+// Agent is anything that serves the Agent Client Protocol on its standard
+// streams and is not one of the harness CLIs: a bot, a service, another
+// program's agent. It is driven over ACP like a harness. It has no tiers, no
+// models and no TUI, and runs wherever its command is installed.
+type Agent struct {
+	ID    string   `json:"id"`
+	Label string   `json:"label,omitempty"`
+	ACP   []string `json:"acp"` // the command line of its ACP server
 }
 
 // Harness is one agent CLI.
@@ -129,7 +143,24 @@ func Parse(data []byte) (*Registry, error) {
 			}
 		}
 	}
-	return &r, nil
+	return &r, r.checkAgents()
+}
+
+func (r *Registry) checkAgents() error {
+	seen := map[string]bool{}
+	for _, h := range r.Harnesses {
+		seen[h.ID] = true
+	}
+	for _, a := range r.Agents {
+		if a.ID == "" || len(a.ACP) == 0 || a.ACP[0] == "" {
+			return fmt.Errorf("registry: agent %q needs an id and an acp command", a.ID)
+		}
+		if seen[a.ID] || harnessAliases[a.ID] != "" {
+			return fmt.Errorf("registry: agent %s has the name of a harness or of another agent", a.ID)
+		}
+		seen[a.ID] = true
+	}
+	return nil
 }
 
 // Embedded returns the registry compiled into the binary.
@@ -142,8 +173,32 @@ func Embedded() *Registry {
 }
 
 // Load returns the registry from, in order: opts.File (or $HARNESS_REGISTRY),
-// the cache a Refresh wrote, or the embedded copy. It never uses the network.
+// the cache a Refresh wrote, or the embedded copy, with the agents of
+// $HARNESS_AGENTS added. It never uses the network.
 func Load(opts LoadOptions) (*Registry, Source, error) {
+	r, src, err := load(opts)
+	file := os.Getenv(AgentsEnv)
+	if err != nil || file == "" {
+		return r, src, err
+	}
+	data, err := os.ReadFile(file) //nolint:gosec // the agents file the caller named
+	if err != nil {
+		return nil, Source{}, err
+	}
+	var extra struct {
+		Agents []Agent `json:"agents"`
+	}
+	if err := json.Unmarshal(data, &extra); err != nil {
+		return nil, Source{}, fmt.Errorf("%s: %w", file, err)
+	}
+	r.Agents = append(r.Agents, extra.Agents...)
+	if err := r.checkAgents(); err != nil {
+		return nil, Source{}, fmt.Errorf("%s: %w", file, err)
+	}
+	return r, src, nil
+}
+
+func load(opts LoadOptions) (*Registry, Source, error) {
 	file := opts.File
 	if file == "" {
 		file = os.Getenv(RegistryEnv)

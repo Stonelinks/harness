@@ -25,7 +25,11 @@ import (
 // ServedIDs lists the installed harnesses with a local ACP adapter.
 func servedIDs(r *harness.Registry) []string {
 	var ids []string
-	for _, id := range r.InstalledIDs() {
+	ready := r.InstalledIDs()
+	for _, a := range r.Agents {
+		ready = append(ready, a.ID)
+	}
+	for _, id := range ready {
 		if _, _, err := harness.ACPCommand(id); err == nil {
 			ids = append(ids, id)
 		}

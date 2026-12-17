@@ -60,6 +60,16 @@ func (r *Registry) Harness(id string) (*Harness, error) {
 	return nil, fmt.Errorf("unknown harness %q; one of: %s", id, strings.Join(r.IDs(), ", "))
 }
 
+// Agent finds an agent by id, or returns nil.
+func (r *Registry) Agent(id string) *Agent {
+	for i := range r.Agents {
+		if r.Agents[i].ID == id {
+			return &r.Agents[i]
+		}
+	}
+	return nil
+}
+
 // HasModel reports whether id is one of the harness's explicit models.
 func (h *Harness) HasModel(id string) bool {
 	for _, m := range h.Models {
@@ -81,6 +91,14 @@ type Resolution struct {
 // Resolve turns a tier, an old tier name or an explicit model id into a model
 // and effort for the harness.
 func (r *Registry) Resolve(harnessID, pin string) (Resolution, error) {
+	if a := r.Agent(harnessID); a != nil {
+		// An agent picks its own model, so any tier means the agent as it is.
+		tier, ok := CanonicalTier(pin)
+		if !ok {
+			return Resolution{}, fmt.Errorf("%s: %q is not a tier (%s); an agent has no models to pin", a.ID, pin, strings.Join(Tiers, ", "))
+		}
+		return Resolution{Harness: a.ID, Tier: tier}, nil
+	}
 	h, err := r.Harness(harnessID)
 	if err != nil {
 		return Resolution{}, err

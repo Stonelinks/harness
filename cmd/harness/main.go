@@ -9,11 +9,14 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"runtime/debug"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/Stonelinks/harness"
+	pb "github.com/Stonelinks/harness/harness/v1"
 	"github.com/Stonelinks/harness/internal/cli"
 )
 
@@ -81,6 +84,11 @@ const usage = `harness - one command for every agent CLI, at one tier ladder (ea
 
 Tiers: easy, medium, hard, max (old names haiku, sonnet, opus, fable work too). Harnesses: claude, codex, kimi, antigravity (alias: agy).
 The registry is compiled in; $HARNESS_REGISTRY names a file to use instead, and tiers --refresh caches the published one.
+
+Agents: $HARNESS_AGENTS names a JSON file, {"agents": [{"id": "name", "acp": ["command", "arg"]}]}, of other programs
+that serve ACP on their standard streams, such as a bot. An agent takes a prompt wherever a harness does (run,
+--continue, delegate) and ignores the tier. It has no TUI, and delegating to one needs the daemon started with
+the same $HARNESS_AGENTS.
 
 Memory: turns are saved to, and recalled from, a Hindsight bank on this machine. $HARNESS_MEMORY_BANK names
 another bank by URL, or is "off" for none. Runs, resumes and delegations refuse to start while the bank is
@@ -304,7 +312,7 @@ func parseRun(reg *harness.Registry, args []string) (runArgs, error) {
 			rest = append(rest, a)
 		}
 	}
-	if len(rest) > 0 && slices.Contains(reg.IDs(), harness.CanonicalID(rest[0])) {
+	if len(rest) > 0 && (slices.Contains(reg.IDs(), harness.CanonicalID(rest[0])) || reg.Agent(rest[0]) != nil) {
 		out.harness, rest = harness.CanonicalID(rest[0]), rest[1:]
 	}
 	if len(rest) > 0 {
@@ -365,6 +373,12 @@ func cmdRun(args []string, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if reg.Agent(res.Harness) != nil {
+		if a.tui {
+			return usageErr("%s is an agent with no TUI: give it a prompt", res.Harness)
+		}
+		return agentTurn(nil, res, a.prompt, a.yolo, stderr)
+	}
 	note := fmt.Sprintf("harness: %s %s -> ", res.Harness, a.pin)
 	if res.Model == "" {
 		note += "(fixed model)"
@@ -406,6 +420,23 @@ func cmdRun(args []string, stderr io.Writer) error {
 	}
 	if code != 0 {
 		return &exit{code: code}
+	}
+	return nil
+}
+
+// agentTurn prints one turn of a registry agent, new or continued.
+func agentTurn(session *pb.Session, res harness.Resolution, prompt string, yolo bool, stderr io.Writer) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	id, _, err := cli.AgentTurn(ctx, session, res, ".", prompt, yolo, func(u *pb.Update) {
+		if u.Append != nil {
+			sayf(os.Stdout, "%s", u.Append.Body)
+		}
+	})
+	sayln(os.Stdout)
+	saySession(stderr, id)
+	if err != nil {
+		return &exit{code: 1, msg: err.Error()}
 	}
 	return nil
 }

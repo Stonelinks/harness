@@ -506,3 +506,29 @@ func TestRun(t *testing.T) {
 		t.Error("missing binary: want an error")
 	}
 }
+
+func TestAgents(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "agents.json")
+	write := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(file, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv(AgentsEnv, file)
+	t.Setenv(RegistryEnv, "")
+	write(`{"agents":[{"id":"bot","acp":["sh","-c","true"]}]}`)
+	reg, _, err := Load(LoadOptions{CacheDir: t.TempDir()})
+	if err != nil || reg.Agent("bot") == nil || len(reg.Harnesses) != len(Embedded().Harnesses) {
+		t.Fatalf("Load = %+v, %v", reg, err)
+	}
+	if argv, _, err := ACPCommand("bot"); err != nil || len(argv) != 3 || !filepath.IsAbs(argv[0]) {
+		t.Fatalf("ACPCommand = %q, %v", argv, err)
+	}
+	for _, bad := range []string{`{"agents":[{"id":"claude","acp":["x"]}]}`, `{"agents":[{"id":"agy","acp":["x"]}]}`, `{"agents":[{"id":"bot"}]}`, `{"agents":[{"id":"b","acp":["x"]},{"id":"b","acp":["x"]}]}`} {
+		write(bad)
+		if _, _, err := Load(LoadOptions{CacheDir: t.TempDir()}); err == nil {
+			t.Errorf("Load accepted %s", bad)
+		}
+	}
+}

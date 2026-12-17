@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Stonelinks/harness"
+	pb "github.com/Stonelinks/harness/harness/v1"
 	acp "github.com/coder/acp-go-sdk"
 )
 
@@ -482,5 +483,47 @@ func TestCheckFixtures(t *testing.T) {
 		if _, ok := observers[id]; !ok {
 			t.Errorf("no observer for %s", id)
 		}
+	}
+}
+
+// A registry agent is driven over ACP like a harness, new and continued.
+func TestAgentTurn(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(MemoryBankEnv, "off")
+	t.Setenv("HARNESS_TEST_HELPER", "acp")
+	agents := filepath.Join(t.TempDir(), "agents.json")
+	entry, _ := json.Marshal(map[string]any{"agents": []map[string]any{{"id": "fake-bot", "acp": []string{os.Args[0], "-test.run=TestHelperProcess"}}}})
+	if err := os.WriteFile(agents, entry, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(harness.AgentsEnv, agents)
+	reg, _, err := harness.Load(harness.LoadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := reg.Resolve("fake-bot", "easy")
+	if err != nil || res.Model != "" {
+		t.Fatalf("Resolve = %+v, %v", res, err)
+	}
+	if _, err := reg.Resolve("fake-bot", "some-model"); err == nil {
+		t.Fatal("an agent took a model pin")
+	}
+	var streamed strings.Builder
+	observe := func(u *pb.Update) {
+		if u.Append != nil {
+			streamed.WriteString(u.Append.Body)
+		}
+	}
+	id, reply, err := AgentTurn(t.Context(), nil, res, t.TempDir(), "go", true, observe)
+	if err != nil || reply.Session != "s1" || reply.Text == "" || streamed.String() != reply.Text {
+		t.Fatalf("AgentTurn = %q, %+v, %v, streamed %q", id, reply, err, streamed.String())
+	}
+	session, err := SavedSession(id, false)
+	if err != nil || session.Provider != "fake-bot" || session.Native != "s1" {
+		t.Fatalf("SavedSession = %+v, %v", session, err)
+	}
+	// The helper exits 3 unless the continued turn resumes session s1.
+	if _, reply, err = AgentTurn(t.Context(), session, harness.Resolution{}, "", "again", false, nil); err != nil || reply.Text == "" {
+		t.Fatalf("continued AgentTurn = %+v, %v", reply, err)
 	}
 }
