@@ -1,0 +1,269 @@
+package harness_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Stonelinks/harness"
+	wire "github.com/Stonelinks/harness/acp"
+	acp "github.com/coder/acp-go-sdk"
+)
+
+type hookedConn struct{ net.Conn }
+
+func (c hookedConn) Connect(context.Context, string) (io.ReadWriteCloser, error) { return c.Conn, nil }
+
+type packet struct {
+	ID     json.RawMessage
+	Method string
+	Params json.RawMessage
+	Result json.RawMessage
+	Error  *wire.Error
+}
+
+type peer struct {
+	t   *testing.T
+	in  *json.Decoder
+	out io.Writer
+}
+
+func scripted(t *testing.T, script func(peer)) harness.Transport {
+	t.Helper()
+	client, agent := net.Pipe()
+	if err := agent.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer func() { _ = agent.Close() }()
+		script(peer{t, json.NewDecoder(agent), agent})
+	}()
+	t.Cleanup(func() {
+		_ = client.Close()
+		_ = agent.Close()
+		<-done
+	})
+	return hookedConn{client}
+}
+
+func (p peer) read(method string) packet {
+	p.t.Helper()
+	var f packet
+	if err := p.in.Decode(&f); err != nil || f.Method != method {
+		p.t.Errorf("reading %q: got %+v, err %v", method, f, err)
+	}
+	return f
+}
+
+func (p peer) send(format string, args ...any) {
+	p.t.Helper()
+	if _, err := fmt.Fprintf(p.out, format+"\n", args...); err != nil {
+		p.t.Error(err)
+	}
+}
+
+func (p peer) respond(f packet, raw string) {
+	p.send(`{"id":%s,"result":%s}`, f.ID, raw)
+}
+
+func (p peer) handshake(resume bool) {
+	p.respond(p.read("initialize"), `{"protocolVersion":1,"adapterField":123}`)
+	if resume {
+		f := p.read("session/resume")
+		if !strings.Contains(string(f.Params), `"sessionId":"s"`) {
+			p.t.Errorf("resume params = %s", f.Params)
+		}
+		p.respond(f, `{"actualModel":"reported"}`)
+		return
+	}
+	p.respond(p.read("session/new"), `{"sessionId":"s"}`)
+}
+
+func (p peer) update(id, text string) {
+	p.send(`{"method":"session/update","params":{"sessionId":%q,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":%q},"providerField":4}}}`, id, text)
+}
+
+func (p peer) permission(id, want string) {
+	p.send(`{"id":"perm","method":"session/request_permission","params":{"sessionId":%q,"toolCall":{"toolCallId":"t","rawInput":{"command":"inspect"}},"options":[{"kind":"allow_once","optionId":"yes"},{"kind":"reject_once","optionId":"no"}]}}`, id)
+	f := p.read("")
+	if string(f.ID) != `"perm"` || !strings.Contains(string(f.Result), `"optionId":"`+want+`"`) {
+		p.t.Errorf("permission for %s = %s, err %v", id, f.Result, f.Error)
+	}
+}
+
+func TestReusableACPSession(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	var events []string
+	opts := harness.ACPSessionOptions{
+		Harness: "fixture", ResumeID: "s",
+		Via: scripted(t, func(p peer) {
+			p.handshake(true)
+			first := p.read("session/prompt")
+			p.update("other", "foreign")
+			p.permission("other", "no")
+			p.update("s", "one")
+			p.permission("s", "yes")
+			p.send(`{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"future_usage","actualCost":12}}}`)
+			p.respond(first, `{"stopReason":"end_turn","usage":{"output":42}}`)
+			second := p.read("session/prompt")
+			p.update("s", "two")
+			p.respond(second, `{"stopReason":"max_tokens"}`)
+		}),
+		OnRawUpdate: func(raw json.RawMessage) error {
+			switch {
+			case strings.Contains(string(raw), `"providerField":4`):
+				events = append(events, "raw")
+			case strings.Contains(string(raw), `"actualCost":12`):
+				events = append(events, "cost")
+			default:
+				t.Errorf("unexpected raw update %s", raw)
+			}
+			return nil
+		},
+		OnUpdate: func(u acp.SessionUpdate) {
+			if chunk := u.AgentMessageChunk; chunk != nil {
+				events = append(events, chunk.Content.Text.Text)
+			}
+		},
+		RequestPermission: func(_ context.Context, r acp.RequestPermissionRequest) acp.RequestPermissionOutcome {
+			events = append(events, "tool "+string(r.ToolCall.ToolCallId))
+			return acp.NewRequestPermissionOutcomeSelected("yes")
+		},
+	}
+	s, err := harness.OpenACPSession(t.Context(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	if s.ID != "s" || string(s.OpenResult) != `{"actualModel":"reported"}` || !strings.Contains(string(s.InitializeResult), "adapterField") {
+		t.Fatalf("open = %q, %s, %s", s.ID, s.InitializeResult, s.OpenResult)
+	}
+	first, err := s.Prompt(t.Context(), "first")
+	if err != nil || first.Text != "one" || first.StopReason != acp.StopReasonEndTurn || !strings.Contains(string(first.Raw), `"output":42`) {
+		t.Fatalf("first turn = %+v, %v", first, err)
+	}
+	second, err := s.Prompt(t.Context(), "second")
+	if err != nil || second.Text != "two" || second.StopReason != acp.StopReasonMaxTokens {
+		t.Fatalf("second turn = %+v, %v", second, err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(events, []string{"raw", "one", "tool t", "cost", "raw", "two"}) {
+		t.Errorf("callbacks = %v", events)
+	}
+	if _, err := s.Prompt(t.Context(), "closed"); !errors.Is(err, wire.ErrClosed) {
+		t.Errorf("prompt after Close = %v", err)
+	}
+	if files, err := os.ReadDir(home); err != nil || len(files) != 0 {
+		t.Errorf("session wrote to HOME: %v, %v", files, err)
+	}
+}
+
+func TestACPSessionSteerAndCancel(t *testing.T) {
+	active := make(chan struct{})
+	s, err := harness.OpenACPSession(t.Context(), harness.ACPSessionOptions{Via: scripted(t, func(p peer) {
+		p.handshake(false)
+		first := p.read("session/prompt")
+		p.permission("s", "no")
+		close(active)
+		p.respond(p.read("_session/steering"), `{"outcome":"injected"}`)
+		f := p.read("session/cancel")
+		if len(f.ID) != 0 {
+			t.Errorf("cancel carried an id: %s", f.ID)
+		}
+		p.respond(first, `{"stopReason":"cancelled"}`)
+		p.respond(p.read("session/prompt"), `{"stopReason":"end_turn"}`)
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	done := make(chan error, 1)
+	go func() {
+		result, err := s.Prompt(t.Context(), "first")
+		if err == nil && result.StopReason != acp.StopReasonCancelled {
+			err = fmt.Errorf("cancelled turn = %+v", result)
+		}
+		done <- err
+	}()
+	<-active
+	if _, err := s.Prompt(t.Context(), "overlap"); err == nil {
+		t.Fatal("accepted an overlapping prompt")
+	}
+	if out, err := s.Steer(t.Context(), "steer"); err != nil || out != "injected" {
+		t.Fatalf("steer = %q, %v", out, err)
+	}
+	if err := s.Cancel(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if turn, err := s.Prompt(t.Context(), "next"); err != nil || turn.StopReason != acp.StopReasonEndTurn {
+		t.Fatalf("prompt after cancellation = %+v, %v", turn, err)
+	}
+}
+
+func TestACPObserverErrors(t *testing.T) {
+	want := errors.New("observer failed")
+	for _, stage := range []string{"native", "prompt", "update"} {
+		t.Run(stage, func(t *testing.T) {
+			var seen []string
+			observe := func(s string) error {
+				seen = append(seen, s)
+				if s == stage {
+					return want
+				}
+				return nil
+			}
+			req := harness.ACPRequest{Via: scripted(t, func(p peer) {
+				p.handshake(false)
+				if stage == "update" {
+					p.read("session/prompt")
+					p.update("wrong", "foreign")
+					p.update("s", "accepted")
+				}
+			}), OnUpdate: func(acp.SessionUpdate) { t.Error("typed update after observer failure") }}
+			_, err := harness.DriveACP(t.Context(), req, harness.ACPObserver{
+				Native: func(string) error { return observe("native") },
+				Prompt: func() error { return observe("prompt") },
+				Update: func(json.RawMessage) error { return observe("update") },
+			})
+			calls := []string{"native", "prompt", "update"}
+			if !errors.Is(err, want) || !slices.Equal(seen, calls[:slices.Index(calls, stage)+1]) {
+				t.Fatalf("callbacks = %v, err %v", seen, err)
+			}
+		})
+	}
+}
+
+func TestACPPublicPackageDependencies(t *testing.T) {
+	const base = "github.com/Stonelinks/harness"
+	for _, pkg := range []string{base + "/acp", base} {
+		out, err := exec.Command("go", "list", "-deps", "-f", "{{if not .Standard}}{{.ImportPath}}{{end}}", pkg).CombinedOutput() //nolint:gosec // pkg is one of the two package paths listed here
+		if err != nil {
+			t.Fatalf("go list %s: %s, %v", pkg, out, err)
+		}
+		for _, dep := range strings.Fields(string(out)) {
+			if dep == pkg || dep == base+"/acp" {
+				continue
+			}
+			if pkg != base || strings.HasPrefix(dep, base+"/") || strings.Contains(dep, "sqlite") || strings.HasPrefix(dep, "google.golang.org/grpc") {
+				t.Errorf("%s pulls in %s", pkg, dep)
+			}
+		}
+	}
+}

@@ -86,18 +86,20 @@ func (c *Conn) Serve(r io.Reader, maxLine int, notify func(string, json.RawMessa
 		if len(line) > maxLine {
 			return bufio.ErrTooLong
 		}
-		var f frame
+		var f struct{ ID, Method, Params, Result, Error json.RawMessage }
 		if len(line) == 0 || json.Unmarshal(line, &f) != nil {
 			continue // some adapters interleave log lines with the protocol
 		}
 		switch {
-		case f.Method != "" && len(f.ID) > 0:
-			if err := c.answer(f, request); err != nil {
-				return err
-			}
-		case f.Method != "":
-			if notify != nil {
-				notify(f.Method, f.Params)
+		case f.Method != nil:
+			var method string
+			_ = json.Unmarshal(f.Method, &method)
+			if f.ID != nil {
+				if err := c.answer(frame{ID: f.ID, Method: method, Params: f.Params}, request); err != nil {
+					return err
+				}
+			} else if method != "" && notify != nil {
+				notify(method, f.Params)
 			}
 		default:
 			id, err := strconv.ParseInt(string(f.ID), 10, 64)
@@ -105,8 +107,12 @@ func (c *Conn) Serve(r io.Reader, maxLine int, notify func(string, json.RawMessa
 				continue
 			}
 			rep := reply{result: f.Result}
-			if f.Error != nil {
-				rep.err = f.Error
+			if f.Error != nil && string(f.Error) != "null" {
+				var rpcErr Error
+				rep.err = json.Unmarshal(f.Error, &rpcErr)
+				if rep.err == nil {
+					rep.err = &rpcErr
+				}
 			} else if f.Result == nil {
 				rep.err = errors.New("acp: response missing result or error")
 			}
@@ -122,6 +128,8 @@ func (c *Conn) answer(f frame, request func(string, json.RawMessage) (any, *Erro
 	case f.ID[0] == '{' || f.ID[0] == '[' || f.ID[0] == 't' || f.ID[0] == 'f':
 		out.ID = json.RawMessage("null")
 		out.Error = &Error{Code: -32600, Message: "invalid request id"}
+	case f.Method == "":
+		out.Error = &Error{Code: -32600, Message: "invalid request method"}
 	case request == nil:
 		out.Error = MethodNotFound(f.Method)
 	case len(f.Params) > 0 && f.Params[0] != '{' && f.Params[0] != '[' && string(f.Params) != "null":

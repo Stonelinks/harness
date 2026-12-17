@@ -6,20 +6,18 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"os/exec"
-	"path/filepath"
 	"sort"
-	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
+	wire "github.com/Stonelinks/harness/acp"
 	acp "github.com/coder/acp-go-sdk"
 )
 
 // Transport opens an Agent Client Protocol connection to a harness, wherever
 // it runs. What comes back is the agent's JSON-RPC stream, one message a line.
+// Closing the stream must interrupt outstanding reads and writes.
 type Transport interface {
 	Connect(ctx context.Context, harness string) (io.ReadWriteCloser, error)
 }
@@ -68,7 +66,7 @@ func ACPCommand(harnessID string) (argv, env []string, err error) {
 	return []string{bin}, []string{adapter.cliEnv + "=" + cli}, nil
 }
 
-// Connect implements Transport. Closing the connection kills the agent.
+// Connect implements Transport. Closing the connection ends and reaps the agent.
 func (l Local) Connect(ctx context.Context, harnessID string) (io.ReadWriteCloser, error) {
 	argv := l.Argv
 	var env []string
@@ -78,7 +76,13 @@ func (l Local) Connect(ctx context.Context, harnessID string) (io.ReadWriteClose
 			return nil, err
 		}
 	}
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) //nolint:gosec // running the caller's agent is the point
+	if len(argv) == 0 {
+		return nil, errors.New("empty ACP command")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	cmd := exec.Command(argv[0], argv[1:]...) //nolint:gosec // running the caller's agent is the point
 	cmd.Dir, cmd.Env = l.Dir, l.Env
 	if env != nil {
 		cmd.Env = append(cmd.Environ(), env...)
@@ -86,35 +90,80 @@ func (l Local) Connect(ctx context.Context, harnessID string) (io.ReadWriteClose
 	if id, ok := ctx.Value(sessionContextKey{}).(string); ok {
 		cmd.Env = append(cmd.Environ(), sessionEnv+"="+id)
 	}
-	stdin, err := cmd.StdinPipe()
+	p, err := wire.StartProcess(cmd)
 	if err != nil {
 		return nil, err
 	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
+	exited, stderrDone := make(chan struct{}), make(chan struct{})
+	c := &localConn{stdout: p.Stdout, Writer: p.Stdin, exited: exited}
+	go func() {
+		_, _ = io.Copy(io.Discard, p.Stderr)
+		close(stderrDone)
+	}()
+	go func() {
+		_ = p.Wait()
+		_ = p.Kill() // descendants may still hold the output pipes
+		c.readDeadline()
+		close(exited)
+	}()
+
+	closeConn := sync.OnceValue(func() error {
+		_ = p.Stdin.Close() // give the adapter EOF to finish its transcript
+		abort := ctx.Done()
+		if errors.Is(context.Cause(ctx), wire.ErrClosed) {
+			abort = nil // an orderly session close still allows the EOF grace
+		}
+		select {
+		case <-exited:
+		case <-abort:
+		case <-time.After(localCloseGrace):
+		}
+		err := p.Kill()
+		<-exited
+		_ = p.Stdout.Close()
+		select {
+		case <-stderrDone:
+		case <-time.After(localCloseGrace): // a detached descendant retained stderr
+		}
+		_ = p.Stderr.Close()
+		<-stderrDone
+		return err
+	})
+	stop := context.AfterFunc(ctx, func() { _ = closeConn() })
+	c.close = func() error {
+		stop()
+		return closeConn()
 	}
-	if err := cmd.Start(); err != nil {
-		return nil, err
-	}
-	return &localConn{Reader: stdout, WriteCloser: stdin, cmd: cmd}, nil
+	return c, nil
 }
+
+const localCloseGrace = time.Second
 
 type localConn struct {
-	io.Reader
-	io.WriteCloser
-	cmd  *exec.Cmd
-	once sync.Once
+	io.Writer
+	stdout io.Reader
+	exited <-chan struct{}
+	close  func() error
 }
 
-func (c *localConn) Close() error {
-	c.once.Do(func() {
-		_ = c.WriteCloser.Close()
-		_ = c.cmd.Process.Kill()
-		_ = c.cmd.Wait()
-	})
-	return nil
+// A process outside the group can inherit stdout. Bound a read after exit,
+// refreshing its deadline so even a slow observer gets every buffered frame.
+func (c *localConn) readDeadline() {
+	if pipe, ok := c.stdout.(interface{ SetReadDeadline(time.Time) error }); ok {
+		_ = pipe.SetReadDeadline(time.Now().Add(localCloseGrace))
+	}
 }
+
+func (c *localConn) Read(p []byte) (int, error) {
+	select {
+	case <-c.exited:
+		c.readDeadline()
+	default:
+	}
+	return c.stdout.Read(p)
+}
+
+func (c *localConn) Close() error { return c.close() }
 
 // ACPRequest is one prompt sent to a harness over the Agent Client Protocol.
 type ACPRequest struct {
@@ -142,18 +191,8 @@ type ACPReply struct {
 // alongside any error.
 func ACPPrompt(ctx context.Context, req ACPRequest) (ACPReply, error) {
 	var reply ACPReply
-	var text strings.Builder
-	onUpdate := req.OnUpdate
-	req.OnUpdate = func(u acp.SessionUpdate) {
-		if chunk := u.AgentMessageChunk; chunk != nil && chunk.Content.Text != nil {
-			text.WriteString(chunk.Content.Text.Text)
-		}
-		if onUpdate != nil {
-			onUpdate(u)
-		}
-	}
-	_, err := DriveACP(ctx, req, ACPObserver{Native: func(id string) error { reply.Session = id; return nil }})
-	reply.Text = text.String()
+	turn, err := driveACPTurn(ctx, req, ACPObserver{Native: func(id string) error { reply.Session = id; return nil }})
+	reply.Text = turn.Text
 	return reply, err
 }
 
@@ -169,243 +208,30 @@ type sessionContextKey struct{}
 
 // DriveACP runs a turn and reports its stop reason to a streaming consumer.
 func DriveACP(ctx context.Context, req ACPRequest, observer ACPObserver) (acp.StopReason, error) {
-	dir, err := filepath.Abs(req.Dir)
-	if err != nil {
-		return "", err
-	}
-	req.Dir = dir
-	req.Harness = CanonicalID(req.Harness)
+	turn, err := driveACPTurn(ctx, req, observer)
+	return turn.StopReason, err
+}
+
+func driveACPTurn(ctx context.Context, req ACPRequest, observer ACPObserver) (ACPTurn, error) {
 	if observer.SessionID != "" {
 		ctx = context.WithValue(ctx, sessionContextKey{}, observer.SessionID)
 		req.MCP = withDelegateSession(req.MCP, observer.SessionID)
 	}
-	ctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-	via := req.Via
-	if via == nil {
-		via = Local{Dir: req.Dir}
+	opts := ACPSessionOptions{
+		Via: req.Via, Harness: req.Harness, Dir: req.Dir, Model: req.Model, Effort: req.Effort,
+		MCP: req.MCP, OnUpdate: req.OnUpdate, OnRawUpdate: observer.Update,
 	}
-	rw, err := via.Connect(ctx, req.Harness)
+	if req.Approve != nil {
+		opts.RequestPermission = func(_ context.Context, p acp.RequestPermissionRequest) acp.RequestPermissionOutcome {
+			return commandPermission(req.Approve, p)
+		}
+	}
+	s, err := openACPSession(ctx, opts, &observer)
 	if err != nil {
-		return "", err
+		return ACPTurn{}, err
 	}
-	defer func() { _ = rw.Close() }()
-	s := &acpSession{approve: req.Approve, onUpdate: req.OnUpdate, name: req.Harness, observer: &observer, cancel: cancel, out: &failingWriter{w: rw}, drained: make(chan struct{})}
-	// A final notification lets us consume accepted updates when the agent exits mid-turn.
-	s.conn = acp.NewConnection(s.handle, s.out, io.MultiReader(untilError{rw}, strings.NewReader("\n"+acpEOF+"\n")))
-	s.conn.SetLogger(slog.New(slog.DiscardHandler))
-	err = s.turn(ctx, req)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.observer = nil // a late notification cannot touch the caller's closed history or stream
-	if cause := context.Cause(ctx); cause != nil {
-		return s.stop, cause
-	}
-	return s.stop, err
-}
-
-const (
-	acpEOFMethod = "_harness/eof"
-	acpEOF       = `{"jsonrpc":"2.0","method":"` + acpEOFMethod + `"}`
-)
-
-// untilError ends the stream at the first read error: a killed agent's pipe
-// reports "file already closed", which is the end of its output all the same.
-type untilError struct{ r io.Reader }
-
-func (u untilError) Read(p []byte) (int, error) {
-	n, err := u.r.Read(p)
-	if err != nil {
-		err = io.EOF
-	}
-	return n, err
-}
-
-// failingWriter remembers why a write to the agent failed; the SDK reports
-// only the error's text.
-type failingWriter struct {
-	w   io.Writer
-	err atomic.Pointer[error]
-}
-
-func (f *failingWriter) Write(p []byte) (int, error) {
-	n, err := f.w.Write(p)
-	if err != nil {
-		f.err.CompareAndSwap(nil, &err)
-	}
-	return n, err
-}
-
-type acpSession struct {
-	stop     acp.StopReason
-	conn     *acp.Connection
-	out      *failingWriter
-	approve  func(string) bool
-	onUpdate func(acp.SessionUpdate)
-	name     string
-	drained  chan struct{}
-
-	mu       sync.Mutex // guards the fields below: updates arrive on the connection's goroutine
-	id       string
-	observer *ACPObserver
-	cancel   context.CancelCauseFunc
-}
-
-// acpCall sends one request and waits for its response; the agent's own
-// requests and notifications are served by handle meanwhile.
-func acpCall[T any](ctx context.Context, s *acpSession, method string, params any) (T, error) {
-	result, err := acp.SendRequest[T](s.conn, ctx, method, params)
-	if err == nil {
-		return result, nil
-	}
-	if werr := s.out.err.Load(); werr != nil {
-		return result, fmt.Errorf("%s exited during %s: %w", s.name, method, *werr)
-	}
-	select {
-	case <-s.conn.Done():
-		select {
-		case <-s.drained:
-		case <-ctx.Done():
-		case <-time.After(5 * time.Second): // the SDK's drain window when a long line or full queue dropped the EOF marker
-		}
-		return result, fmt.Errorf("%s exited during %s: %w", s.name, method, err)
-	default:
-	}
-	var rpc *acp.RequestError
-	if errors.As(err, &rpc) {
-		return result, fmt.Errorf("%s: %s", method, rpc.Message)
-	}
-	return result, fmt.Errorf("%s: %w", method, err)
-}
-
-func (s *acpSession) handle(_ context.Context, method string, params json.RawMessage) (any, *acp.RequestError) {
-	switch method {
-	case acp.ClientMethodSessionUpdate:
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if s.observer == nil {
-			return nil, nil
-		}
-		var envelope struct {
-			ID string `json:"sessionId"`
-		}
-		if s.id == "" || json.Unmarshal(params, &envelope) != nil || envelope.ID != s.id {
-			return nil, nil
-		}
-		if s.observer.Update != nil {
-			if err := s.observer.Update(params); err != nil {
-				s.cancel(err)
-				return nil, nil
-			}
-		}
-		var n acp.SessionNotification
-		if s.onUpdate != nil && json.Unmarshal(params, &n) == nil {
-			s.onUpdate(n.Update)
-		}
-		return nil, nil
-	case acp.ClientMethodSessionRequestPermission:
-		var p acp.RequestPermissionRequest
-		if err := json.Unmarshal(params, &p); err != nil {
-			return nil, acp.NewInvalidParams(err.Error())
-		}
-		return acp.RequestPermissionResponse{Outcome: s.permission(p)}, nil
-	case acpEOFMethod:
-		select {
-		case <-s.drained:
-		default:
-			close(s.drained)
-		}
-		return nil, nil
-	}
-	return nil, acp.NewMethodNotFound(method)
-}
-
-func (s *acpSession) turn(ctx context.Context, req ACPRequest) error {
-	_, err := acpCall[acp.InitializeResponse](ctx, s, acp.AgentMethodInitialize, acp.InitializeRequest{
-		ProtocolVersion: acp.ProtocolVersionNumber,
-		ClientInfo:      &acp.Implementation{Name: "harness", Version: "1"},
-	})
-	if err != nil {
-		return err
-	}
-	session, err := acpCall[acp.NewSessionResponse](ctx, s, acp.AgentMethodSessionNew, acp.NewSessionRequest{Cwd: req.Dir, McpServers: acpServers(req.MCP)})
-	if err != nil {
-		return err
-	}
-	if session.SessionId == "" {
-		return errors.New("session/new: no sessionId")
-	}
-	if s.observer.Native != nil {
-		if err := s.observer.Native(string(session.SessionId)); err != nil {
-			return err
-		}
-	}
-	// Model, effort and mode are whichever options the agent files under those
-	// categories; running at a setting nobody asked for is worse than failing.
-	want := map[acp.SessionConfigOptionCategory]string{
-		acp.SessionConfigOptionCategoryMode:         acpModes[req.Harness],
-		acp.SessionConfigOptionCategoryModel:        req.Model,
-		acp.SessionConfigOptionCategoryThoughtLevel: req.Effort,
-	}
-	for _, o := range session.ConfigOptions {
-		if o.Select == nil || o.Select.Category == nil || want[*o.Select.Category] == "" {
-			continue
-		}
-		value := want[*o.Select.Category]
-		delete(want, *o.Select.Category)
-		_, err := acpCall[json.RawMessage](ctx, s, acp.AgentMethodSessionSetConfigOption, acp.SetSessionConfigOptionRequest{ValueId: &acp.SetSessionConfigOptionValueId{
-			SessionId: session.SessionId, ConfigId: o.Select.Id, Value: acp.SessionConfigValueId(value),
-		}})
-		if err != nil {
-			return err
-		}
-	}
-	for category, value := range want {
-		if value != "" {
-			return fmt.Errorf("%s offers no %s option over ACP, so %q cannot be set", s.name, category, value)
-		}
-	}
-
-	s.mu.Lock()
-	s.id = string(session.SessionId)
-	if s.observer.Prompt != nil {
-		err = s.observer.Prompt()
-	}
-	s.mu.Unlock()
-	if err != nil {
-		return err
-	}
-	result, err := acpCall[acp.PromptResponse](ctx, s, acp.AgentMethodSessionPrompt, acp.PromptRequest{
-		SessionId: session.SessionId, Prompt: []acp.ContentBlock{acp.TextBlock(req.Prompt)},
-	})
-	s.stop = result.StopReason
-	return err
-}
-
-func (s *acpSession) permission(p acp.RequestPermissionRequest) acp.RequestPermissionOutcome {
-	var raw map[string]any
-	if input, ok := p.ToolCall.RawInput.Value(); ok {
-		_ = json.Unmarshal(input, &raw)
-	}
-	command := ""
-	for _, key := range []string{"command", "cmd", "CommandLine"} {
-		if v, ok := raw[key].(string); ok && v != "" {
-			command = v
-			break
-		}
-	}
-	kinds := []acp.PermissionOptionKind{acp.PermissionOptionKindRejectOnce, acp.PermissionOptionKindRejectAlways}
-	if s.approve != nil && s.approve(strings.TrimSpace(command)) {
-		kinds = []acp.PermissionOptionKind{acp.PermissionOptionKindAllowOnce}
-	}
-	for _, o := range p.Options {
-		for _, k := range kinds {
-			if o.Kind == k {
-				return acp.NewRequestPermissionOutcomeSelected(o.OptionId)
-			}
-		}
-	}
-	return acp.NewRequestPermissionOutcomeCancelled()
+	defer func() { _ = s.Close() }()
+	return s.Prompt(ctx, req.Prompt)
 }
 
 // acpServers is the mcpServers list of an ACP session/new request.
@@ -438,4 +264,5 @@ func acpServers(servers map[string]Server) []acp.McpServer {
 	return out
 }
 
+// ErrNotInstalled means the selected provider executable was missing.
 var ErrNotInstalled = errors.New("not installed")

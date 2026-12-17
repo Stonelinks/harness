@@ -1,0 +1,318 @@
+package harness
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	wire "github.com/Stonelinks/harness/acp"
+	acp "github.com/coder/acp-go-sdk"
+)
+
+// ACPSessionOptions configures one reusable agent session. Via defaults to a
+// local provider in Dir. ResumeID is the provider's ID from an earlier open.
+type ACPSessionOptions struct {
+	Harness  string
+	Dir      string
+	Via      Transport
+	Model    string
+	Effort   string
+	MCP      map[string]Server
+	ResumeID string
+
+	// Callbacks run in wire order. They may send Cancel, but must not wait
+	// for another reply or close the session from inside a callback.
+	OnUpdate func(acp.SessionUpdate)
+	// OnRawUpdate sees the original session/update params, including unknown
+	// update types and provider fields. An error ends the session.
+	OnRawUpdate func(json.RawMessage) error
+	// RequestPermission chooses an outcome for a tool call. Nil denies it.
+	// The context ends with the session.
+	RequestPermission func(context.Context, acp.RequestPermissionRequest) acp.RequestPermissionOutcome
+}
+
+// ACPTurn includes the assistant text received before a reply or failure.
+type ACPTurn struct {
+	Text       string
+	StopReason acp.StopReason
+	Raw        json.RawMessage // complete session/prompt result, including provider fields
+}
+
+// ACPSession owns one transport and one provider session. ID, InitializeResult
+// and OpenResult are read-only after OpenACPSession returns.
+type ACPSession struct {
+	ID               string
+	InitializeResult json.RawMessage
+	OpenResult       json.RawMessage
+
+	ctx      context.Context
+	cancel   context.CancelCauseFunc
+	close    func() error
+	opts     ACPSessionOptions
+	observer *ACPObserver
+	mu       sync.Mutex // serializes callbacks, binding the ID and turn boundaries
+	session  *wire.Session
+	text     *strings.Builder // nil between prompts
+}
+
+// OpenACPSession starts or resumes a session. ctx owns its lifetime. Call
+// Close when finished, including after an error from a turn.
+func OpenACPSession(ctx context.Context, opts ACPSessionOptions) (*ACPSession, error) {
+	return openACPSession(ctx, opts, nil)
+}
+
+func openACPSession(ctx context.Context, opts ACPSessionOptions, observer *ACPObserver) (_ *ACPSession, err error) {
+	if err := context.Cause(ctx); err != nil {
+		return nil, err
+	}
+	opts.Dir, err = filepath.Abs(opts.Dir)
+	if err != nil {
+		return nil, err
+	}
+	opts.Harness = CanonicalID(opts.Harness)
+	if opts.Via == nil {
+		opts.Via = Local{Dir: opts.Dir}
+	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	rw, err := opts.Via.Connect(ctx, opts.Harness)
+	if err != nil {
+		cancel(err)
+		return nil, err
+	}
+	s := &ACPSession{ctx: ctx, cancel: cancel, opts: opts, observer: observer}
+	s.close = sync.OnceValue(func() error {
+		cancel(wire.ErrClosed)
+		return rw.Close()
+	})
+	context.AfterFunc(ctx, func() { _ = s.close() })
+	defer func() {
+		if err != nil {
+			cancel(err)
+			_ = s.Close()
+		}
+	}()
+
+	conn := wire.NewConn(rw)
+	go func() { _ = conn.Serve(rw, wire.MaxLine, s.update, s.request) }()
+	s.InitializeResult, err = conn.Initialize(ctx, "harness", nil)
+	if err == nil {
+		var initialized acp.InitializeResponse
+		err = json.Unmarshal(s.InitializeResult, &initialized)
+	}
+	if err != nil {
+		return nil, s.callError("initialize", err)
+	}
+	params := map[string]any{"cwd": opts.Dir, "mcpServers": acpServers(opts.MCP)}
+	session, raw, err := conn.Open(ctx, params, opts.ResumeID)
+	if err != nil {
+		method := "session/new"
+		if opts.ResumeID != "" {
+			method = "session/resume"
+		}
+		return nil, s.callError(method, err)
+	}
+	s.mu.Lock()
+	s.ID, s.session, s.OpenResult = session.ID, session, raw
+	s.mu.Unlock()
+	if observer != nil && observer.Native != nil {
+		if err := observer.Native(s.ID); err != nil {
+			return nil, err
+		}
+	}
+	if err := s.configure(); err != nil {
+		return nil, err
+	}
+	if err := context.Cause(ctx); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *ACPSession) configure() error {
+	var opened acp.NewSessionResponse
+	if err := json.Unmarshal(s.OpenResult, &opened); err != nil {
+		return err
+	}
+	want := map[acp.SessionConfigOptionCategory]string{
+		acp.SessionConfigOptionCategoryMode:         acpModes[s.opts.Harness],
+		acp.SessionConfigOptionCategoryModel:        s.opts.Model,
+		acp.SessionConfigOptionCategoryThoughtLevel: s.opts.Effort,
+	}
+	for _, o := range opened.ConfigOptions {
+		if o.Select == nil || o.Select.Category == nil || want[*o.Select.Category] == "" {
+			continue
+		}
+		value := want[*o.Select.Category]
+		delete(want, *o.Select.Category)
+		if err := s.session.SetConfigOption(s.ctx, string(o.Select.Id), value); err != nil {
+			return s.callError("session/set_config_option", err)
+		}
+	}
+	for category, value := range want {
+		if value != "" {
+			return fmt.Errorf("%s offers no %s option over ACP, so %q cannot be set", s.opts.Harness, category, value)
+		}
+	}
+	return nil
+}
+
+func (s *ACPSession) callError(method string, err error) error {
+	if cause := context.Cause(s.ctx); cause != nil {
+		return cause
+	}
+	if errors.Is(err, wire.ErrClosed) {
+		return fmt.Errorf("%s exited during %s: %w", s.opts.Harness, method, err)
+	}
+	if err != nil {
+		return fmt.Errorf("%s: %w", method, err)
+	}
+	return nil
+}
+
+// Prompt runs one turn. Cancel can stop it cooperatively and leave the session
+// usable. Canceling the prompt context abandons an in-flight turn and ends the
+// session, since later updates carry only a session ID. Overlapping prompts fail.
+func (s *ACPSession) Prompt(ctx context.Context, text string) (ACPTurn, error) {
+	if err := ctx.Err(); err != nil {
+		return ACPTurn{}, err
+	}
+	var buf strings.Builder
+	s.mu.Lock()
+	if err := context.Cause(s.ctx); err != nil {
+		s.mu.Unlock()
+		return ACPTurn{}, err
+	}
+	if s.text != nil {
+		s.mu.Unlock()
+		return ACPTurn{}, errors.New("ACP session already has a prompt in progress")
+	}
+	if s.observer != nil && s.observer.Prompt != nil {
+		if err := s.observer.Prompt(); err != nil {
+			s.mu.Unlock()
+			return ACPTurn{}, err
+		}
+	}
+	s.text = &buf
+	s.mu.Unlock()
+
+	raw, err := s.session.Prompt(ctx, text)
+	if err != nil && ctx.Err() != nil {
+		s.cancel(context.Cause(ctx))
+	}
+	s.mu.Lock()
+	s.text = nil
+	turn := ACPTurn{Text: buf.String(), Raw: raw}
+	s.mu.Unlock()
+	if err == nil {
+		var result acp.PromptResponse
+		err = json.Unmarshal(raw, &result)
+		turn.StopReason = result.StopReason
+	}
+	return turn, s.callError("session/prompt", err)
+}
+
+// Steer injects text into an active turn if the provider supports it.
+func (s *ACPSession) Steer(ctx context.Context, text string) (string, error) {
+	if err := context.Cause(s.ctx); err != nil {
+		return "", err
+	}
+	outcome, err := s.session.Steer(ctx, text)
+	return outcome, s.callError("_session/steering", err)
+}
+
+// Cancel asks the provider to stop the active turn. Prompt receives its reply.
+func (s *ACPSession) Cancel() error {
+	if err := context.Cause(s.ctx); err != nil {
+		return err
+	}
+	return s.callError("session/cancel", s.session.Cancel())
+}
+
+// Close ends the transport and reaps a local child. It is safe to repeat.
+// No session callback will run after it returns.
+func (s *ACPSession) Close() error {
+	err := s.close()
+	s.mu.Lock() // release callbacks after the last in-flight handler
+	s.opts.OnUpdate, s.opts.OnRawUpdate, s.opts.RequestPermission, s.observer = nil, nil, nil, nil
+	s.mu.Unlock()
+	return err
+}
+
+func (s *ACPSession) update(method string, raw json.RawMessage) {
+	if method != acp.ClientMethodSessionUpdate {
+		return
+	}
+	var envelope struct {
+		ID string `json:"sessionId"`
+	}
+	if json.Unmarshal(raw, &envelope) != nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ctx.Err() != nil || s.session == nil || envelope.ID != s.ID || (s.observer != nil && s.text == nil) {
+		return
+	}
+	if s.opts.OnRawUpdate != nil {
+		if err := s.opts.OnRawUpdate(raw); err != nil {
+			s.cancel(err)
+			return
+		}
+	}
+	var n acp.SessionNotification
+	if json.Unmarshal(raw, &n) != nil {
+		return
+	}
+	if chunk := n.Update.AgentMessageChunk; s.text != nil && chunk != nil && chunk.Content.Text != nil {
+		s.text.WriteString(chunk.Content.Text.Text)
+	}
+	if s.opts.OnUpdate != nil {
+		s.opts.OnUpdate(n.Update)
+	}
+}
+
+func (s *ACPSession) request(method string, raw json.RawMessage) (any, *wire.Error) {
+	if method != acp.ClientMethodSessionRequestPermission {
+		return nil, wire.MethodNotFound(method)
+	}
+	var p acp.RequestPermissionRequest
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, &wire.Error{Code: -32602, Message: err.Error()}
+	}
+	if p.SessionId == "" || p.ToolCall.ToolCallId == "" || p.Options == nil {
+		return nil, &wire.Error{Code: -32602, Message: "permission request needs sessionId, toolCallId and options"}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	outcome := commandPermission(nil, p)
+	if s.ctx.Err() == nil && s.session != nil && string(p.SessionId) == s.ID && s.opts.RequestPermission != nil {
+		outcome = s.opts.RequestPermission(s.ctx, p)
+	}
+	return acp.RequestPermissionResponse{Outcome: outcome}, nil
+}
+
+func commandPermission(approve func(string) bool, p acp.RequestPermissionRequest) acp.RequestPermissionOutcome {
+	var command string
+	if input, ok := p.ToolCall.RawInput.Value(); ok && approve != nil {
+		var raw map[string]any
+		_ = json.Unmarshal(input, &raw)
+		for _, key := range []string{"command", "cmd", "CommandLine"} {
+			if v, ok := raw[key].(string); ok && v != "" {
+				command = strings.TrimSpace(v)
+				break
+			}
+		}
+	}
+	allow := approve != nil && approve(command)
+	for _, o := range p.Options {
+		if o.OptionId != "" && ((allow && o.Kind == acp.PermissionOptionKindAllowOnce) ||
+			(!allow && (o.Kind == acp.PermissionOptionKindRejectOnce || o.Kind == acp.PermissionOptionKindRejectAlways))) {
+			return acp.NewRequestPermissionOutcomeSelected(o.OptionId)
+		}
+	}
+	return acp.NewRequestPermissionOutcomeCancelled()
+}

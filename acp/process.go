@@ -64,9 +64,14 @@ func StartProcess(cmd *exec.Cmd) (_ *Process, err error) {
 		kill: sync.OnceValue(func() error {
 			err := syscall.Kill(-pid, syscall.SIGKILL)
 			if errors.Is(err, syscall.ESRCH) {
-				return nil
+				err = nil
 			}
-			return err
+			// The direct child could have moved out of its original group.
+			childErr := cmd.Process.Kill()
+			if errors.Is(childErr, os.ErrProcessDone) {
+				childErr = nil
+			}
+			return errors.Join(err, childErr)
 		}),
 	}, nil
 }

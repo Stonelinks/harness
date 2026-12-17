@@ -83,6 +83,23 @@ func main() {
 
 To pin a build, pass its Git commit hash in place of `main`. Go records the resolved version in `go.mod`. Registry lookups work offline. To run a turn, put the provider executable on PATH. Claude and Codex also use the adapters in the checkout’s `dist/bin` directory. `ACPPrompt` streams updates through `OnUpdate` and returns the provider's session ID in `reply.Session`. Permission requests are denied by default. Set `Approve` to apply the calling application's policy.
 
+Use `OpenACPSession` when a conversation spans multiple turns. The context passed to it controls the session lifetime. Keep the returned session for follow-up prompts, or pass its `ID` as `ResumeID` in a later call using the same provider and working directory.
+
+```go
+session, err := harness.OpenACPSession(ctx, harness.ACPSessionOptions{
+    Harness: choice.Harness, Model: choice.Model, Effort: choice.Effort, Dir: workdir,
+})
+if err != nil {
+    return err
+}
+defer session.Close()
+turn, err := session.Prompt(ctx, "Summarize the changes in this checkout.")
+if err != nil {
+    return err
+}
+fmt.Println(turn.Text)
+```
+
 For applications that launch agents inside their own sandbox, import `github.com/Stonelinks/harness/acp`. Use `StartProcess` with the configured `*exec.Cmd`, connect its standard streams with `NewConn` and `Serve`, then call `Initialize` and `Open`. The returned session supports prompts, steering, cancellation, mode and model selection, and close. Pass a native session ID to `Open` to resume. The caller supplies the permission and notification handlers and decides when to save a native ID, retry a turn or start a new session. Both Go packages can run directly inside an application without starting a daemon or opening the CLI database.
 
 ## Development

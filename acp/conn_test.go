@@ -1,14 +1,21 @@
 package acp
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
 	"time"
 )
+
+type writerFunc func([]byte) (int, error)
+
+func (w writerFunc) Write(p []byte) (int, error) { return w(p) }
 
 // agent is the far end of a Conn: it reads what the client writes and writes
 // what the client reads.
@@ -40,7 +47,10 @@ func connect(t *testing.T, notify func(string, json.RawMessage), request func(st
 	}()
 	closeAgent := func() {
 		_ = fromAgent.Close()
+		_ = toAgent.Close()
 		<-served
+		_ = clientReads.Close()
+		_ = clientWrites.Close()
 	}
 	t.Cleanup(closeAgent)
 	return c, agent{in: json.NewDecoder(toAgent), out: fromAgent}, closeAgent
@@ -124,10 +134,101 @@ func TestCallFailsWhenTheAgentGoesAway(t *testing.T) {
 
 func TestCallHonorsItsContext(t *testing.T) {
 	c, a, _ := connect(t, nil, nil)
-	go a.read(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	if err := c.Call(ctx, "initialize", nil, nil); !errors.Is(err, context.DeadlineExceeded) {
+	done := make(chan error, 1)
+	go func() { done <- c.Call(ctx, "initialize", nil, nil) }()
+	a.read(t)
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v", err)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.pending) != 0 {
+		t.Fatal("canceled call is still pending")
+	}
+}
+
+func TestCancelDuringWrite(t *testing.T) {
+	writing, release := make(chan struct{}), make(chan struct{})
+	defer close(release)
+	c := NewConn(writerFunc(func(p []byte) (int, error) {
+		close(writing)
+		<-release
+		return len(p), nil
+	}))
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- c.Call(ctx, "blocked", nil, nil) }()
+	<-writing
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("cancel waited for the writer")
+	}
+	if err := c.Call(ctx, "already cancelled", nil, nil); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if err := c.Serve(strings.NewReader(""), MaxLine, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Notify("closed", nil); !errors.Is(err, ErrClosed) {
+		t.Fatalf("notify after EOF = %v", err)
+	}
+}
+
+func TestFrameLimit(t *testing.T) {
+	const line = `{"method":"hi"}`
+	for _, ending := range []string{"", "\n", "\r\n"} {
+		c := NewConn(io.Discard)
+		var method string
+		err := c.Serve(strings.NewReader(line+ending), len(line), func(m string, _ json.RawMessage) { method = m }, nil)
+		if err != nil || method != "hi" {
+			t.Fatalf("exact limit (%q): method %q, err %v", ending, method, err)
+		}
+	}
+	c := NewConn(io.Discard)
+	if err := c.Serve(strings.NewReader(line+"\n"), len(line)-1, nil, nil); !errors.Is(err, bufio.ErrTooLong) {
+		t.Fatalf("oversize line = %v", err)
+	}
+	if err := c.Call(t.Context(), "closed", nil, nil); !errors.Is(err, ErrClosed) || !errors.Is(err, bufio.ErrTooLong) {
+		t.Fatalf("call after oversized frame = %v", err)
+	}
+}
+
+func TestMalformedRequestsAndWriteFailures(t *testing.T) {
+	for _, test := range []struct {
+		fields string
+		code   int
+	}{
+		{`"method":"unsupported"`, -32601},
+		{`"method":123`, -32600},
+		{`"method":"bad-params","params":true`, -32602},
+		{`"method":"unencodable"`, -32603},
+	} {
+		var out bytes.Buffer
+		c := NewConn(&out)
+		var handle func(string, json.RawMessage) (any, *Error)
+		if test.code != -32601 {
+			handle = func(string, json.RawMessage) (any, *Error) { return make(chan int), nil }
+		}
+		err := c.Serve(strings.NewReader(fmt.Sprintf(`{"id":"req",%s}`, test.fields)), MaxLine, nil, handle)
+		var response frame
+		if err != nil || json.Unmarshal(out.Bytes(), &response) != nil || string(response.ID) != `"req"` || response.Error == nil || response.Error.Code != test.code {
+			t.Errorf("%s: reply %s, err %v", test.fields, &out, err)
+		}
+	}
+	c := NewConn(writerFunc(func([]byte) (int, error) { return 0, nil }))
+	err := c.Serve(strings.NewReader(`{"id":1,"method":"unsupported"}`), MaxLine, nil, nil)
+	if !errors.Is(err, io.ErrShortWrite) {
+		t.Fatalf("response write = %v", err)
+	}
+	if err := c.Call(t.Context(), "later", nil, nil); !errors.Is(err, ErrClosed) || !errors.Is(err, io.ErrShortWrite) {
+		t.Fatalf("call after response write failed = %v", err)
 	}
 }
