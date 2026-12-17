@@ -1,0 +1,61 @@
+// Package history records agent turns and shares them with a Hindsight memory
+// bank, each only when configured. It is what the harness CLI does for its
+// own runs, offered to applications that drive agents through the module.
+//
+// Importing it brings in SQLite; the root package and acp stay free of it.
+package history
+
+import (
+	"context"
+
+	"github.com/Stonelinks/harness"
+	"github.com/Stonelinks/harness/internal/cli"
+)
+
+// Config says what a turn keeps and shares. The zero value records nothing
+// and never contacts a memory service.
+type Config struct {
+	Path   string // SQLite history file, created when missing; empty records nothing
+	Memory Memory
+}
+
+// Memory is a Hindsight bank and what to do with it. Each use is its own
+// switch, and every one of them needs Bank.
+type Memory struct {
+	Bank     string // the bank's URL, such as http://127.0.0.1:18888/v1/default/banks/app
+	Upload   bool   // deliver recorded turns to the bank; needs Config.Path
+	Recall   bool   // give agents a recall tool over the bank; needs the harness CLI installed
+	Required bool   // an unreachable bank fails a turn before it starts
+}
+
+func (c Config) internal() cli.Config {
+	return cli.Config{History: c.Path, Bank: c.Memory.Bank, Upload: c.Memory.Upload, Recall: c.Memory.Recall, Required: c.Memory.Required}
+}
+
+// Prompt runs one ACP turn as harness.ACPPrompt does, with what the
+// configuration adds: the bank is checked first when required, the turn is
+// recorded and uploaded, and the agent gets the recall tool. session names the
+// turn in the history file. The reply gathered so far comes back with any error.
+func (c Config) Prompt(ctx context.Context, req harness.ACPRequest) (session string, reply harness.ACPReply, err error) {
+	return c.internal().Prompt(ctx, req)
+}
+
+// Recall searches the bank and returns what it remembers about query, most
+// relevant first. An unreachable bank is an error, never an empty answer.
+func (c Config) Recall(ctx context.Context, query string) (string, error) {
+	cfg := c.internal()
+	if err := cfg.Validate(); err != nil {
+		return "", err
+	}
+	return cfg.Search(ctx, query)
+}
+
+// Check reports a configuration that cannot work as written, and a required
+// bank that does not answer.
+func (c Config) Check(ctx context.Context) error {
+	cfg := c.internal()
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+	return cfg.RequireMemory(ctx)
+}

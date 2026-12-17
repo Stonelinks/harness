@@ -31,11 +31,15 @@ type emitUpdate func(*pb.Update) error
 // The caller owns history for both a local turn and a delegation. The daemon
 // can run a provider without opening a database.
 // A resumed turn extends the session's saved transcript.
-func recordTurn(ctx context.Context, start *pb.Start, resumed bool, observe func(*pb.Update), run func(emitUpdate) (acp.StopReason, error)) (reply harness.ACPReply, err error) {
+func recordTurn(ctx context.Context, start *pb.Start, resumed bool, observe func(*pb.Update), run func(emitUpdate) (acp.StopReason, error)) (harness.ACPReply, error) {
+	return FromEnv().recordTurn(ctx, start, resumed, observe, run)
+}
+
+func (c Config) recordTurn(ctx context.Context, start *pb.Start, resumed bool, observe func(*pb.Update), run func(emitUpdate) (acp.StopReason, error)) (reply harness.ACPReply, err error) {
 	var db *sql.DB
 	var stop acp.StopReason
 	var base store.NextSeqsRow
-	archive, recordErr := historyDB()
+	archive, recordErr := c.historyDB()
 	if recordErr == nil {
 		defer func() { _ = archive.Close() }()
 		if resumed {
@@ -48,10 +52,10 @@ func recordTurn(ctx context.Context, start *pb.Start, resumed bool, observe func
 		if recordErr == nil {
 			db = archive
 			defer func() { finishInvocation(db, id, acpOutcome(stop, err, ctx.Err()), nil) }()
-			defer backgroundUploads(db)()
+			defer c.backgroundUploads(db)()
 		}
 	}
-	if recordErr != nil {
+	if recordErr != nil && !errors.Is(recordErr, errNoHistory) {
 		fmt.Fprintln(os.Stderr, "harness: history:", recordErr)
 	}
 

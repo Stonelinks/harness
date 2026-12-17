@@ -18,15 +18,16 @@ import (
 	"github.com/google/uuid"
 )
 
-const bankURL = "http://127.0.0.1:18888/v1/default/banks/harness"
-
-// bankPost sends body to the shared bank and decodes the reply into result, when given.
-func bankPost(ctx context.Context, path string, body, result any) error {
+// bankPost sends body to the bank and decodes the reply into result, when given.
+func (c Config) bankPost(ctx context.Context, path string, body, result any) error {
+	if c.Bank == "" {
+		return errors.New("no memory bank is configured")
+	}
 	data, err := json.Marshal(body)
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, bankURL+path, bytes.NewReader(data))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.Bank+path, bytes.NewReader(data))
 	if err != nil {
 		return err
 	}
@@ -45,19 +46,19 @@ func bankPost(ctx context.Context, path string, body, result any) error {
 	return json.NewDecoder(resp.Body).Decode(result)
 }
 
-// MemoryOptionalEnv lets runs start on a machine with no Hindsight service.
-const MemoryOptionalEnv = "HARNESS_MEMORY_OPTIONAL"
+// RequireMemory fails when the CLI's bank cannot be reached from here.
+func RequireMemory(ctx context.Context) error { return FromEnv().RequireMemory(ctx) }
 
-// RequireMemory fails when the shared bank cannot be reached from here, so no
-// run starts without the memory it saves to and recalls from. A delegated
+// RequireMemory fails when a required bank cannot be reached from here, so no
+// turn starts without the memory it saves to and recalls from. A delegated
 // turn relies on its caller's check.
-func RequireMemory(ctx context.Context) error {
-	if os.Getenv(MemoryOptionalEnv) != "" || os.Getenv(recallTurnEnv) != "" {
+func (c Config) RequireMemory(ctx context.Context) error {
+	if !c.Required || os.Getenv(recallTurnEnv) != "" {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, bankURL+"/stats", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.Bank+"/stats", nil)
 	if err != nil {
 		return err
 	}
@@ -69,13 +70,16 @@ func RequireMemory(ctx context.Context) error {
 		}
 		err = errors.New(resp.Status)
 	}
-	return fmt.Errorf("the Hindsight memory at %s is unreachable (%w): start it, or set %s=1 to run without it", bankURL, err, MemoryOptionalEnv)
+	return fmt.Errorf("the Hindsight memory at %s is unreachable (%w): start it, or set %s=1 to run without it", c.Bank, err, MemoryOptionalEnv)
 }
 
-// Recall returns what the bank shared by every harness remembers about query,
+// Recall searches the CLI's bank.
+func Recall(ctx context.Context, query string) (string, error) { return FromEnv().Search(ctx, query) }
+
+// Search returns what the bank remembers about query,
 // most relevant first. An unreachable bank is an error, never an empty answer.
 // Inside a delegated turn the bank is the caller's, asked through the daemon.
-func Recall(ctx context.Context, query string) (string, error) {
+func (c Config) Search(ctx context.Context, query string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	if turn := os.Getenv(recallTurnEnv); turn != "" {
@@ -87,13 +91,16 @@ func Recall(ctx context.Context, query string) (string, error) {
 		reply, err := pb.NewDelegationClient(conn).Recall(ctx, &pb.RecallRequest{Session: turn, Query: query})
 		return reply.GetText(), err
 	}
+	if !c.Recall {
+		return "", errors.New("recall is not configured")
+	}
 	var found struct {
 		Results []struct {
 			Text, Context string
 			MentionedAt   string `json:"mentioned_at"`
 		}
 	}
-	if err := bankPost(ctx, "/memories/recall", map[string]any{"query": query, "max_tokens": 2048}, &found); err != nil {
+	if err := c.bankPost(ctx, "/memories/recall", map[string]any{"query": query, "max_tokens": 2048}, &found); err != nil {
 		return "", err
 	}
 	if len(found.Results) == 0 {
@@ -109,7 +116,10 @@ func Recall(ctx context.Context, query string) (string, error) {
 
 // Run delivery independently of transcript capture. Give the last committed
 // batch a bounded chance to leave before this launcher process exits.
-func backgroundUploads(db *sql.DB) func() {
+func (c Config) backgroundUploads(db *sql.DB) func() {
+	if !c.Upload {
+		return func() {}
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
@@ -121,7 +131,7 @@ func backgroundUploads(db *sql.DB) func() {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				_ = uploadPending(ctx, db)
+				_ = c.uploadPending(ctx, db)
 			}
 		}
 	}()
@@ -130,13 +140,15 @@ func backgroundUploads(db *sql.DB) func() {
 		<-done
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
-		if err := uploadPending(ctx, db); err != nil {
+		if err := c.uploadPending(ctx, db); err != nil {
 			fmt.Fprintln(os.Stderr, "harness: history upload pending:", err)
 		}
 	}
 }
 
-func uploadPending(ctx context.Context, db *sql.DB) error {
+func uploadPending(ctx context.Context, db *sql.DB) error { return FromEnv().uploadPending(ctx, db) }
+
+func (c Config) uploadPending(ctx context.Context, db *sql.DB) error {
 	queries := store.New(db)
 	events, err := queries.PendingEvents(ctx)
 	if err != nil || len(events) == 0 {
@@ -157,7 +169,7 @@ func uploadPending(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 	operation := uuid.NewHash(sha256.New(), uuid.NameSpaceURL, payload, 8)
-	if err = bankPost(ctx, "/memories", map[string]any{"items": items, "async": true, "operation_id": operation.String()}, nil); err != nil {
+	if err = c.bankPost(ctx, "/memories", map[string]any{"items": items, "async": true, "operation_id": operation.String()}, nil); err != nil {
 		return err
 	}
 	// An interrupted acknowledgement must leave the whole batch retryable.

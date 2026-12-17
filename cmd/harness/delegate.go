@@ -368,7 +368,11 @@ func mcpCall(method string, params json.RawMessage, yolo, delegates bool) (resul
 	case "ping":
 		return map[string]any{}, ""
 	case "tools/list":
-		return map[string]any{"tools": mcpTools(delegates)}, ""
+		tools := mcpTools(delegates)
+		if !cli.FromEnv().Recall { // no bank configured here
+			tools = slices.DeleteFunc(tools, func(tool map[string]any) bool { return tool["name"] == "recall" })
+		}
+		return map[string]any{"tools": tools}, ""
 	case "tools/call":
 		var p struct {
 			Name      string `json:"name"`

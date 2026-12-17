@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
+	"os/exec"
 	"path/filepath"
 
 	"github.com/Stonelinks/harness"
@@ -13,14 +16,56 @@ import (
 
 // ACPPrompt runs a local turn and records it in CLI history.
 func ACPPrompt(ctx context.Context, req harness.ACPRequest) (harness.ACPReply, error) {
+	_, reply, err := FromEnv().ACPPrompt(ctx, req)
+	return reply, err
+}
+
+// Prompt runs a local turn as the configuration says: checked against the
+// bank, recorded, uploaded, and with the recall tool. It returns the turn's
+// history ID, which names nothing when history is off.
+func (c Config) Prompt(ctx context.Context, req harness.ACPRequest) (string, harness.ACPReply, error) {
+	if err := c.Validate(); err != nil {
+		return "", harness.ACPReply{}, err
+	}
+	if err := c.RequireMemory(ctx); err != nil {
+		return "", harness.ACPReply{}, err
+	}
+	if _, own := req.MCP["harness"]; c.Recall && !own {
+		server, err := c.RecallServer()
+		if err != nil {
+			return "", harness.ACPReply{}, err
+		}
+		servers := map[string]harness.Server{"harness": server}
+		maps.Copy(servers, req.MCP)
+		req.MCP = servers
+	}
+	return c.ACPPrompt(ctx, req)
+}
+
+// ACPPrompt runs a local turn, recorded and uploaded as configured.
+func (c Config) ACPPrompt(ctx context.Context, req harness.ACPRequest) (string, harness.ACPReply, error) {
 	dir, err := filepath.Abs(req.Dir)
 	if err != nil {
-		return harness.ACPReply{}, err
+		return "", harness.ACPReply{}, err
 	}
 	start := newTurn(harness.Resolution{Harness: req.Harness, Model: req.Model, Effort: req.Effort}, dir, req.Prompt, false)
-	return recordTurn(ctx, start, false, nil, func(emit emitUpdate) (acp.StopReason, error) {
+	reply, err := c.recordTurn(ctx, start, false, nil, func(emit emitUpdate) (acp.StopReason, error) {
 		return driveACP(ctx, start, req, emit)
 	})
+	return start.Session.Id, reply, err
+}
+
+// RecallServer is the MCP server that gives an agent the recall tool over this
+// configuration's bank: the installed harness CLI, which serves it.
+func (c Config) RecallServer() (harness.Server, error) {
+	if err := c.Validate(); err != nil {
+		return harness.Server{}, err
+	}
+	bin, err := exec.LookPath(harness.ResolveCommand("harness"))
+	if err != nil {
+		return harness.Server{}, fmt.Errorf("the recall tool is served by the harness CLI: %w", err)
+	}
+	return harness.Server{Command: bin, Args: []string{"mcp", "--no-delegate"}, Env: map[string]string{MemoryBankEnv: c.Bank}}, nil
 }
 
 func acpOutcome(stop acp.StopReason, err, ctxErr error) string {

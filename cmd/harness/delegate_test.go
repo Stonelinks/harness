@@ -77,6 +77,12 @@ func TestDelegateWithoutServe(t *testing.T) {
 		t.Fatal(err)
 	}
 	lines = strings.Split(strings.TrimSpace(out.String()), "\n")
+	// With memory off there is nothing to recall from.
+	t.Setenv(cli.MemoryBankEnv, "off")
+	var off bytes.Buffer
+	if err := cmdMCP(nil, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`+"\n"), &off); err != nil || strings.Contains(off.String(), `"name":"recall"`) || !strings.Contains(off.String(), `"name":"delegate"`) {
+		t.Errorf("tools with memory off: %v\n%s", err, off.String())
+	}
 	if len(lines) != 2 || !strings.Contains(lines[0], `"name":"recall"`) || !strings.Contains(lines[0], `"name":"guide"`) || strings.Contains(lines[0], `"name":"delegate"`) || !strings.Contains(lines[1], "unknown tool") {
 		t.Errorf("mcp --no-delegate replies:\n%s", out.String())
 	}

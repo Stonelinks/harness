@@ -31,16 +31,18 @@ type sessionLaunch struct {
 // Session is the history search projection. Updated is Unix milliseconds.
 type Session = store.SearchSessionsRow
 
-func historyDB() (*sql.DB, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
+var errNoHistory = errors.New("no history file is configured")
+
+func historyDB() (*sql.DB, error) { return FromEnv().historyDB() }
+
+func (c Config) historyDB() (*sql.DB, error) {
+	if c.History == "" {
+		return nil, errNoHistory
+	}
+	if err := os.MkdirAll(filepath.Dir(c.History), 0700); err != nil {
 		return nil, err
 	}
-	dir := filepath.Join(home, ".local", "share", "harness")
-	if err = os.MkdirAll(dir, 0700); err != nil {
-		return nil, err
-	}
-	return store.Open(context.Background(), filepath.Join(dir, "history.db"))
+	return store.Open(context.Background(), c.History)
 }
 
 // History returns matching recorded sessions, most recently active first.
@@ -237,7 +239,7 @@ func finishInvocation(db *sql.DB, id int64, outcome string, code *int64) {
 func (r *sessionLaunch) follow(db *sql.DB, root string, process *os.Process, started time.Time) func() {
 	stop := make(chan struct{})
 	done := make(chan struct{})
-	finishUpload := backgroundUploads(db)
+	finishUpload := FromEnv().backgroundUploads(db)
 	go func() {
 		defer close(done)
 		delay := 200 * time.Millisecond

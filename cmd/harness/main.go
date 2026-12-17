@@ -82,8 +82,9 @@ const usage = `harness - one command for every agent CLI, at one tier ladder (ea
 Tiers: easy, medium, hard, max (old names haiku, sonnet, opus, fable work too). Harnesses: claude, codex, kimi, antigravity (alias: agy).
 The registry is compiled in; $HARNESS_REGISTRY names a file to use instead, and tiers --refresh caches the published one.
 
-Runs, resumes and delegations need the Hindsight memory on this machine and refuse to start without it.
-Set HARNESS_MEMORY_OPTIONAL=1 where there is none.`
+Memory: turns are saved to, and recalled from, a Hindsight bank on this machine. $HARNESS_MEMORY_BANK names
+another bank by URL, or is "off" for none. Runs, resumes and delegations refuse to start while the bank is
+unreachable; $HARNESS_MEMORY_OPTIONAL=1 lets them start anyway.`
 
 // sayf and sayln print progress and results; a failed write to the terminal
 // is not worth acting on.

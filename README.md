@@ -45,7 +45,7 @@ harness remote stop my-host
 
 Local delegation needs no setup: runs, resumes and delegations start one background daemon for this machine and replace it when the build changes, after its running turns finish. `harness serve status` and `harness serve stop` report and end it. Every run and delegation names its session on standard error. Pass it to `--continue` on either command with a new prompt to carry on that conversation with the same harness, model, directory and machine: `harness delegate --continue SESSION_ID "Also update the tests."`. Run `harness --help` for the full command list.
 
-The CLI stores session history, unredacted transcripts and remembered SSH destinations in `~/.local/share/harness/history.db`. Native resume uses the provider's original transcript and working directory. The CLI delivers every harness's conversations to one bank in a local Hindsight service, and gives each agent a `recall` tool that searches it, so a harness can use what another one learned. Agents learn what harness offers from a guide it generates from its own help text, tier table and tool list: `harness skill` prints it, every run keeps it installed as the `harness` skill of each agent CLI, and the same server gives it to agents as a `guide` tool. A delegated agent recalls from the memory of the machine that delegated, wherever it runs. Antigravity takes per-run tools only when delegated to, so run `harness mcp install` once to save the harness tools in its own configuration. Runs, resumes and delegations refuse to start while Hindsight is unreachable; set `HARNESS_MEMORY_OPTIONAL=1` on a machine without it.
+The CLI stores session history, unredacted transcripts and remembered SSH destinations in `~/.local/share/harness/history.db`. Native resume uses the provider's original transcript and working directory. The CLI delivers every harness's conversations to one bank in a local Hindsight service, and gives each agent a `recall` tool that searches it, so a harness can use what another one learned. Agents learn what harness offers from a guide it generates from its own help text, tier table and tool list: `harness skill` prints it, every run keeps it installed as the `harness` skill of each agent CLI, and the same server gives it to agents as a `guide` tool. A delegated agent recalls from the memory of the machine that delegated, wherever it runs. Antigravity takes per-run tools only when delegated to, so run `harness mcp install` once to save the harness tools in its own configuration. Runs, resumes and delegations refuse to start while Hindsight is unreachable; set `HARNESS_MEMORY_OPTIONAL=1` to start anyway. `HARNESS_MEMORY_BANK` names another bank by URL, or is `off` for no upload, no recall tool and no check.
 
 ## Use the Go module
 
@@ -102,6 +102,23 @@ fmt.Println(turn.Text)
 ```
 
 For applications that launch agents inside their own sandbox, import `github.com/Stonelinks/harness/acp`. Use `StartProcess` with the configured `*exec.Cmd`, connect its standard streams with `NewConn` and `Serve`, then call `Initialize` and `Open`. The returned session supports prompts, steering, cancellation, mode and model selection, and close. Pass a native session ID to `Open` to resume. The caller supplies the permission and notification handlers and decides when to save a native ID, retry a turn or start a new session. Both Go packages can run directly inside an application without starting a daemon or opening the CLI database.
+
+History and memory are opt-in for an application, through `github.com/Stonelinks/harness/history`. Its zero `Config` records nothing and contacts nothing. Set `Path` to record turns in a SQLite file, and `Memory` to use a Hindsight bank, with a separate switch for each use:
+
+```go
+cfg := history.Config{
+    Path: filepath.Join(dataDir, "history.db"),
+    Memory: history.Memory{
+        Bank:     "http://127.0.0.1:18888/v1/default/banks/my-app",
+        Upload:   true, // deliver recorded turns to the bank
+        Recall:   true, // give agents a recall tool over it
+        Required: true, // fail a turn before it starts when the bank is down
+    },
+}
+session, reply, err := cfg.Prompt(ctx, harness.ACPRequest{Harness: choice.Harness, Model: choice.Model, Dir: workdir, Prompt: prompt})
+```
+
+`Prompt` takes the same request as `harness.ACPPrompt` and also returns the turn's ID in the history file. `Recall` searches the bank directly and `Check` reports a configuration that cannot work or a required bank that does not answer. The recall tool is served by the harness CLI, which must be installed beside the application. This package brings in SQLite; the other two do not.
 
 ## Development
 
