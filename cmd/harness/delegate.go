@@ -31,6 +31,7 @@ func cmdServe(args []string, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	syncSkill() // the agents this daemon starts load it from this machine's home
 	// Ctrl-C stops at once. SIGTERM drains: no new agents, running ones finish.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
@@ -109,7 +110,7 @@ type target struct {
 func delegate(ctx context.Context, to target, harnessID, pin, prompt string, yolo bool, out, progress io.Writer) (string, error) {
 	var session *pb.Session
 	var res harness.Resolution
-	err := cli.RequireMemory(ctx)
+	err := prepare(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -276,6 +277,46 @@ func knownHosts() string {
 	return ". Set up now: " + strings.Join(names, ", ")
 }
 
+// mcpTools is what the server offers: the tools/list reply and the guide's
+// tool list come from this one place.
+func mcpTools(delegates bool) []map[string]any {
+	text := func(description string) map[string]any {
+		return map[string]any{"type": "string", "description": description}
+	}
+	tools := []map[string]any{{
+		"name":        "recall",
+		"description": "Search the long-term memory shared by every coding agent on this machine: facts, decisions and outcomes from earlier conversations with any of them. Call it before starting work that may have history, such as a project's conventions, an earlier decision or how a problem was solved before.",
+		"inputSchema": map[string]any{
+			"type":       "object",
+			"properties": map[string]any{"query": text("What to look for, as a question or a topic")},
+			"required":   []string{"query"},
+		},
+	}, {
+		"name":        "guide",
+		"description": "How to use harness well: when to delegate, how to pick an agent and tier, verifying with a different agent, continuing a conversation, remote machines, and every command. Read it once before your first delegation.",
+		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+	}}
+	if !delegates {
+		return tools
+	}
+	return append(tools, map[string]any{
+		"name":        "delegate",
+		"description": "Hand a task to another coding agent, on this machine or with host on another one, and return its final reply. The agent works with its own tools and does not see this conversation, so the prompt must stand alone. The result also names a session: pass it back as session with a new prompt to continue that agent's conversation, which then remembers its earlier turns.",
+		"inputSchema": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"harness": text("Which agent: claude, codex, kimi or antigravity. Required unless session is given"),
+				"session": text("Continue an earlier delegation: the session its result named. Give only prompt with it; the agent, tier, host and directory stay as they were"),
+				"tier":    text("Effort tier: easy, medium, hard or max (default hard)"),
+				"prompt":  text("The complete task"),
+				"host":    text("Optional ssh destination of a machine set up with harness remote setup; the agent runs there" + knownHosts()),
+				"dir":     text("Optional directory the agent works in; default the current one, or on a host its home directory"),
+			},
+			"required": []string{"prompt"},
+		},
+	})
+}
+
 func mcpCall(method string, params json.RawMessage, yolo, delegates bool) (result any, rpcErr string) {
 	switch method {
 	case "initialize":
@@ -290,41 +331,12 @@ func mcpCall(method string, params json.RawMessage, yolo, delegates bool) (resul
 			"protocolVersion": p.ProtocolVersion,
 			"capabilities":    map[string]any{"tools": map[string]any{}},
 			"serverInfo":      map[string]any{"name": "harness", "version": "1"},
+			"instructions":    mcpInstructions,
 		}, ""
 	case "ping":
 		return map[string]any{}, ""
 	case "tools/list":
-		text := func(description string) map[string]any {
-			return map[string]any{"type": "string", "description": description}
-		}
-		tools := []map[string]any{{
-			"name":        "recall",
-			"description": "Search the long-term memory shared by every coding agent on this machine: facts, decisions and outcomes from earlier conversations with any of them. Call it before starting work that may have history, such as a project's conventions, an earlier decision or how a problem was solved before.",
-			"inputSchema": map[string]any{
-				"type":       "object",
-				"properties": map[string]any{"query": text("What to look for, as a question or a topic")},
-				"required":   []string{"query"},
-			},
-		}}
-		if !delegates {
-			return map[string]any{"tools": tools}, ""
-		}
-		return map[string]any{"tools": append(tools, map[string]any{
-			"name":        "delegate",
-			"description": "Hand a task to another coding agent, on this machine or with host on another one, and return its final reply. The agent works with its own tools and does not see this conversation, so the prompt must stand alone. The result also names a session: pass it back as session with a new prompt to continue that agent's conversation, which then remembers its earlier turns.",
-			"inputSchema": map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"harness": text("Which agent: claude, codex, kimi or antigravity. Required unless session is given"),
-					"session": text("Continue an earlier delegation: the session its result named. Give only prompt with it; the agent, tier, host and directory stay as they were"),
-					"tier":    text("Effort tier: easy, medium, hard or max (default hard)"),
-					"prompt":  text("The complete task"),
-					"host":    text("Optional ssh destination of a machine set up with harness remote setup; the agent runs there" + knownHosts()),
-					"dir":     text("Optional directory the agent works in; default the current one, or on a host its home directory"),
-				},
-				"required": []string{"prompt"},
-			},
-		})}, ""
+		return map[string]any{"tools": mcpTools(delegates)}, ""
 	case "tools/call":
 		var p struct {
 			Name      string `json:"name"`
@@ -334,6 +346,13 @@ func mcpCall(method string, params json.RawMessage, yolo, delegates bool) (resul
 		}
 		if err := json.Unmarshal(params, &p); err != nil {
 			return nil, "unknown tool"
+		}
+		if p.Name == "guide" {
+			text, err := guide()
+			if err != nil {
+				text = fmt.Sprintf("guide unavailable: %v", err)
+			}
+			return map[string]any{"content": []map[string]any{{"type": "text", "text": text}}, "isError": err != nil}, ""
 		}
 		if p.Name == "recall" {
 			found, err := cli.Recall(context.Background(), p.Arguments.Query)

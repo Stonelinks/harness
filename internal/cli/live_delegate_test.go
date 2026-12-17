@@ -148,6 +148,10 @@ func TestLiveDelegate(t *testing.T) {
 	// Every agent reaches the recall tool: delegated ones through the daemon,
 	// local ones through their own CLI. The test binary refuses outside
 	// connections, so the tool's own failure text proves the call was made.
+	// An agent may quote the whole error or only its cause.
+	recalled := func(out string) bool {
+		return strings.Contains(out, "recall failed") || strings.Contains(out, "live test history is local")
+	}
 	const recall = `Call the recall tool with the query "indentation". Then reply with only the exact text the tool returned.`
 	if slices.Contains(providers, harness.Antigravity) {
 		// Its CLI takes servers for one run only over ACP, so the tool is saved
@@ -155,12 +159,27 @@ func TestLiveDelegate(t *testing.T) {
 		run("mcp", "install")
 	}
 	for _, p := range served {
-		if out := run("delegate", p, "easy", recall); !strings.Contains(out, "recall failed") {
+		if out := run("delegate", p, "easy", recall); !recalled(out) {
 			t.Fatalf("%s delegated: recall tool not reached: %q", p, out)
 		}
 	}
+	// The guide reaches each agent twice over: as the skill the runs above
+	// installed where its CLI loads skills, and from the guide tool.
+	manifest := filepath.Join(t.TempDir(), "skills.json")
+	if err := os.WriteFile(manifest, []byte(`{"skills":["harness"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out := run("check", "--tools", "--manifest", manifest, "--tier", "easy", "--harness", strings.Join(providers, ",")); strings.Count(out, "skills-missing") != len(providers) {
+		t.Fatalf("skill check covered the wrong providers:\n%s", out)
+	}
+	const guide = `Call the guide tool. Then reply with only the heading of its section about verifying.`
+	for _, p := range served {
+		if out := run("delegate", p, "easy", guide); !strings.Contains(strings.ToLower(out), "different agent") {
+			t.Fatalf("%s delegated: guide tool not reached: %q", p, out)
+		}
+	}
 	for _, p := range providers {
-		if out := run(p, "easy", recall); !strings.Contains(out, "recall failed") {
+		if out := run(p, "easy", recall); !recalled(out) {
 			t.Fatalf("%s local: recall tool not reached: %q", p, out)
 		}
 	}

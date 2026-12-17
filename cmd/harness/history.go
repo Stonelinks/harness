@@ -17,7 +17,7 @@ import (
 )
 
 func resume(id, prompt string, safe bool) error {
-	if err := cli.RequireMemory(context.Background()); err != nil {
+	if err := prepare(context.Background()); err != nil {
 		return err
 	}
 	code, err := cli.Resume(id, prompt, safe)

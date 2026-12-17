@@ -49,6 +49,9 @@ const usage = `harness - one command for every agent CLI, at one tier ladder (ea
   harness delegate --continue <session> [--safe] "prompt"
                                                  send another prompt to a delegated conversation, on the machine it ran on.
                                                  The delegate tool takes the same session
+  harness skill                                  print the guide to using harness well: when to delegate, verify and
+                                                 continue, with these commands, the tier table and the tools. Each run
+                                                 keeps it installed as the "harness" skill of every agent CLI
   harness mcp install                            save the recall tool in Antigravity's own configuration: its CLI takes
                                                  MCP servers for a single run only when delegated to
   harness remote list                            every machine set up from here: its daemon, and each CLI's version and sign-in
@@ -147,6 +150,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 			return cmdDelegate(args[1:], stdout, stderr)
 		case "remote":
 			return cmdRemote(args[1:], stderr)
+		case "skill":
+			return cmdSkill(stdout)
 		case "mcp":
 			if len(args) == 2 && args[1] == "install" {
 				return installMCP(stderr)
@@ -172,6 +177,17 @@ func cmdTiers(args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
+	table, err := tierTable(reg)
+	if err != nil {
+		return err
+	}
+	sayln(stdout, src)
+	sayf(stdout, "%s", table)
+	return nil
+}
+
+// tierTable is every harness's model and effort at each tier, one row each.
+func tierTable(reg *harness.Registry) (string, error) {
 	rows := [][]string{append([]string{"harness"}, harness.Tiers...)}
 	for _, h := range reg.Harnesses {
 		name := h.ID
@@ -182,7 +198,7 @@ func cmdTiers(args []string, stdout io.Writer) error {
 		for _, t := range harness.Tiers {
 			res, err := reg.Resolve(h.ID, t)
 			if err != nil {
-				return err
+				return "", err
 			}
 			model := res.Model
 			if model == "" {
@@ -196,13 +212,13 @@ func cmdTiers(args []string, stdout io.Writer) error {
 		}
 		rows = append(rows, row)
 	}
-	sayln(stdout, src)
 	widths := make([]int, len(rows[0]))
 	for _, r := range rows {
 		for i, c := range r {
 			widths[i] = max(widths[i], len(c))
 		}
 	}
+	var table strings.Builder
 	for _, r := range rows {
 		var line strings.Builder
 		for i, c := range r {
@@ -211,9 +227,9 @@ func cmdTiers(args []string, stdout io.Writer) error {
 			}
 			fmt.Fprintf(&line, "%-*s", widths[i], c)
 		}
-		sayln(stdout, strings.TrimRight(line.String(), " "))
+		table.WriteString(strings.TrimRight(line.String(), " ") + "\n")
 	}
-	return nil
+	return table.String(), nil
 }
 
 func cmdResolve(args []string, stdout io.Writer) error {
@@ -328,7 +344,7 @@ func cmdRun(args []string, stderr io.Writer) error {
 		}
 		return resume(id, a.prompt, !a.yolo)
 	}
-	if err := cli.RequireMemory(context.Background()); err != nil {
+	if err := prepare(context.Background()); err != nil {
 		return err
 	}
 	a, err := parseRun(reg, args)

@@ -232,6 +232,9 @@ func TestJudgeTools(t *testing.T) {
 	if m.Servers["hello"].Env != nil {
 		t.Error("prepare changed the manifest")
 	}
+	if skillsOnly, err := ParseManifest([]byte(`{"skills":["harness"]}`)); err != nil || strings.Contains(skillsOnly.prompt(), "tool server") || !strings.Contains(skillsOnly.prompt(), "skills-missing:") {
+		t.Errorf("a manifest of skills alone: %v", err)
+	}
 	for _, bad := range []string{`{}`, `{"servers": {"Bad Name": {"url": "x"}}}`, `{"servers": {"x": {}}}`, `{"servers": {"x": {"url": "u", "command": "c"}}}`} {
 		if _, err := ParseManifest([]byte(bad)); err == nil {
 			t.Errorf("ParseManifest accepted %s", bad)

@@ -28,8 +28,8 @@ func ParseManifest(data []byte) (*Manifest, error) {
 	if err := json.Unmarshal(data, &m); err != nil {
 		return nil, fmt.Errorf("manifest: %w", err)
 	}
-	if len(m.Servers) == 0 {
-		return nil, fmt.Errorf("manifest: no servers")
+	if len(m.Servers) == 0 && len(m.Skills) == 0 {
+		return nil, fmt.Errorf("manifest: no servers or skills")
 	}
 	for name, s := range m.Servers {
 		if !toolName.MatchString(name) {
@@ -115,8 +115,10 @@ func (m *Manifest) prepare() (servers map[string]harness.Server, tokens map[stri
 func (m *Manifest) prompt() string {
 	names := m.ServerNames()
 	var b strings.Builder
-	b.WriteString("Capability check. Read-only: do not write, send, create or change anything anywhere.\n" +
-		"For each tool server below, make exactly one read-only call with its tools and note what it returned:\n")
+	b.WriteString("Capability check. Read-only: do not write, send, create or change anything anywhere.\n")
+	if len(names) > 0 {
+		b.WriteString("For each tool server below, make exactly one read-only call with its tools and note what it returned:\n")
+	}
 	for _, n := range names {
 		read := m.Servers[n].Read
 		if read == "" {
@@ -125,7 +127,7 @@ func (m *Manifest) prompt() string {
 		fmt.Fprintf(&b, "- %s: %s\n", n, read)
 	}
 	if len(m.Skills) > 0 {
-		b.WriteString("Then check which of these skills you can load (from your skills list): " + strings.Join(m.Skills, ", ") + ".\n")
+		b.WriteString("Check which of these skills you can load (from your skills list): " + strings.Join(m.Skills, ", ") + ".\n")
 	}
 	b.WriteString("Reply with ONLY these lines, nothing else:\n")
 	for _, n := range names {
