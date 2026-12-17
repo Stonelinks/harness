@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+#MISE description="Verify the tool lock and resolve the checkout environment in a clean shell"
+set -euo pipefail
+mise lock --check
+for shell in bash zsh; do
+    command -v "$shell" >/dev/null || continue
+    # shellcheck disable=SC2016
+    env -i HOME="$HOME" PATH=/usr/bin:/bin \
+        ${MISE_DATA_DIR:+MISE_DATA_DIR="$MISE_DATA_DIR"} \
+        "$(command -v "$shell")" -ec '
+            . ./env.sh
+            test "$(command -v mise)" = "$PWD/dist/tools/mise"
+            for tool in bun go protoc sqlc shellcheck hadolint shfmt golangci-lint govulncheck; do
+                test "$(command -v "$tool")" = "$(mise which "$tool")"
+            done
+            for tool in harness kimi claude-agent-acp codex-acp; do
+                test "$(command -v "$tool")" = "$PWD/dist/bin/$tool"
+            done'
+done
+test -r .agents/skills/ponytail/SKILL.md

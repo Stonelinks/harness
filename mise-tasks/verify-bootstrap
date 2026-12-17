@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+#MISE description="Bootstrap a clean Linux image and run the unsigned checks inside it"
+set -euo pipefail
+image=$(mktemp)
+trap 'rm -f "$image"' EXIT
+docker build --iidfile "$image" .
+docker run --rm "$(cat "$image")"

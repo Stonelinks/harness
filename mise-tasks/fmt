@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+#MISE description="Format Go sources, shell scripts, JavaScript and package metadata"
+set -euo pipefail
+find . \( -name node_modules -o -name dist -o -name .git \) -prune -o -name '*.go' -exec gofmt -w {} +
+for file in scripts/*; do
+    if grep -Eq '^#!.*(ba)?sh$' <<<"$(head -1 "$file")"; then shfmt -w -i 4 -ci "$file"; fi
+done
+shfmt -w -i 4 -ci bin/bootstrap mise-tasks/* env.sh .envrc
+bun run --bun prettier --write package.json eslint.config.mjs 'internal/**/*.js'

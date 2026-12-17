@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+#MISE description="Build, verify generated code and run every unsigned and signed-in stage"
+set -euo pipefail
+mise run setup
+stages=(generate check-go test-go check-shell check-js check-docker check-env)
+if [[ ${HARNESS_BOOTSTRAP_CONTAINER:-} != 1 ]]; then
+    stages+=(verify-bootstrap check-remote test-live check-tools)
+fi
+status=0
+for stage in "${stages[@]}"; do
+    if [[ $stage == generate ]]; then
+        mise run generate --check || status=1
+    else
+        mise run "$stage" || status=1
+    fi
+done
+exit "$status"

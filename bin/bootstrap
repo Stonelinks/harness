@@ -2,13 +2,46 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# Debian and Ubuntu may start with only Bash and a package manager.
+if [[ $(uname -s) == Linux ]]; then
+    packages=()
+    command -v curl >/dev/null || packages+=(curl)
+    command -v git >/dev/null || packages+=(git)
+    command -v unzip >/dev/null || packages+=(unzip)
+    command -v xz >/dev/null || packages+=(xz-utils)
+    command -v cc >/dev/null || packages+=(gcc)
+    [[ -e /usr/include/stdlib.h ]] || packages+=(libc6-dev)
+    [[ -s /etc/ssl/certs/ca-certificates.crt ]] || packages+=(ca-certificates)
+    if ((${#packages[@]})); then
+        if ! command -v apt-get >/dev/null; then
+            echo "Install the missing prerequisites: ${packages[*]}" >&2
+            exit 1
+        fi
+        apt=(apt-get)
+        if ((EUID != 0)); then apt=(sudo apt-get); fi
+        "${apt[@]}" update
+        "${apt[@]}" install -y --no-install-recommends "${packages[@]}"
+    fi
+fi
+
 # Pin the tool that installs the rest of the toolchain.
 version=2026.12.6
 case "$(uname -sm)" in
-    'Darwin arm64') platform=macos-arm64; sha=ce877812153add3e39f0263480e6f28629fd49716716d6d114759a4cc5232860 ;;
-    'Linux x86_64') platform=linux-x64; sha=78c52668fc94bc7e4b82a902f9a192f80296edd7a04990c4ff4da47d174ccdef ;;
-    'Linux aarch64'|'Linux arm64') platform=linux-arm64; sha=1ce80ad2b79f13e322c33ae25ecb221b1951fc25c85d5c52a19d05d5d6772395 ;;
-    *) echo "Unsupported platform: $(uname -sm)" >&2; exit 1 ;;
+    'Darwin arm64')
+        platform=macos-arm64
+        sha=ce877812153add3e39f0263480e6f28629fd49716716d6d114759a4cc5232860
+        ;;
+    'Linux x86_64')
+        platform=linux-x64
+        sha=78c52668fc94bc7e4b82a902f9a192f80296edd7a04990c4ff4da47d174ccdef
+        ;;
+    'Linux aarch64' | 'Linux arm64')
+        platform=linux-arm64
+        sha=1ce80ad2b79f13e322c33ae25ecb221b1951fc25c85d5c52a19d05d5d6772395
+        ;;
+    *)
+        echo "Unsupported platform: $(uname -sm)" >&2; exit 1
+        ;;
 esac
 
 mise="$PWD/dist/tools/mise-$version-$platform"
@@ -23,5 +56,6 @@ if [[ ! -x "$mise" ]]; then
     mv -f "$tmp" "$mise"
 fi
 "$mise" trust --quiet "$PWD/mise.toml"
-"$mise" install --locked
-exec "$mise" run build
+ln -sfn "${mise##*/}" dist/tools/mise
+export PATH="$PWD/dist/tools:$PATH"
+exec "$mise" run setup

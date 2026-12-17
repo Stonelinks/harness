@@ -1,0 +1,6 @@
+# hadolint config for `mise run check-docker`.
+failure-threshold: info
+ignored:
+  # Pinning apt package versions in a Debian image breaks as soon as the
+  # archive moves on; the base image itself is pinned by digest instead.
+  - DL3008

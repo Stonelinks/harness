@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+#MISE description="Verify locked JS dependencies, lint project JavaScript and audit packages"
+set -euo pipefail
+bun install --frozen-lockfile --ignore-scripts
+bun run --bun eslint --max-warnings 0 eslint.config.mjs 'internal/**/*.js'
+bun run --bun prettier --check package.json eslint.config.mjs 'internal/**/*.js'
+bun audit

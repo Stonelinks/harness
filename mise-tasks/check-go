@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+#MISE description="Verify module integrity, gofmt, vet, lint and reachable vulnerabilities"
+set -euo pipefail
+status=0
+go mod tidy -diff || status=1
+go mod verify || status=1
+# Scope gofmt to this module's sources, excluding downloaded and built artifacts.
+unformatted=$(find . \( -name node_modules -o -name dist -o -name .git \) -prune -o -name '*.go' -exec gofmt -l {} +)
+if [[ -n $unformatted ]]; then
+    echo "$unformatted" >&2
+    status=1
+fi
+packages=(. ./cmd/... ./harness/... ./internal/... ./internal/cli/testdata/hello-mcp)
+go vet "${packages[@]}" || status=1
+golangci-lint run "${packages[@]}" || status=1
+govulncheck "${packages[@]}" || status=1
+exit "$status"
