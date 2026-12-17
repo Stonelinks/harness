@@ -10,4 +10,4 @@ Run `mise run check` to build from this checkout, compare generated bindings, ru
 
 The full host check needs a running Docker engine, OpenSSH, tmux, network access and signed-in provider CLIs. The bootstrap image has no provider logins or Docker socket and runs the unsigned development checks. Dependency installation and vulnerability databases use the network.
 
-Work from the current checkout. Check `git status` before editing or committing, preserve concurrent changes, and stage your paths explicitly. Keep provider credentials and personal configuration outside the repository.
+Work against the `main` branch in this repository. Work from the current checkout. Check `git status` before editing or committing, preserve concurrent changes, and stage your paths explicitly. Keep provider credentials and personal configuration outside the repository.
