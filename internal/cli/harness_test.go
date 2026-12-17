@@ -462,7 +462,4 @@ func TestCheckFixtures(t *testing.T) {
 			t.Errorf("no observer for %s", id)
 		}
 	}
-	if m := DefaultManifest(); m.Servers["hello"].TokenEnv == "" {
-		t.Error("default manifest: hello has no token_env")
-	}
 }

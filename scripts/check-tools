@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Run the signed-in model matrix and the MCP tool matrix against a test-only
+# MCP server built from internal/cli/testdata/hello-mcp. Arguments are passed
+# to both `harness check` runs, e.g. --harness claude,codex. $HARNESS_BIN names
+# the harness to check (default: this checkout's dist/bin/harness).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+binary="${HARNESS_BIN:-$PWD/dist/bin/harness}"
+[[ -x $binary ]] || {
+    echo "no harness at $binary: run mise run build or set HARNESS_BIN" >&2
+    exit 1
+}
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+fixture=internal/cli/testdata/hello-mcp
+
+go build -o "$tmp/hello-mcp" "./$fixture"
+export PATH="$tmp:$PATH"
+
+status=0
+# Exit 3 means every reply was right but some model or effort was not observed.
+"$binary" check "$@" || {
+    code=$?
+    if [[ $code == 3 ]]; then
+        echo "check-tools: model matrix passed with unverified rows" >&2
+    else
+        status=1
+    fi
+}
+"$binary" check --tools --manifest "$fixture/manifest.json" "$@" || status=1
+exit "$status"

@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Exercise a source build against a disposable SSH host in Docker.
-# Pass a previous Linux harness binary as the second argument to test a
-# pre-gRPC (NATS) upgrade. Without it, exercise two gRPC daemon generations.
+# Pass an older Linux harness binary as the second argument to test the upgrade
+# from it while it runs a turn. Its delegation transport is read from the binary
+# (gRPC when it knows HARNESS_GRPC_ADDR, NATS otherwise); set
+# HARNESS_CHECK_OLD_TRANSPORT=grpc or nats to override. Without it, exercise two
+# daemon generations of this build.
 set -euo pipefail
 trap 'echo "check-remote failed on line $LINENO" >&2' ERR
 command -v docker >/dev/null || {
@@ -10,6 +13,22 @@ command -v docker >/dev/null || {
 }
 binary="$(cd "$(dirname "${1:?usage: scripts/check-remote /path/to/harness [legacy-linux-binary]}")" && pwd)/$(basename "$1")"
 legacy="${2:-}"
+old_transport=grpc
+if [[ -n $legacy ]]; then
+    legacy="$(cd "$(dirname "$legacy")" && pwd)/$(basename "$legacy")"
+    if ! grep -aq HARNESS_GRPC_ADDR "$legacy"; then old_transport=nats; fi
+    old_transport="${HARNESS_CHECK_OLD_TRANSPORT:-$old_transport}"
+fi
+case "$old_transport" in
+    grpc) transport=HARNESS_GRPC_ADDR=127.0.0.1:4233 ;;
+    nats) transport=HARNESS_NATS_URL=nats://127.0.0.1:4233 ;;
+    *)
+        echo "HARNESS_CHECK_OLD_TRANSPORT must be grpc or nats" >&2
+        exit 1
+        ;;
+esac
+# The SSH payloads built beside the binary, whatever symlink named it.
+payloads="$(cd -P "$(dirname "$binary")/.." && pwd)/remote"
 cd "$(dirname "$0")/.."
 tmp="$(mktemp -d)"
 name="harness-check-remote-$$"
@@ -49,7 +68,7 @@ if grep -Eq "installing|uploading" <<<"$again"; then
     exit 1
 fi
 # Setup left one daemon running, and the second setup kept it.
-pid() { ssh "${flags[@]}" "$dest" 'cat "$HOME/.team2-harness/serve.pid"'; }
+pid() { ssh "${flags[@]}" "$dest" 'cat "$HOME/.harness/serve.pid"'; }
 daemon() { harness remote status "$dest" -- "${flags[@]}" 2>/dev/null | grep '^daemon' || true; }
 first="$(pid)"
 grep -q "running (pid $first)" <<<"$(daemon)"
@@ -57,7 +76,7 @@ harness remote setup --no-login "$dest" -- "${flags[@]}" >/dev/null 2>&1 || true
 test "$(pid)" = "$first"
 # A delegation that finds a daemon from another build replaces it first.
 # shellcheck disable=SC2016 # expanded on the remote
-ssh "${flags[@]}" "$dest" 'echo stale >"$HOME/.team2-harness/serve.sha256"'
+ssh "${flags[@]}" "$dest" 'echo stale >"$HOME/.harness/serve.sha256"'
 harness delegate --on "$dest" claude easy hi -- "${flags[@]}" >"$tmp/upgrade" 2>&1 || true
 grep -q "bringing it up to date" "$tmp/upgrade"
 test "$(pid)" != "$first"
@@ -65,7 +84,7 @@ harness remote stop "$dest" -- "${flags[@]}"
 grep -q "stopped" <<<"$(daemon)"
 # An obsolete stopped binary need not be able to launch. SSH replaces it first.
 # shellcheck disable=SC2016 # expanded on the remote
-ssh "${flags[@]}" "$dest" 'R="$HOME/.team2-harness"; echo stale >"$R/harness.sha256"; printf "#!/bin/sh\nexit 1\n" >"$R/bin/harness"'
+ssh "${flags[@]}" "$dest" 'R="$HOME/.harness"; echo stale >"$R/harness.sha256"; printf "#!/bin/sh\nexit 1\n" >"$R/bin/harness"'
 if harness delegate --on "$dest" claude easy hi -- "${flags[@]}" >"$tmp/delegate" 2>&1; then
     echo "a signed-out remote answered a delegation" >&2
     exit 1
@@ -86,20 +105,17 @@ grep -q "stopped" <<<"$(daemon)"
 remote_ssh() { ssh "${flags[@]}" "$dest" "$1"; }
 if [[ -n $legacy ]]; then
     # shellcheck disable=SC2016
-    remote_ssh 'cat >"$HOME/.team2-harness/bin/harness"' <"$legacy"
-    transport=HARNESS_NATS_URL=nats://127.0.0.1:4233
-else
-    transport=HARNESS_GRPC_ADDR=127.0.0.1:4233
+    remote_ssh 'cat >"$HOME/.harness/bin/harness"' <"$legacy"
 fi
 # shellcheck disable=SC2016 # expanded on the remote
-remote_ssh 'cat >"$HOME/.team2-harness/home/upgrade-provider.js"' <internal/cli/testdata/remote/upgrade-provider.js
+remote_ssh 'cat >"$HOME/.harness/home/upgrade-provider.js"' <internal/cli/testdata/remote/upgrade-provider.js
 # shellcheck disable=SC2016 # the wrapper runs in the remote daemon's isolated home
-remote_ssh 'cat >"$HOME/.team2-harness/bin/agy"; chmod +x "$HOME/.team2-harness/bin/agy"' <<'WRAPPER'
+remote_ssh 'cat >"$HOME/.harness/bin/agy"; chmod +x "$HOME/.harness/bin/agy"' <<'WRAPPER'
 #!/bin/sh
 exec bun-run "$HOME/upgrade-provider.js" "$@"
 WRAPPER
 # shellcheck disable=SC2016 # expanded by the remote shell for both legacy commands
-remote_env='R="$HOME/.team2-harness"; export HOME="$R/home" PATH="$R/bin:$PATH"; cd "$HOME";'
+remote_env='R="$HOME/.harness"; export HOME="$R/home" PATH="$R/bin:$PATH"; cd "$HOME";'
 # shellcheck disable=SC2016 # expanded on the remote
 remote_ssh "$remote_env"'sha256sum "$R/bin/harness" | cut -d" " -f1 >"$R/harness.sha256"; cp "$R/harness.sha256" "$R/serve.sha256"; nohup harness serve --listen 127.0.0.1:4233 >"$R/serve.log" 2>&1 </dev/null & echo $! >"$R/serve.pid"'
 until_remote() {
@@ -111,21 +127,21 @@ until_remote() {
     return 1
 }
 # shellcheck disable=SC2016 # expanded on the remote
-until_remote 'grep -q serving "$HOME/.team2-harness/serve.log"'
+until_remote 'grep -q serving "$HOME/.harness/serve.log"'
 legacy_pid="$(pid)"
 remote_ssh "$remote_env $transport harness delegate antigravity easy legacy" >"$tmp/turn-legacy" 2>"$tmp/legacy.log" &
 old_turn=$!
 # shellcheck disable=SC2016 # expanded on the remote
-until_remote 'grep -qx legacy "$HOME/.team2-harness/home/executions" 2>/dev/null'
+until_remote 'grep -qx legacy "$HOME/.harness/home/executions" 2>/dev/null'
 harness delegate --on "$dest" antigravity easy first >"$tmp/turn-first" 2>"$tmp/first.log" &
 first_turn=$!
 harness delegate --on "$dest" antigravity easy second >"$tmp/turn-second" 2>"$tmp/second.log" &
 second_turn=$!
 # shellcheck disable=SC2016 # expanded on the remote
-until_remote 'grep -q draining "$HOME/.team2-harness/serve.log"'
+until_remote 'grep -q draining "$HOME/.harness/serve.log"'
 test "$(pid)" = "$legacy_pid"
 # shellcheck disable=SC2016 # expanded on the remote
-remote_ssh 'touch "$HOME/.team2-harness/home/release"'
+remote_ssh 'touch "$HOME/.harness/home/release"'
 for job in "$old_turn" "$first_turn" "$second_turn"; do
     wait "$job" || {
         cat "$tmp"/{legacy,first,second}.log >&2; exit 1
@@ -133,18 +149,38 @@ for job in "$old_turn" "$first_turn" "$second_turn"; do
 done
 for turn in legacy first second; do grep -qx "$turn" "$tmp/turn-$turn"; done
 # shellcheck disable=SC2016 # expanded on the remote
-test "$(remote_ssh 'sort "$HOME/.team2-harness/home/executions"')" = "$(printf '%s\n' first legacy second)"
+test "$(remote_ssh 'sort "$HOME/.harness/home/executions"')" = "$(printf '%s\n' first legacy second)"
 test "$(pid)" != "$legacy_pid"
 harness remote stop "$dest"
 harness remote forget "$dest"
 grep -q "no remotes yet" <<<"$(harness remote list)"
 # shellcheck disable=SC2016 # expanded on the remote
 ssh "${flags[@]}" "$dest" '
-    "$HOME/.team2-harness/bin/harness" tiers >/dev/null
-    "$HOME/.team2-harness/bin/claude-agent-acp" --version >/dev/null
-    "$HOME/.team2-harness/bin/codex-acp" --version >/dev/null
-    "$HOME/.team2-harness/bin/kimi" --version >/dev/null
+    "$HOME/.harness/bin/harness" tiers >/dev/null
+    "$HOME/.harness/bin/claude-agent-acp" --version >/dev/null
+    "$HOME/.harness/bin/codex-acp" --version >/dev/null
+    "$HOME/.harness/bin/kimi" --version >/dev/null
     for stray in .local .claude .codex .kimi-code .gemini; do
-        test ! -e "$HOME/$stray" || { echo "setup wrote ~/$stray outside ~/.team2-harness" >&2; exit 1; }
+        test ! -e "$HOME/$stray" || { echo "setup wrote ~/$stray outside ~/.harness" >&2; exit 1; }
     done'
+# The remote holds exactly the payload this build ships, plus the test's agy wrapper.
+case "$(remote_ssh 'uname -m')" in
+    aarch64 | arm64) platform=linux-arm64 ;;
+    x86_64) platform=linux-amd64 ;;
+    *)
+        echo "unexpected remote architecture" >&2
+        exit 1
+        ;;
+esac
+want="$(cd "$payloads/$platform" && {
+    find bin lib \( -type f -o -type l \)
+    echo bin/agy
+} | LC_ALL=C sort)"
+# shellcheck disable=SC2016 # expanded on the remote
+have="$(remote_ssh 'cd "$HOME/.harness" && find bin lib \( -type f -o -type l \) | LC_ALL=C sort')"
+if [[ $have != "$want" ]]; then
+    diff <(echo "$want") <(echo "$have") >&2 || true
+    echo "the remote payload differs from $payloads/$platform" >&2
+    exit 1
+fi
 echo "Remote checks: all passed"

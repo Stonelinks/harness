@@ -14,7 +14,7 @@ import (
 // Run the actual CLI in each test terminal. The launcher cannot upload test
 // conversations to Hindsight. Provider processes use their own HTTP clients.
 func TestMain(m *testing.M) {
-	if os.Getenv("TEAM2_LIVE_TERMINAL") != "1" {
+	if os.Getenv("HARNESS_LIVE_TERMINAL") != "1" {
 		os.Exit(m.Run())
 	}
 	http.DefaultTransport = &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) {

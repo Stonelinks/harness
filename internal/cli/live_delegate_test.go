@@ -21,11 +21,11 @@ import (
 // the shell with `harness delegate`, once from inside another provider through
 // the delegate MCP tool.
 func TestLiveDelegate(t *testing.T) {
-	stage := os.Getenv("TEAM2_LIVE_DIR")
+	stage := os.Getenv("HARNESS_LIVE_DIR")
 	if stage == "" {
-		t.Skip("set TEAM2_LIVE_DIR to the staged binaries to test signed-in providers")
+		t.Skip("set HARNESS_LIVE_DIR to the staged binaries to test signed-in providers")
 	}
-	providers := strings.Fields(os.Getenv("TEAM2_LIVE_PROVIDERS"))
+	providers := strings.Fields(os.Getenv("HARNESS_LIVE_PROVIDERS"))
 	work, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

@@ -45,9 +45,9 @@ const usage = `harness - one command for every agent CLI, at one tier ladder (ea
                                                  make another machine ready to run the harnesses: upload harness, install each
                                                  missing CLI with its vendor's installer, open the sign-in of each CLI that
                                                  needs one, then run harness check there. Repeats only what is missing;
-                                                 everything lives in ~/.team2-harness on that machine. --no-login stops
-                                                 after installing. --use-home runs in the account's own home from then
-                                                 on, for a machine whose CLIs are already installed and signed in
+                                                 everything lives in ~/.harness on that machine. --no-login stops after
+                                                 installing. --use-home runs in the account's own home from then on, for
+                                                 a machine whose CLIs are already installed and signed in
   harness remote status <ssh-destination> [--harness h,..] [-- ssh flags]
                                                  the daemon, and each CLI's version and whether it is signed in there;
                                                  exit 1 on any gap
@@ -57,10 +57,10 @@ const usage = `harness - one command for every agent CLI, at one tier ladder (ea
                                                  once with --force
   harness check [--harness h,..] [--tier t,..]   one shell probe per unique (harness, model, effort); exit 0 all pass,
                                                  1 any fail, 3 only unverified (reply ok, model/effort not observed)
-  harness check --tools [--harness h,..] [--tier t] [--manifest file]
+  harness check --tools --manifest <file> [--harness h,..] [--tier t]
                                                  each harness makes one read per MCP server in the manifest and lists the
                                                  skills it cannot load (tier default medium). The servers are offered to
-                                                 that run only. Default manifest: the mock hello-mcp server. Exit 1 on any gap.
+                                                 that run only. Exit 1 on any gap.
 
 Tiers: easy, medium, hard, max (old names haiku, sonnet, opus, fable work too). Harnesses: claude, codex, kimi, antigravity (alias: agy).
 The registry is compiled in; $HARNESS_REGISTRY names a file to use instead, and tiers --refresh caches the published one.`
@@ -468,13 +468,16 @@ func cmdCheckTools(args []string, reg *harness.Registry, src harness.Source, onl
 	if len(onlyT) > 0 {
 		tier = onlyT[0]
 	}
-	manifest := cli.DefaultManifest()
-	if paths, err := listFlag(args, "--manifest"); err != nil {
+	paths, err := listFlag(args, "--manifest")
+	if err != nil {
 		return err
-	} else if paths != nil {
-		if manifest, err = cli.LoadManifest(strings.Join(paths, ",")); err != nil {
-			return err
-		}
+	}
+	if paths == nil {
+		return usageErr("check --tools needs --manifest <file>: a JSON file naming the MCP servers (and skills) every harness should reach")
+	}
+	manifest, err := cli.LoadManifest(strings.Join(paths, ","))
+	if err != nil {
+		return err
 	}
 	type row struct {
 		id     string

@@ -55,8 +55,8 @@ func TestParseRemoteStatus(t *testing.T) {
 // A daemon is only delegated to when it runs this checkout's build.
 func TestRemoteBuild(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("TEAM2_HARNESS_REMOTE", dir)
-	if _, _, err := remoteBuild("linux-arm64"); err == nil || !strings.Contains(err.Error(), "TEAM2_HARNESS_REMOTE") {
+	t.Setenv("HARNESS_REMOTE_PAYLOADS", dir)
+	if _, _, err := remoteBuild("linux-arm64"); err == nil || !strings.Contains(err.Error(), "HARNESS_REMOTE_PAYLOADS") {
 		t.Errorf("no build: %v", err)
 	}
 	if err := os.MkdirAll(filepath.Join(dir, "linux-arm64"), 0o750); err != nil {
@@ -108,14 +108,14 @@ func TestBundledAssets(t *testing.T) {
 		if err != nil || argv[0] != filepath.Join(bin, "codex-acp") {
 			t.Fatalf("adapter: %v, %v", argv, err)
 		}
-		if got := harness.ResolveCommand("hello-mcp"); got != filepath.Join(bin, "hello-mcp") {
+		if got := harness.ResolveCommand("bundled-tool"); got != filepath.Join(bin, "bundled-tool") {
 			t.Fatalf("fixture: %s", got)
 		}
 		return
 	}
 	release := t.TempDir()
 	bin := filepath.Join(release, "bin")
-	for _, name := range []string{"codex-acp", "hello-mcp"} {
+	for _, name := range []string{"codex-acp", "bundled-tool"} {
 		write(t, filepath.Join(bin, name), "#!/bin/sh\n")
 	}
 	write(t, filepath.Join(release, "remote", "linux-arm64", "sha256"), "test\n")
@@ -134,9 +134,9 @@ func TestBundledAssets(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", links)
-	t.Setenv("TEAM2_HARNESS_REMOTE", "")
+	t.Setenv("HARNESS_REMOTE_PAYLOADS", "")
 	t.Setenv("HARNESS_TEST_BUNDLE", "1")
-	if out, err := exec.Command(link, "-test.run=^TestBundledAssets$").CombinedOutput(); err != nil {
+	if out, err := exec.Command(link, "-test.run=^TestBundledAssets$").CombinedOutput(); err != nil { //nolint:gosec // link points to this test's executable
 		t.Fatalf("bundle lookup: %v\n%s", err, out)
 	}
 }

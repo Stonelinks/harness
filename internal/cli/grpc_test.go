@@ -198,7 +198,7 @@ func TestHealthAndDrain(t *testing.T) {
 	if _, err := os.Stat(d.pidFile); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("health launched an agent: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(home, ".local", "share", "team2", "harness", "history.db")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(home, ".local", "share", "harness", "history.db")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("health created history: %v", err)
 	}
 	watch, err := h.Watch(ctx, &healthpb.HealthCheckRequest{Service: "harness/fake"})

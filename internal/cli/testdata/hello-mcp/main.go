@@ -1,5 +1,6 @@
-// hello-mcp is a mock MCP server over stdio with one tool, hello. It exists
-// so `harness check --tools` can prove a harness really reaches an MCP server:
+// hello-mcp is a test-only mock MCP server over stdio with one tool, hello.
+// scripts/check-tools builds it and names it in manifest.json, so
+// `harness check --tools` can prove a harness really reaches an MCP server:
 // the greeting carries $HELLO_MCP_TOKEN, which only a real tool call returns.
 package main
 

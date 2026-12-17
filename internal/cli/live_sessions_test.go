@@ -152,11 +152,11 @@ func (m liveMux) send(s *liveSession, word string) {
 }
 
 func TestLiveSessions(t *testing.T) {
-	stage := os.Getenv("TEAM2_LIVE_DIR")
+	stage := os.Getenv("HARNESS_LIVE_DIR")
 	if stage == "" {
-		t.Skip("set TEAM2_LIVE_DIR to the staged binaries to test signed-in providers")
+		t.Skip("set HARNESS_LIVE_DIR to the staged binaries to test signed-in providers")
 	}
-	providers := strings.Fields(os.Getenv("TEAM2_LIVE_PROVIDERS"))
+	providers := strings.Fields(os.Getenv("HARNESS_LIVE_PROVIDERS"))
 	for i, p := range providers {
 		if !slices.Contains(harness.Embedded().IDs(), p) || slices.Contains(providers[:i], p) {
 			t.Fatalf("unknown or duplicate live provider %q", p)

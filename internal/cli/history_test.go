@@ -61,7 +61,7 @@ func testHistoryDB(t *testing.T) *sql.DB {
 func TestHistoryCutoverAndRetry(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	legacy := filepath.Join(home, ".local", "share", "team2", "harness", "history.sqlite")
+	legacy := filepath.Join(home, ".local", "share", "harness", "history.sqlite")
 	write(t, legacy, "legacy history")
 	db := testHistoryDB(t)
 	prompt := "same task\nwith two lines"

@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	_ "embed"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -14,9 +13,6 @@ import (
 
 	"github.com/Stonelinks/harness"
 )
-
-//go:embed tools.json
-var embeddedManifest []byte
 
 // Manifest lists what every harness is expected to reach: MCP servers and
 // skills. `check --tools` offers the servers to each run and asks for one
@@ -44,16 +40,6 @@ func ParseManifest(data []byte) (*Manifest, error) {
 		}
 	}
 	return &m, nil
-}
-
-// DefaultManifest is the built-in manifest: one mock server, hello, run by the
-// hello-mcp binary that ships beside harness.
-func DefaultManifest() *Manifest {
-	m, err := ParseManifest(embeddedManifest)
-	if err != nil {
-		panic(err) // the embedded file is checked by the tests
-	}
-	return m
 }
 
 // LoadManifest reads a manifest file.

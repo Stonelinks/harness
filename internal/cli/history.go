@@ -36,7 +36,7 @@ func historyDB() (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	dir := filepath.Join(home, ".local", "share", "team2", "harness")
+	dir := filepath.Join(home, ".local", "share", "harness")
 	if err = os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}

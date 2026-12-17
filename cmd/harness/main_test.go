@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -73,6 +74,14 @@ func TestTiersAndResolve(t *testing.T) {
 	}
 	if err := run([]string{"check", "--harness", "nope"}, &out, &errOut); err == nil {
 		t.Error("check with an unknown harness: want an error")
+	}
+	// The tool check has no built-in manifest: it stops before any provider runs.
+	t.Setenv("PATH", t.TempDir())
+	if err := run([]string{"check", "--tools"}, &out, &errOut); !errors.As(err, &e) || e.code != 2 || !strings.Contains(e.msg, "--manifest") {
+		t.Errorf("check --tools without a manifest: %v", err)
+	}
+	if err := run([]string{"check", "--tools", "--manifest", filepath.Join(t.TempDir(), "none.json")}, &out, &errOut); err == nil {
+		t.Error("check --tools with a missing manifest: want an error")
 	}
 	out.Reset()
 	if err := run([]string{"--help"}, &out, &errOut); err != nil || !strings.Contains(out.String(), "harness check --tools") {

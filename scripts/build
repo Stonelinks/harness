@@ -24,14 +24,26 @@ done
 while read -r digest tarball; do
     package=${tarball%-*.tgz}
     case "$package" in
-        bun-darwin-aarch64) goos=darwin; goarch=arm64 ;;
-        bun-linux-aarch64) goos=linux; goarch=arm64 ;;
-        bun-linux-x64-baseline) goos=linux; goarch=amd64 ;;
-        *) echo "Unknown Bun target: $package" >&2; exit 1 ;;
+        bun-darwin-aarch64)
+            goos=darwin
+            goarch=arm64
+            ;;
+        bun-linux-aarch64)
+            goos=linux
+            goarch=arm64
+            ;;
+        bun-linux-x64-baseline)
+            goos=linux
+            goarch=amd64
+            ;;
+        *)
+            echo "Unknown Bun target: $package" >&2
+            exit 1
+            ;;
     esac
     payload="$tree/remote/$goos-$goarch"
     mkdir -p "$payload/bin" "$payload/lib/kimi" "$payload/lib/node_modules/@anthropic-ai"
-    CGO_ENABLED=0 GOOS=$goos GOARCH=$goarch go build -trimpath -ldflags '-s -w' -o "$payload/bin/" ./cmd/harness ./cmd/hello-mcp
+    CGO_ENABLED=0 GOOS=$goos GOARCH=$goarch go build -trimpath -ldflags '-s -w' -o "$payload/bin/" ./cmd/harness
     curl -fsSL --retry 3 "https://registry.npmjs.org/@oven/$package/-/$tarball" -o "$work/$tarball"
     (cd "$work" && echo "$digest  $tarball" | "${sha512[@]}" -c -)
     tar -xzOf "$work/$tarball" package/bin/bun >"$payload/bin/bun-run"

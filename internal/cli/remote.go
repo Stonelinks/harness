@@ -21,20 +21,20 @@ import (
 
 // Provisioning another machine over ssh (`harness remote`):
 //
-//	~/.team2-harness/bin/            this checkout's harness, a bun runtime, and Kimi and the
-//	                                 ACP adapters as wrappers around it, built for the remote
-//	~/.team2-harness/lib/            the scripts those wrappers run
-//	~/.team2-harness/harness.sha256  their checksum, so unchanged builds are not re-sent
-//	~/.team2-harness/serve.pid       the one `harness serve` running there, started on demand
-//	~/.team2-harness/serve.sha256    the build that daemon was started from
-//	~/.team2-harness/serve.log       its output
-//	~/.team2-harness/home/           HOME for everything run there: the agent CLIs,
-//	                                 their logins and their run records
-//	~/.team2-harness/use-home        present when the remote runs in the account's
-//	                                 own home instead, with the CLIs and logins it has
+//	~/.harness/bin/            this checkout's harness, a bun runtime, and Kimi and the
+//	                           ACP adapters as wrappers around it, built for the remote
+//	~/.harness/lib/            the scripts those wrappers run
+//	~/.harness/harness.sha256  their checksum, so unchanged builds are not re-sent
+//	~/.harness/serve.pid       the one `harness serve` running there, started on demand
+//	~/.harness/serve.sha256    the build that daemon was started from
+//	~/.harness/serve.log       its output
+//	~/.harness/home/           HOME for everything run there: the agent CLIs,
+//	                           their logins and their run records
+//	~/.harness/use-home        present when the remote runs in the account's
+//	                           own home instead, with the CLIs and logins it has
 //
 // Each vendor's own installer puts its CLI under that HOME, and without
-// use-home removing ~/.team2-harness removes all of it.
+// use-home removing ~/.harness removes all of it.
 
 // ErrRemoteIncomplete reports a remote with a CLI missing or signed out.
 var ErrRemoteIncomplete = errors.New("remote is not fully set up")
@@ -46,7 +46,7 @@ var ErrRemoteIncomplete = errors.New("remote is not fully set up")
 // and the account's own keychain is closed to an ssh session. The isolated
 // home therefore gets a keychain of its own with an empty password: a login
 // there is as protected as the credential files the CLIs write on Linux.
-const remotePrelude = `R="$HOME/.team2-harness"; mkdir -p "$R/bin"; ` +
+const remotePrelude = `R="$HOME/.harness"; mkdir -p "$R/bin"; ` +
 	`if [ ! -e "$R/use-home" ]; then export HOME="$R/home"; mkdir -p "$HOME"; ` +
 	`if [ "$(uname)" = Darwin ]; then K="$HOME/Library/Keychains/login.keychain-db"; ` +
 	`if [ ! -e "$K" ]; then mkdir -p "$HOME/Library/Keychains" && security create-keychain -p "" "$K" && security set-keychain-settings "$K" && ` +
@@ -152,7 +152,7 @@ func remotePlatform(uname string) (string, error) {
 // remoteBuild is where this checkout's build for a remote platform is, and the
 // checksum that names it.
 func remoteBuild(platform string) (dir, sum string, err error) {
-	dir = os.Getenv("TEAM2_HARNESS_REMOTE")
+	dir = os.Getenv("HARNESS_REMOTE_PAYLOADS")
 	if dir == "" {
 		self, err := os.Executable()
 		if err != nil {
@@ -167,7 +167,7 @@ func remoteBuild(platform string) (dir, sum string, err error) {
 	dir = filepath.Join(dir, platform)
 	data, err := os.ReadFile(filepath.Join(dir, "sha256")) //nolint:gosec // this checkout's own build
 	if err != nil {
-		return "", "", fmt.Errorf("%w (install the matching remote payload or set TEAM2_HARNESS_REMOTE)", err)
+		return "", "", fmt.Errorf("%w (install the matching remote payload or set HARNESS_REMOTE_PAYLOADS)", err)
 	}
 	return dir, strings.TrimSpace(string(data)), nil
 }
@@ -337,7 +337,7 @@ func (r Remote) upload(ctx context.Context) error {
 	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return fmt.Errorf("%w (install the matching remote payload or set TEAM2_HARNESS_REMOTE)", err)
+		return fmt.Errorf("%w (install the matching remote payload or set HARNESS_REMOTE_PAYLOADS)", err)
 	}
 	defer func() { _ = root.Close() }()
 	r.sayf("harness\tuploading (%s)\n", platform)
