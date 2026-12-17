@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the signed-in provider suite with the release adapters on PATH.
+# Run the signed-in provider suite with the checkout's adapters on PATH.
 set -euo pipefail
 # The short path also fits the macOS Unix socket limit.
 stage="$(mktemp -d /tmp/team2-live.XXXXXXXX)"

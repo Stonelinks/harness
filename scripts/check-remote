@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Exercise an installed release against a disposable SSH host in Docker.
+# Exercise a source build against a disposable SSH host in Docker.
 # Pass a previous Linux harness binary as the second argument to test a
 # pre-gRPC (NATS) upgrade. Without it, exercise two gRPC daemon generations.
 set -euo pipefail

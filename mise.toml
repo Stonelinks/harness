@@ -1,0 +1,14 @@
+[settings]
+lockfile = true
+locked = true
+lockfile_platforms = ["linux-x64", "linux-arm64", "macos-arm64"]
+
+[tools]
+go = "1.26.12"
+bun = "1.3.14"
+
+[tasks.build]
+description = "Build the CLI, ACP adapters and SSH payloads from this checkout"
+sources = ["*.go", "cmd/**/*.go", "internal/**/*", "harness/**/*.go", "go.mod", "go.sum", "harnesses.json", "package.json", "bun.lock", "scripts/build", "scripts/adapter", "scripts/bun-sha512", "mise.toml", "mise.lock"]
+outputs = ["dist/bin/harness", "dist/bin/hello-mcp", "dist/bin/claude-agent-acp", "dist/bin/codex-acp", "dist/bin/kimi"]
+run = "bash scripts/build"

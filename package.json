@@ -1,5 +1,5 @@
 {
-  "name": "harness-release-tools",
+  "name": "harness-adapters",
   "private": true,
   "dependencies": {
     "@agentclientprotocol/claude-agent-acp": "0.118.1",

@@ -2,22 +2,19 @@
 
 Run Claude Code, Codex, Kimi, and Antigravity from one command, or drive them from Go over the Agent Client Protocol (ACP). Each provider has an easy, medium, hard, and max tier. The model and effort for each tier ship in the module.
 
-## Install the command
+## Build from source
 
-The release includes the Go command, a test MCP server, the ACP adapters, and remote bundles for Linux x86-64, Linux ARM64, and Apple Silicon. Windows users can run the Linux build under WSL. The installer retrieves the pinned Claude Agent SDK from npm and verifies its checksum. Sign in to the providers you intend to use.
+For now, the CLI is supported only from a source checkout. On Apple Silicon, Linux x86-64, or Linux ARM64 (including WSL), start with Git, Bash, curl, and CA certificates.
 
 ```sh
-version=v0.1.0
-release_dir="$HOME/.local/share/harness/releases"
-mkdir -p "$release_dir"
-cd "$release_dir"
-url="https://github.com/Stonelinks/harness/releases/download/$version"
-curl -fLO "$url/harness-$version.tar.gz"
-curl -fLO "$url/harness-$version.tar.gz.sha256"
-shasum -a 256 -c "harness-$version.tar.gz.sha256" && tar -xzf "harness-$version.tar.gz" && "./harness-$version/install"
+git clone https://github.com/Stonelinks/harness.git
+cd harness
+bin/bootstrap
+export PATH="$PWD/dist/bin:$PATH"
+harness tiers
 ```
 
-Add `~/.local/bin` to your PATH. The installer links `harness` to the executable in the unpacked release directory. Keep that directory for as long as you use that version.
+Bootstrap installs the locked Go and Bun toolchain and builds the CLI, ACP adapters, test MCP server, and SSH payloads. Install and sign in to the providers you use. To update, run `git pull --ff-only` and `bin/bootstrap` again. Add the checkout’s absolute `dist/bin` path to your shell profile to use it from any directory.
 
 ## Use the CLI
 
@@ -50,7 +47,7 @@ The CLI keeps session history, unredacted transcripts, and remembered SSH destin
 ## Use the Go module
 
 ```sh
-go get github.com/Stonelinks/harness@v0.1.0
+go get github.com/Stonelinks/harness@main
 ```
 
 ```go
@@ -82,10 +79,8 @@ func main() {
 }
 ```
 
-Registry lookups work offline. To run an ACP turn, make the provider executable available on PATH. Claude and Codex also require their adapters. Add the installed release's `bin` directory to PATH to use the bundled adapters from your own program. The request accepts a context through `ACPPrompt`, an `OnUpdate` callback for streaming, an `Approve` callback for permission requests, and an optional transport. The reply includes the provider's session ID.
+Go records the selected commit in your module. Registry lookups work offline. To run an ACP turn, put the provider executable on PATH. Claude and Codex also use the adapters in the checkout’s `dist/bin` directory. The request accepts a context through `ACPPrompt`, an `OnUpdate` callback for streaming, an `Approve` callback for permission requests, and an optional transport. The reply includes the provider's session ID.
 
 ## Development
 
-Run `go test -race ./...` for the offline suite. Run `scripts/generate --check` to verify the protobuf and SQLite bindings with protoc and sqlc installed. To exercise signed-in providers, put the installed adapters and provider CLIs on PATH and run `scripts/check-live`. Run `scripts/check-remote /absolute/path/to/harness` against a packaged installation to verify provisioning and in-flight daemon upgrades in Docker.
-
-`scripts/build-release v0.1.0` builds the distribution with Go 1.26.12 and Bun 1.3.14. The archive includes the license notices for bundled dependencies. The harness source is distributed under the MIT license.
+Run `go test -race ./...` for the offline suite. Run `scripts/generate --check` to verify the protobuf and SQLite bindings with protoc and sqlc installed. To exercise signed-in providers, put the checkout’s `dist/bin` and provider CLIs on PATH and run `scripts/check-live`. Run `scripts/check-remote dist/bin/harness` to verify provisioning and in-flight daemon upgrades in Docker.

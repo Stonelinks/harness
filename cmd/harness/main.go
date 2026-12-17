@@ -17,8 +17,6 @@ import (
 	"github.com/Stonelinks/harness/internal/cli"
 )
 
-var releaseVersion string // set by scripts/build-release
-
 const usage = `harness - one command for every agent CLI, at one tier ladder (easy/medium/hard/max).
 
   harness --version                                print the installed version
@@ -103,12 +101,9 @@ func run(args []string, stdout, stderr io.Writer) error {
 	if len(args) > 0 {
 		switch args[0] {
 		case "--version":
-			version := releaseVersion
-			if version == "" {
-				version = "(devel)"
-				if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {
-					version = info.Main.Version
-				}
+			version := "(devel)"
+			if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {
+				version = info.Main.Version
 			}
 			_, err := fmt.Fprintln(stdout, version)
 			return err

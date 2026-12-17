@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+root=$PWD
+mkdir -p dist
+work=$(mktemp -d "$root/dist/.build.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+tree="$work/tree"
+host=$(go env GOHOSTOS)-$(go env GOHOSTARCH)
+if command -v sha256sum >/dev/null; then
+    sha256=(sha256sum)
+    sha512=(sha512sum)
+else
+    sha256=(shasum -a 256)
+    sha512=(shasum -a 512)
+fi
+
+bun install --frozen-lockfile --ignore-scripts
+for adapter in claude-agent-acp codex-acp; do
+    bun build "node_modules/@agentclientprotocol/$adapter/dist/index.js" --target=bun --external '@anthropic-ai/claude-agent-sdk' --outfile "$work/$adapter.js"
+done
+
+# Each line pins the runtime used by Kimi and the ACP adapters on that target.
+while read -r digest tarball; do
+    package=${tarball%-*.tgz}
+    case "$package" in
+        bun-darwin-aarch64) goos=darwin; goarch=arm64 ;;
+        bun-linux-aarch64) goos=linux; goarch=arm64 ;;
+        bun-linux-x64-baseline) goos=linux; goarch=amd64 ;;
+        *) echo "Unknown Bun target: $package" >&2; exit 1 ;;
+    esac
+    payload="$tree/remote/$goos-$goarch"
+    mkdir -p "$payload/bin" "$payload/lib/kimi" "$payload/lib/node_modules/@anthropic-ai"
+    CGO_ENABLED=0 GOOS=$goos GOARCH=$goarch go build -trimpath -ldflags '-s -w' -o "$payload/bin/" ./cmd/harness ./cmd/hello-mcp
+    curl -fsSL --retry 3 "https://registry.npmjs.org/@oven/$package/-/$tarball" -o "$work/$tarball"
+    (cd "$work" && echo "$digest  $tarball" | "${sha512[@]}" -c -)
+    tar -xzOf "$work/$tarball" package/bin/bun >"$payload/bin/bun-run"
+    chmod +x "$payload/bin/bun-run"
+    cp "$work/claude-agent-acp.js" "$work/codex-acp.js" "$payload/lib/"
+    cp -R node_modules/@moonshot-ai/kimi-code/{dist,native,package.json,LICENSE} "$payload/lib/kimi/"
+    cp -R node_modules/@anthropic-ai/claude-agent-sdk "$payload/lib/node_modules/@anthropic-ai/"
+    for tool in kimi claude-agent-acp codex-acp; do install -m 755 scripts/adapter "$payload/bin/$tool"; done
+    (cd "$payload" && find bin lib -type f -exec "${sha256[@]}" {} + | LC_ALL=C sort | "${sha256[@]}" | cut -d' ' -f1 >sha256)
+done <scripts/bun-sha512
+
+# The CLI looks for the SSH payloads and adapter libraries relative to its executable.
+mkdir "$tree/bin"
+ln "$tree/remote/$host/bin/"* "$tree/bin/"
+ln -s "remote/$host/lib" "$tree/lib"
+"$tree/bin/harness" resolve codex easy >/dev/null
+for tool in claude-agent-acp codex-acp kimi; do "$tree/bin/$tool" --version >/dev/null; done
+
+# Switch only after the whole build passes. Running commands keep their original files.
+id=$host-$(cat "$tree"/remote/*/sha256 | "${sha256[@]}" | cut -d' ' -f1)
+if [[ ! -d "dist/$id" ]]; then
+    mv "$tree" "$work/$id"
+    mv "$work/$id" dist/ || [[ -d "dist/$id" ]]
+fi
+ln -s "$id/bin" "$work/bin"
+mv -f "$work/bin" dist/
+echo "Built $root/dist/bin/harness"
