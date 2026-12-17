@@ -1,0 +1,123 @@
+package cli
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/Stonelinks/harness"
+	pb "github.com/Stonelinks/harness/harness/v1"
+	"github.com/Stonelinks/harness/internal/store"
+	acp "github.com/coder/acp-go-sdk"
+	"github.com/google/uuid"
+)
+
+func newSession(res harness.Resolution, dir, prompt string, yolo bool) *pb.Session {
+	return &pb.Session{Provider: harness.CanonicalID(res.Harness), Dir: dir, Model: res.Model, Effort: res.Effort, Title: shortTitle(prompt), Yolo: yolo}
+}
+
+func newTurn(res harness.Resolution, dir, prompt string, yolo bool) *pb.Start {
+	s := newSession(res, dir, prompt, yolo)
+	s.Id, s.Updated = uuid.NewString(), time.Now().UnixMilli()
+	return &pb.Start{Session: s, Prompt: prompt}
+}
+
+type emitUpdate func(*pb.Update) error
+
+// The caller owns history for both a local turn and a delegation. The daemon
+// can run a provider without opening a database.
+func recordTurn(ctx context.Context, start *pb.Start, observe func(*pb.Update), run func(emitUpdate) (acp.StopReason, error)) (reply harness.ACPReply, err error) {
+	var db *sql.DB
+	var stop acp.StopReason
+	archive, recordErr := historyDB()
+	if recordErr == nil {
+		defer func() { _ = archive.Close() }()
+		var id int64
+		id, recordErr = startInvocation(archive, start.Session, "acp", false)
+		if recordErr == nil {
+			db = archive
+			defer func() { finishInvocation(db, id, acpOutcome(stop, err, ctx.Err()), nil) }()
+			defer backgroundUploads(db)()
+		}
+	}
+	if recordErr != nil {
+		fmt.Fprintln(os.Stderr, "harness: history:", recordErr)
+	}
+
+	var text strings.Builder
+	stop, err = run(func(u *pb.Update) error {
+		if db != nil {
+			if err := saveUpdate(db, start.Session.Id, u); err != nil {
+				return err
+			}
+		}
+		if u.Native != "" {
+			reply.Session = u.Native
+		}
+		if e := u.Append; e != nil {
+			text.WriteString(e.Body)
+		}
+		if observe != nil {
+			observe(u)
+		}
+		return nil
+	})
+	reply.Text = text.String()
+	return reply, err
+}
+
+// Save a complete provider notification atomically, including its original
+// bytes. Record identities are checked against the turn opened by this caller.
+func saveUpdate(db *sql.DB, id string, u *pb.Update) error {
+	ctx := context.Background()
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	q := store.New(tx)
+	if u.Native != "" {
+		if err := q.SetSessionNativeID(ctx, &pb.Session{Id: id, Native: u.Native}); err != nil {
+			return err
+		}
+	}
+	if e := u.Trace; e != nil {
+		if e.Session != id || e.Source != "acp" || e.Seq < 0 {
+			return errors.New("invalid trace identity")
+		}
+		if err := q.SaveTraceEvent(ctx, e); err != nil {
+			return err
+		}
+	}
+	if e := u.Append; e != nil {
+		if e.Session != id || e.Role != "assistant" || e.Seq < 0 {
+			return errors.New("invalid assistant event")
+		}
+		if err := q.AppendEvent(ctx, e); err != nil {
+			return err
+		}
+	}
+	for _, e := range u.Replace {
+		if e == nil || e.Session != id || e.Seq < 0 {
+			return errors.New("invalid transcript event")
+		}
+		if e.Body == "" {
+			err = q.DeleteEvent(ctx, e)
+		} else {
+			_, err = q.SaveEvent(ctx, e)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if u.Append != nil || len(u.Replace) > 0 {
+		if err := q.UpdateSessionTitleAndTime(ctx, &pb.Session{Id: id, Updated: time.Now().UnixMilli()}); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}

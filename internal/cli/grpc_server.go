@@ -1,0 +1,231 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/Stonelinks/harness"
+	pb "github.com/Stonelinks/harness/harness/v1"
+	"github.com/google/uuid"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/health"
+	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/keepalive"
+	"google.golang.org/grpc/status"
+)
+
+// ServedIDs lists the installed harnesses with a local ACP adapter.
+func servedIDs(r *harness.Registry) []string {
+	var ids []string
+	for _, id := range r.InstalledIDs() {
+		if _, _, err := harness.ACPCommand(id); err == nil {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+type daemon struct {
+	pb.UnimplementedDelegationServer
+	addr     string
+	local    harness.Local
+	health   *health.Server
+	draining chan struct{}
+	mu       sync.Mutex // couples admission and the transition to draining
+	turns    sync.WaitGroup
+}
+
+// ListenAndServe offers the registry's installed providers on one gRPC listener.
+func ListenAndServe(ctx context.Context, drain <-chan struct{}, listen string, reg *harness.Registry, ready func(string, []string)) error {
+	ids := servedIDs(reg)
+	return serve(ctx, drain, listen, harness.Local{}, reg.IDs(), ids, func(addr string) { ready(addr, ids) })
+}
+
+func serve(ctx context.Context, drain <-chan struct{}, listen string, local harness.Local, known, offered []string, ready func(string)) error {
+	l, err := net.Listen("tcp", listen)
+	if err != nil {
+		return err
+	}
+	d := &daemon{addr: l.Addr().String(), local: local, health: health.NewServer(), draining: make(chan struct{})}
+	for _, id := range known {
+		d.health.SetServingStatus("harness/"+id, healthpb.HealthCheckResponse_NOT_SERVING)
+	}
+	for _, id := range offered {
+		d.health.SetServingStatus("harness/"+id, healthpb.HealthCheckResponse_SERVING)
+	}
+	if len(offered) == 0 {
+		d.health.SetServingStatus("", healthpb.HealthCheckResponse_NOT_SERVING)
+	}
+	watches, endWatches := context.WithCancel(context.Background())
+	defer endWatches()
+	server := grpc.NewServer(grpc.WaitForHandlers(true),
+		grpc.MaxRecvMsgSize(maxRecordSize), grpc.MaxSendMsgSize(maxRecordSize),
+		grpc.KeepaliveParams(keepalive.ServerParameters{Time: 15 * time.Second, Timeout: 15 * time.Second}),
+		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{MinTime: 10 * time.Second}))
+	healthpb.RegisterHealthServer(server, &daemonHealth{Server: d.health, closing: watches})
+	pb.RegisterDelegationServer(server, d)
+	done := make(chan error, 1)
+	go func() { done <- server.Serve(l) }()
+	ready(d.addr)
+	force := context.AfterFunc(ctx, server.Stop)
+	defer force()
+	select {
+	case err := <-done:
+		server.Stop()
+		return err
+	case <-ctx.Done():
+		server.Stop()
+	case <-drain:
+		d.mu.Lock()
+		d.health.Shutdown()
+		close(d.draining)
+		d.mu.Unlock()
+		d.turns.Wait()
+		endWatches()
+		server.GracefulStop()
+	}
+	return <-done
+}
+
+// A health watch can outlive every turn. End watches after the last admitted
+// turn so GracefulStop can flush its final response and close the listener.
+type daemonHealth struct {
+	*health.Server
+	closing context.Context
+}
+type healthWatch struct {
+	healthpb.Health_WatchServer
+	ctx  context.Context
+	last healthpb.HealthCheckResponse_ServingStatus
+}
+
+func (w healthWatch) Context() context.Context { return w.ctx }
+func (w *healthWatch) Send(resp *healthpb.HealthCheckResponse) error {
+	w.last = resp.Status
+	return w.Health_WatchServer.Send(resp)
+}
+func (h *daemonHealth) Watch(req *healthpb.HealthCheckRequest, stream healthpb.Health_WatchServer) error {
+	ctx, cancel := context.WithCancel(stream.Context())
+	defer cancel()
+	stop := context.AfterFunc(h.closing, cancel)
+	defer stop()
+	w := &healthWatch{Health_WatchServer: stream, ctx: ctx}
+	err := h.Server.Watch(req, w)
+	if h.closing.Err() == nil || stream.Context().Err() != nil {
+		return err
+	}
+	// An idle daemon may finish draining before the health service sends its queued status.
+	if final, err := h.Check(stream.Context(), req); err == nil && final.Status != w.last {
+		return stream.Send(final)
+	}
+	return nil
+}
+
+func (d *daemon) admit(ctx context.Context, id string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	check, err := d.health.Check(ctx, &healthpb.HealthCheckRequest{Service: "harness/" + id})
+	if err != nil || check.Status != healthpb.HealthCheckResponse_SERVING {
+		return status.Errorf(codes.Unavailable, "harness serve is not accepting turns for %s", id)
+	}
+	d.turns.Add(1)
+	return nil
+}
+
+func (d *daemon) Run(stream pb.Delegation_RunServer) error {
+	ctx, cancel := context.WithCancelCause(stream.Context())
+	defer cancel(nil)
+	requests := make(chan *pb.RunRequest)
+	go func() {
+		for {
+			req, err := stream.Recv()
+			if err != nil {
+				cancel(err)
+				return
+			}
+			select {
+			case requests <- req:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	var start *pb.Start
+	select {
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	case <-d.draining:
+		return status.Error(codes.Unavailable, "harness serve is draining")
+	case req := <-requests:
+		start = req.GetStart()
+	}
+	session := start.GetSession()
+	if session == nil || uuid.Validate(session.Id) != nil || session.Provider == "" {
+		return status.Error(codes.InvalidArgument, "expected a start record with a history ID and provider")
+	}
+	if start.Depth >= maxDelegateDepth {
+		return status.Errorf(codes.FailedPrecondition, "delegation is already %d harnesses deep", start.Depth)
+	}
+	if err := d.admit(ctx, session.Provider); err != nil {
+		return err
+	}
+	defer d.turns.Done()
+
+	var writing sync.Mutex
+	send := func(msg *pb.RunResponse) error {
+		writing.Lock()
+		defer writing.Unlock()
+		return stream.Send(msg)
+	}
+	// ACP permits concurrent permission requests. Offer them to the caller one
+	// at a time and accept only the decision for the current request.
+	var asking sync.Mutex
+	var next uint64
+	approve := func(command string) bool {
+		asking.Lock()
+		defer asking.Unlock()
+		if ctx.Err() != nil {
+			return false
+		}
+		next++
+		err := send(&pb.RunResponse{Value: &pb.RunResponse_Permission{Permission: &pb.PermissionRequest{Id: next, Command: command}}})
+		if err != nil {
+			cancel(err)
+			return false
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case req := <-requests:
+			decision := req.GetDecision()
+			if decision == nil || decision.Id != next {
+				cancel(status.Error(codes.InvalidArgument, "unexpected permission decision"))
+				return false
+			}
+			return decision.Allow
+		}
+	}
+	local := d.local
+	env := local.Env
+	if env == nil {
+		env = os.Environ()
+	}
+	local.Env = slices.Concat(env, []string{fmt.Sprintf("%s=%d", delegateDepthEnv, start.Depth+1), GRPCAddrEnv + "=" + d.addr})
+	stop, err := driveACP(ctx, start, harness.ACPRequest{Via: local, Approve: approve}, func(u *pb.Update) error {
+		return send(&pb.RunResponse{Value: &pb.RunResponse_Update{Update: u}})
+	})
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return status.FromContextError(err).Err()
+		}
+		return err
+	}
+	return send(&pb.RunResponse{Value: &pb.RunResponse_StopReason{StopReason: string(stop)}})
+}

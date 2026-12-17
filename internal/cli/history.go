@@ -1,0 +1,249 @@
+package cli
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/Stonelinks/harness"
+	pb "github.com/Stonelinks/harness/harness/v1"
+	"github.com/Stonelinks/harness/internal/store"
+	"github.com/google/uuid"
+)
+
+type sessionLaunch struct {
+	*pb.Session
+	invocation int64
+	extra      []string
+	readAt     time.Time
+	resumed    bool
+	// An ACP prefix can have different message boundaries from the native file.
+	skipNative, firstSeq int64
+}
+
+// Session is the history search projection. Updated is Unix milliseconds.
+type Session = store.SearchSessionsRow
+
+func historyDB() (*sql.DB, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, err
+	}
+	dir := filepath.Join(home, ".local", "share", "team2", "harness")
+	if err = os.MkdirAll(dir, 0700); err != nil {
+		return nil, err
+	}
+	return store.Open(context.Background(), filepath.Join(dir, "history.db"))
+}
+
+// History returns matching recorded sessions, most recently active first.
+func History(query string) ([]Session, error) {
+	db, err := historyDB()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = db.Close() }()
+	return store.New(db).SearchSessions(context.Background(), query)
+}
+
+// SessionDetails returns a session's delegation links, invocations and unredacted transcript.
+func SessionDetails(id string) (json.RawMessage, error) {
+	db, err := historyDB()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = db.Close() }()
+	detail, err := store.New(db).SessionDetails(context.Background(), id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("unknown session %s", id)
+	}
+	return json.RawMessage(detail), err
+}
+
+// Resume starts the original provider's interactive session in its working directory.
+func Resume(id string, safe bool) (code int, err error) {
+	db, err := historyDB()
+	if err != nil {
+		return 1, err
+	}
+	defer func() { _ = db.Close() }()
+	ctx := context.Background()
+	queries := store.New(db)
+	r := sessionLaunch{Session: &pb.Session{Id: id}, resumed: true}
+	err = queries.GetSession(ctx, r.Session)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 1, fmt.Errorf("unknown session %s", id)
+	}
+	if err != nil {
+		return 1, err
+	}
+	if err := r.loadOffsets(ctx, queries); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 1, err
+	}
+	r.Yolo = r.Yolo && !safe
+	r.Updated = time.Now().UnixMilli()
+	record := &r
+	r.invocation, err = startInvocation(db, r.Session, "resume", true)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "harness: history:", err)
+	} else {
+		defer func() { r.finishNative(db, code, err) }()
+	}
+	if r.Path == "" {
+		// ACP gives us a session ID, but only some adapters also keep a native file.
+		r.Path, err = nativePath(providerHome(r.Provider, os.Environ()), r.Provider, r.Native)
+		if err != nil {
+			return 1, err
+		}
+		if r.Path == "" {
+			return 1, errors.New("native conversation record unavailable")
+		}
+		if err := r.attachACP(ctx, queries); err != nil {
+			fmt.Fprintln(os.Stderr, "harness: history:", err)
+			record = nil
+		}
+	}
+	if _, err = os.Stat(r.Path); err != nil {
+		return 1, fmt.Errorf("native conversation: %w", err)
+	}
+	if _, err = os.Stat(r.Dir); err != nil {
+		return 1, fmt.Errorf("session directory: %w", err)
+	}
+	flag := map[string]string{harness.Claude: "--resume", harness.Codex: "resume", harness.Kimi: "--session", harness.Antigravity: "--conversation"}[r.Provider]
+	opts := harness.Options{Dir: r.Dir, Yolo: r.Yolo, Extra: []string{flag, r.Native}}
+	if r.Provider != harness.Antigravity {
+		opts.MCP = DelegateMCP(r.Yolo)
+	}
+	c, err := TUICommand(harness.Resolution{Harness: r.Provider, Model: r.Model, Effort: r.Effort}, opts)
+	if err != nil {
+		return 1, err
+	}
+	return runLocal(c, true, record, db)
+}
+
+// Freeze both offsets at the first ACP-to-native handoff. A later resume can
+// then recover native writes missed by an interrupted launcher at the same seq.
+func (r *sessionLaunch) attachACP(ctx context.Context, queries *store.Queries) error {
+	prefix, _, err := readTranscript(r.Path, r.Provider)
+	if err != nil {
+		return err
+	}
+	err = queries.AttachACPResume(ctx, store.AttachACPResumeParams{Session: r.Id, Path: r.Path, NativeCount: int64(len(prefix))})
+	if err != nil {
+		return err
+	}
+	return r.loadOffsets(ctx, queries)
+}
+
+func (r *sessionLaunch) loadOffsets(ctx context.Context, queries *store.Queries) error {
+	offsets, err := queries.GetACPResume(ctx, r.Id)
+	if err != nil {
+		return err
+	}
+	r.Path, r.skipNative, r.firstSeq = offsets.Path, offsets.NativeCount, offsets.NextSeq
+	return nil
+}
+
+// open commits the invocation and its session together before starting the provider.
+func (r *sessionLaunch) open(dir, kind string) (*sql.DB, error) {
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	db, err := historyDB()
+	if err != nil {
+		return nil, err
+	}
+	r.Dir, r.Updated = dir, time.Now().UnixMilli()
+	if r.Id == "" {
+		r.Id = uuid.NewString()
+	}
+	r.invocation, err = startInvocation(db, r.Session, kind, r.resumed)
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+func startInvocation(db *sql.DB, session *pb.Session, kind string, resumed bool) (int64, error) {
+	ctx := context.Background()
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	q := store.New(tx)
+	if !resumed {
+		if err := q.CreateSession(ctx, session); err != nil {
+			return 0, err
+		}
+	}
+	id, err := q.StartInvocation(ctx, &pb.Invocation{Session: session.Id, Kind: kind, StartedAt: session.Updated})
+	if err != nil {
+		return 0, err
+	}
+	return id, tx.Commit()
+}
+
+func finishInvocation(db *sql.DB, id int64, outcome string, code *int64) {
+	now := time.Now().UnixMilli()
+	err := store.New(db).FinishInvocation(context.Background(), &pb.Invocation{Id: id, FinishedAt: &now, Outcome: &outcome, ExitCode: code})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "harness: history:", err)
+	}
+}
+
+// follow polls for process ownership until bound, then reads only that transcript.
+func (r *sessionLaunch) follow(db *sql.DB, root string, process *os.Process, started time.Time) func() {
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	finishUpload := backgroundUploads(db)
+	go func() {
+		defer close(done)
+		delay := 200 * time.Millisecond
+		for {
+			if r.Native == "" {
+				id := ownedSession(root, r.Provider, process.Pid, started)
+				// Wait may have reaped the child while we were reading its descriptors.
+				if id != "" && process.Signal(syscall.Signal(0)) == nil {
+					r.Native = id
+				}
+			}
+			_ = r.capture(db, root) // transient reads retry while the provider is writing
+			if r.Path != "" {
+				delay = 4 * time.Second
+			} else if time.Since(started) > 10*time.Second {
+				delay = time.Second
+			}
+			select {
+			case <-time.After(delay):
+			case <-stop:
+				// The process has exited. Only use an identity established while it ran.
+				r.readAt = time.Time{}
+				if err := r.capture(db, root); err != nil {
+					fmt.Fprintln(os.Stderr, "harness: history:", err)
+				} else if r.Path == "" {
+					fmt.Fprintln(os.Stderr, "harness: native conversation record unavailable for", r.Id)
+				}
+				return
+			}
+		}
+	}()
+	return func() { close(stop); <-done; finishUpload() }
+}
+
+func shortTitle(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if s == "" {
+		return "Untitled session"
+	}
+	return string([]rune(s)[:min(len([]rune(s)), 100)])
+}

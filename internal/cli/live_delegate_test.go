@@ -1,0 +1,152 @@
+//go:build live
+
+package cli
+
+import (
+	"bytes"
+	"context"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/Stonelinks/harness"
+)
+
+// TestLiveDelegate drives real providers through `harness serve`: once from
+// the shell with `harness delegate`, once from inside another provider through
+// the delegate MCP tool.
+func TestLiveDelegate(t *testing.T) {
+	stage := os.Getenv("TEAM2_LIVE_DIR")
+	if stage == "" {
+		t.Skip("set TEAM2_LIVE_DIR to the staged binaries to test signed-in providers")
+	}
+	providers := strings.Fields(os.Getenv("TEAM2_LIVE_PROVIDERS"))
+	work, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	liveHome(t, providers, work)
+	cli := filepath.Join(stage, "harness")
+
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := l.Addr().String()
+	_ = l.Close()
+	t.Setenv(GRPCAddrEnv, addr)
+	t.Setenv(sessionEnv, "")
+	logPath := filepath.Join(t.TempDir(), "serve.log")
+	logFile, err := os.Create(logPath) //nolint:gosec // in the test's own directory
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = logFile.Close() }()
+	serveLog := func() string {
+		data, _ := os.ReadFile(logPath) //nolint:gosec // as above
+		return string(data)
+	}
+	serve := exec.Command(cli, "serve", "--listen", addr) //nolint:gosec // the test's own CLI build
+	serve.Dir, serve.Stderr = work, logFile
+	if err := serve.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = serve.Process.Signal(syscall.SIGTERM)
+		_ = serve.Wait()
+	})
+	// It prints this line once its harnesses can be reached.
+	for deadline := time.Now().Add(15 * time.Second); !strings.Contains(serveLog(), "serving"); time.Sleep(100 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("harness serve did not start: %s", serveLog())
+		}
+	}
+
+	run := func(args ...string) string {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, cli, args...) //nolint:gosec // the test's own CLI build
+		var stderr bytes.Buffer
+		cmd.Dir, cmd.Stderr = work, &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("harness %s: %v\n%s\nserve: %s", strings.Join(args, " "), err, stderr.String(), serveLog())
+		}
+		return string(out)
+	}
+	db := testHistoryDB(t)
+	// recorded reports whether SQLite holds exactly this exchange for provider.
+	recorded := func(provider, prompt, word string) bool {
+		rows, err := db.Query("SELECT id FROM sessions WHERE provider=? AND dir=?", provider, work)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			ids = append(ids, id)
+		}
+		_ = rows.Close()
+		for _, id := range ids {
+			var reply strings.Builder
+			events := recordedEvents(t, db, id)
+			for _, e := range events[min(1, len(events)):] {
+				if e.Role == "assistant" {
+					reply.WriteString(e.Body)
+				}
+			}
+			if len(events) > 0 && events[0].Role == "user" && events[0].Body == prompt && strings.EqualFold(strings.Trim(reply.String(), " \r\n.!*`"), word) {
+				return true
+			}
+		}
+		return false
+	}
+
+	var served []string
+	words := map[string]string{harness.Claude: "alder", harness.Codex: "hazel", harness.Kimi: "larch", harness.Antigravity: "rowan"}
+	for _, p := range providers {
+		if _, _, err := harness.ACPCommand(p); err != nil {
+			t.Logf("%s: not a delegation target: %v", p, err)
+			continue
+		}
+		served = append(served, p)
+		word := words[p]
+		if out := run("delegate", p, "easy", livePrompt(word)); !strings.EqualFold(strings.Trim(out, " \r\n.!*`"), word) {
+			t.Fatalf("delegate %s printed %q, want %s", p, out, word)
+		}
+		if !recorded(p, livePrompt(word), word) {
+			t.Fatalf("delegate %s: exchange not in SQLite", p)
+		}
+	}
+	if len(served) == 0 {
+		t.Skip("none of the selected providers has an ACP server")
+	}
+
+	// A provider that takes per-run MCP servers hands the same kind of task on.
+	target, inner := served[len(served)-1], "Reply with only this word: maple"
+	for _, driver := range providers {
+		if driver == harness.Antigravity || driver == target {
+			continue
+		}
+		out := run(driver, "easy", `Call the delegate tool with harness "`+target+`", tier "easy" and this exact prompt: "`+inner+`". Then reply with only the text the tool returned.`)
+		if !strings.Contains(strings.ToLower(out), "maple") || !recorded(target, inner, "maple") {
+			t.Fatalf("%s delegating to %s through the MCP tool: output %q", driver, target, out)
+		}
+		var linked int
+		if err := db.QueryRow("SELECT count(*) FROM sessions AS child JOIN sessions AS parent ON parent.id = child.parent_session_id WHERE child.title=? AND parent.provider=?", shortTitle(inner), driver).Scan(&linked); err != nil || linked != 1 {
+			t.Fatalf("MCP child linked to %s: count %d, %v", driver, linked, err)
+		}
+		t.Logf("%d shell delegations (%s) and one from %s to %s through the MCP tool, each verified in SQLite", len(served), strings.Join(served, ", "), driver, target)
+		return
+	}
+	t.Logf("%d shell delegations (%s) verified in SQLite; no second provider selected to drive the MCP tool", len(served), strings.Join(served, ", "))
+}

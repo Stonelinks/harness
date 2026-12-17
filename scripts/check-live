@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Run the signed-in provider suite with the release adapters on PATH.
+set -euo pipefail
+# The short path also fits the macOS Unix socket limit.
+stage="$(mktemp -d /tmp/team2-live.XXXXXXXX)"
+cleanup() {
+    if [ -S "$stage/tmux.sock" ]; then
+        tmux -S "$stage/tmux.sock" kill-server 2>/dev/null || true
+    fi
+    rm -rf "$stage"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+cd "$(dirname "$0")/.."
+go test -tags live -c -o "$stage/harness" ./cmd/harness
+TMPDIR="$stage" TEAM2_LIVE_DIR="$stage" TEAM2_LIVE_PROVIDERS="${*:-claude codex kimi antigravity}" \
+    go test -tags live -count=1 -v -timeout 20m -run '^TestLive' ./internal/cli

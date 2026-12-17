@@ -1,0 +1,17 @@
+#!/bin/sh
+set -eu
+file="$0"
+while [ -L "$file" ]; do
+    target=$(readlink "$file")
+    case "$target" in
+        /*) file=$target ;;
+        *) file=$(dirname "$file")/$target ;;
+    esac
+done
+dir=$(dirname "$file")
+name=$(basename "$file")
+case "$name" in
+    kimi) script=kimi/dist/main.mjs ;;
+    *) script=$name.js ;;
+esac
+exec "$dir/bun-run" "$dir/../lib/$script" "$@"

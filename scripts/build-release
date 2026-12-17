@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Build the complete release archive for all supported hosts from a public tag.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+version="${1:?usage: scripts/build-release vX.Y.Z}"
+[[ $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]] || { echo "Invalid version" >&2; exit 2; }
+source_root="$PWD"
+out="$PWD/dist"
+mkdir -p "$out"
+stage="$(mktemp -d "$out/build.XXXXXXXX")"
+trap 'rm -rf "$stage"' EXIT
+release="$stage/harness-$version"
+mkdir -p "$release/licenses"
+cp LICENSE README.md "$release/"
+cp scripts/install "$release/install"
+bun install --frozen-lockfile --ignore-scripts
+# Keep the adapter's SDK external. The installer retrieves the pinned package.
+for adapter in claude-agent-acp codex-acp; do
+    bun build "node_modules/@agentclientprotocol/$adapter/dist/index.js" --target=bun --external '@anthropic-ai/claude-agent-sdk' --outfile "$stage/$adapter.js"
+done
+for target in linux:amd64:bun-linux-x64-baseline linux:arm64:bun-linux-aarch64 darwin:arm64:bun-darwin-aarch64; do
+    IFS=: read -r goos goarch buntarget <<<"$target"
+    payload="$release/remote/$goos-$goarch"
+    mkdir -p "$payload/bin" "$payload/lib/kimi"
+    CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags "-s -w -X main.releaseVersion=$version" -o "$payload/bin/" ./cmd/harness ./cmd/hello-mcp
+    tarball="$buntarget-1.4.5.tgz"
+    curl -fsSL --retry 3 "https://registry.npmjs.org/@oven/$buntarget/-/$tarball" -o "$stage/$tarball"
+    (cd "$stage" && awk -v file="$tarball" '$2 == file' "$source_root/scripts/bun-sha512" | shasum -a 512 -c -)
+    tar -xzOf "$stage/$tarball" package/bin/bun >"$payload/bin/bun-run"
+    chmod +x "$payload/bin/bun-run"
+    cp "$stage/claude-agent-acp.js" "$stage/codex-acp.js" "$payload/lib/"
+    cp -R node_modules/@moonshot-ai/kimi-code/{dist,native,package.json,LICENSE} "$payload/lib/kimi/"
+    for name in kimi claude-agent-acp codex-acp; do
+        install -m 755 scripts/adapter "$payload/bin/$name"
+    done
+    (cd "$payload" && { find bin lib -type f | LC_ALL=C sort | while IFS= read -r file; do shasum -a 256 "$file"; done; shasum -a 256 "$release/install" | cut -d' ' -f1; } | shasum -a 256 | cut -d' ' -f1 >sha256)
+done
+# Carry the notices for the bundled runtime, Go dependencies, and JS packages.
+curl -fsSL --retry 3 https://raw.githubusercontent.com/oven-sh/bun/bun-v1.4.5/LICENSE.md -o "$release/licenses/Bun.md"
+cp "$(go env GOROOT)/LICENSE" "$release/licenses/Go-LICENSE"
+go list -deps -f '{{with .Module}}{{.Path}} {{.Dir}}{{end}}' ./cmd/harness ./cmd/hello-mcp | sort -u | while read -r mod dir; do
+    [[ -n $dir && -d $dir ]] || continue
+    dest="$release/licenses/go/$mod"
+    for file in "$dir"/{LICENSE,LICENSE.*,COPYING,NOTICE,NOTICE.*}; do
+        if [[ -f $file ]]; then mkdir -p "$dest"; cp "$file" "$dest/"; fi
+    done
+done
+find node_modules -type f \( -iname license -o -iname 'license.*' -o -iname notice -o -iname 'notice.*' -o -iname copying \) | while IFS= read -r file; do
+    dest="$release/licenses/npm/${file#node_modules/}"
+    mkdir -p "$(dirname "$dest")"
+    cp "$file" "$dest"
+done
+# Suppress machine-specific macOS extended attributes.
+COPYFILE_DISABLE=1 tar -czf "$out/harness-$version.tar.gz" -C "$stage" "harness-$version"
+(cd "$out" && shasum -a 256 "harness-$version.tar.gz" >"harness-$version.tar.gz.sha256")

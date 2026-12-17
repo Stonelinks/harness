@@ -1,0 +1,68 @@
+package cli
+
+import (
+	"database/sql"
+	"fmt"
+	"os"
+	"os/exec"
+	"time"
+
+	"github.com/Stonelinks/harness"
+	"google.golang.org/protobuf/proto"
+)
+
+// Run runs the command on this process's terminal, waits for it, cleans up
+// and returns its exit code. tui says the CLI's own TUI owns the terminal:
+// Ctrl-C is then left to it. A one-shot run gets no stdin unless stdin is a
+// terminal, because `codex exec` reads a piped stdin to EOF as extra prompt.
+func Run(c *Cmd, tui bool) (code int, err error) {
+	if c.record == nil {
+		return runLocal(c, tui, nil, nil)
+	}
+	record := *c.record
+	record.Session = proto.CloneOf(c.record.Session)
+	kind := "run"
+	if tui {
+		kind = "tui"
+	}
+	db, err := record.open(c.Dir, kind)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "harness: history:", err)
+		return runLocal(c, tui, nil, nil)
+	}
+	defer func() { _ = db.Close() }()
+	defer func() { record.finishNative(db, code, err) }()
+	return runLocal(c, tui, &record, db)
+}
+
+func (r *sessionLaunch) finishNative(db *sql.DB, code int, err error) {
+	outcome := "succeeded"
+	if err != nil || code != 0 {
+		outcome = "failed"
+	}
+	var exitCode *int64
+	if err == nil {
+		value := int64(code)
+		exitCode = &value
+	}
+	finishInvocation(db, r.invocation, outcome, exitCode)
+}
+
+func runLocal(c *Cmd, tui bool, record *sessionLaunch, db *sql.DB) (int, error) {
+	obs := harness.LaunchObserver{}
+	if record != nil {
+		obs.SessionID = record.Id
+		obs.Started = func(cmd *exec.Cmd, started time.Time) func() {
+			return record.follow(db, providerHome(record.Provider, cmd.Environ()), cmd.Process, started)
+		}
+	}
+	if c.record != nil {
+		obs.Prepare = func(cmd *exec.Cmd) {
+			cmd.Env = append(cmd.Environ(), sessionEnv+"="+obs.SessionID)
+			if record != nil && record.Provider == harness.Claude && !record.resumed {
+				cmd.Args = record.claudeArgs(cmd.Args)
+			}
+		}
+	}
+	return harness.RunObserved(c.Cmd, tui, obs)
+}

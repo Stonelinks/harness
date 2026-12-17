@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Regenerate protobuf and SQLite bindings, or compare checked-in output with --check.
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+mkdir -p "$tmp/harness/v1" "$tmp/internal/store" "$tmp/bin"
+cp "$root"/{go.mod,go.sum,sqlc.yaml} "$tmp"
+cp "$root/harness/v1/harness.proto" "$tmp/harness/v1"
+cp -R "$root/internal/sqlcgen" "$tmp/internal/"
+cp -R "$root/internal/store"/{migrations,query,records} "$tmp/internal/store/"
+cd "$tmp"
+export PATH="$tmp/bin:$PATH"
+go build -o bin/ google.golang.org/protobuf/cmd/protoc-gen-go google.golang.org/grpc/cmd/protoc-gen-go-grpc
+protoc --go_out=paths=source_relative:. --go-grpc_out=paths=source_relative:. harness/v1/harness.proto
+go build -o bin/sqlc-gen-records ./internal/sqlcgen
+sqlc generate
+for file in harness/v1/*.pb.go internal/store/*.go; do
+    if [[ ${1:-} == --check ]]; then
+        diff -u "$root/$file" "$file"
+    elif ! cmp -s "$file" "$root/$file"; then
+        cp "$file" "$root/$file"
+    fi
+done

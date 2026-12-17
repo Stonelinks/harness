@@ -1,0 +1,307 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Stonelinks/harness"
+	pb "github.com/Stonelinks/harness/harness/v1"
+	acp "github.com/coder/acp-go-sdk"
+	"google.golang.org/grpc/codes"
+	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/status"
+)
+
+type daemonFixture struct {
+	addr    string
+	drain   chan struct{}
+	stopped chan struct{}
+	local   harness.Local
+	pidFile string
+}
+
+func testDaemon(t *testing.T) daemonFixture {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	d := daemonFixture{drain: make(chan struct{}), stopped: make(chan struct{}), pidFile: filepath.Join(t.TempDir(), "pid")}
+	d.local = harness.Local{Argv: []string{"/bin/sh", "-c", `echo $$ > "$HARNESS_TEST_PID"; exec "$0" -test.run=TestHelperProcess`, os.Args[0]}, Env: append(os.Environ(), "HARNESS_TEST_HELPER=acp", "HARNESS_TEST_PID="+d.pidFile)}
+	ready := make(chan string)
+	var serveErr error
+	go func() {
+		serveErr = serve(ctx, d.drain, "127.0.0.1:0", d.local, []string{"fake", "absent"}, []string{"fake"}, func(addr string) { ready <- addr })
+		close(d.stopped)
+	}()
+	select {
+	case d.addr = <-ready:
+	case <-d.stopped:
+		cancel()
+		t.Fatalf("serve: %v", serveErr)
+	}
+	t.Cleanup(func() {
+		cancel()
+		<-d.stopped
+		if serveErr != nil {
+			t.Errorf("serve: %v", serveErr)
+		}
+	})
+	return d
+}
+
+func TestGRPCTurnMatchesLocal(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	mockBank(t, func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	})
+	d := testDaemon(t)
+	req := harness.ACPRequest{Via: d.local, Harness: "fake", Dir: t.TempDir(), Model: "m1", Prompt: "go", Approve: func(cmd string) bool { return cmd == "echo ok" }}
+	local, err := ACPPrompt(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := newTurn(harness.Resolution{Harness: "fake", Model: req.Model}, req.Dir, req.Prompt, false)
+	remote, err := recordTurn(t.Context(), start, nil, func(emit emitUpdate) (acp.StopReason, error) {
+		return remoteTurn(t.Context(), d.addr, start, req.Approve, emit)
+	})
+	if err != nil || remote != local || remote.Text != "model=m1 good=yes evil=no unsupported=refused" {
+		t.Fatalf("remote %+v local %+v: %v", remote, local, err)
+	}
+	db := testHistoryDB(t)
+	var other string
+	if err := db.QueryRow("SELECT id FROM sessions WHERE id<>?", start.Session.Id).Scan(&other); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(recordedEvents(t, db, other), recordedEvents(t, db, start.Session.Id)) || !reflect.DeepEqual(recordedTraces(t, db, other, "acp"), recordedTraces(t, db, start.Session.Id, "acp")) {
+		t.Fatal("local and delegated transcripts or original trace bytes differ")
+	}
+	var count int
+	if err := db.QueryRow("SELECT count(*) FROM sessions").Scan(&count); err != nil || count != 2 {
+		t.Fatalf("daemon opened an extra session: %d %v", count, err)
+	}
+
+	partial, err := Delegate(t.Context(), d.addr, harness.Resolution{Harness: "fake", Model: "interrupt"}, req.Dir, "stop", false, nil)
+	if err == nil || !strings.HasPrefix(partial.Text, "model=interrupt") {
+		t.Fatalf("lost partial reply: %q, %v", partial.Text, err)
+	}
+	var body, outcome string
+	if err := db.QueryRow("SELECT e.body,i.outcome FROM events e JOIN invocations i USING(session) JOIN sessions s ON s.id=e.session WHERE s.model='interrupt' AND e.role='assistant'").Scan(&body, &outcome); err != nil || body != partial.Text || outcome != "failed" {
+		t.Fatalf("partial history: %q %q %v", body, outcome, err)
+	}
+}
+
+func TestNestedDelegateHistory(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv(sessionEnv, "")
+	t.Setenv(delegateDepthEnv, "")
+	mockBank(t, func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody}, nil
+	})
+	d := testDaemon(t)
+	t.Setenv(GRPCAddrEnv, d.addr)
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+	defer cancel()
+	if _, err := Delegate(ctx, "", harness.Resolution{Harness: "fake", Model: "branch"}, home, "branch", false, nil); err != nil {
+		t.Fatal(err)
+	}
+	sessions, err := History("")
+	if err != nil || len(sessions) != 3 {
+		t.Fatalf("delegated sessions: %+v, %v", sessions, err)
+	}
+	ids := map[string]string{}
+	for _, s := range sessions {
+		ids[s.Title] = s.ID
+	}
+	parent := ""
+	chain := []string{"branch", "twig", "leaf"}
+	for i, title := range chain {
+		id := ids[title]
+		detail := sessionDetail(t, id)
+		if (parent == "" && detail.Parent != nil) || (parent != "" && (detail.Parent == nil || *detail.Parent != parent)) {
+			t.Fatalf("%s: parent %+v, want %q", title, detail.Parent, parent)
+		}
+		children := []string{}
+		if i+1 < len(chain) {
+			children = []string{ids[chain[i+1]]}
+		}
+		if !reflect.DeepEqual(detail.Children, children) || len(detail.Transcript) == 0 || detail.Transcript[0].Body != title {
+			t.Fatalf("%s links or transcript: %+v", title, detail)
+		}
+		if len(detail.Invocations) != 1 {
+			t.Fatalf("invocations: %+v", detail.Invocations)
+		}
+		inv := detail.Invocations[0]
+		if inv.Kind != "acp" || inv.Outcome == nil || *inv.Outcome != "succeeded" || inv.FinishedAt == nil || *inv.FinishedAt < inv.StartedAt || inv.ExitCode != nil {
+			t.Fatalf("%s invocation: %+v", title, inv)
+		}
+		parent = id
+	}
+}
+
+func TestLargeDelegation(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	mockBank(t, func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	})
+	d := testDaemon(t)
+	prompt := strings.Repeat("12345678", 700<<10)
+	r, err := Delegate(t.Context(), d.addr, harness.Resolution{Harness: "fake", Model: "large"}, t.TempDir(), prompt, false, nil)
+	if err != nil || r.Text != prompt {
+		t.Fatalf("large round trip: %d bytes, %v", len(r.Text), err)
+	}
+	db := testHistoryDB(t)
+	var body string
+	var raw []byte
+	err = db.QueryRow("SELECT body,payload FROM events e JOIN trace_events t USING(session) WHERE role='assistant'").Scan(&body, &raw)
+	if err != nil || body != prompt || !bytes.Contains(raw, []byte(prompt)) || !bytes.Contains(raw, []byte("future_field")) {
+		t.Fatalf("large history: %d text bytes, %d raw bytes, %v", len(body), len(raw), err)
+	}
+}
+
+func TestHealthAndDrain(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	d := testDaemon(t)
+	conn, err := dialDaemon(d.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	h := healthpb.NewHealthClient(conn)
+	for id, want := range map[string]healthpb.HealthCheckResponse_ServingStatus{"": healthpb.HealthCheckResponse_SERVING, "harness/fake": healthpb.HealthCheckResponse_SERVING, "harness/absent": healthpb.HealthCheckResponse_NOT_SERVING} {
+		for range 2 {
+			got, err := h.Check(ctx, &healthpb.HealthCheckRequest{Service: id})
+			if err != nil || got.Status != want {
+				t.Fatalf("%s: %v, %v", id, got, err)
+			}
+		}
+	}
+	if _, err := h.Check(ctx, &healthpb.HealthCheckRequest{Service: "other"}); status.Code(err) != codes.NotFound {
+		t.Fatalf("unknown health %v", err)
+	}
+	t.Setenv(GRPCAddrEnv, d.addr)
+	t.Setenv(delegateDepthEnv, "2")
+	server := DelegateMCP(false)["harness"]
+	if !reflect.DeepEqual(server.Args, []string{"mcp", "--safe"}) || server.Env[delegateDepthEnv] != "2" || server.Env[GRPCAddrEnv] != d.addr {
+		t.Fatalf("delegate tool: %+v", server)
+	}
+	if _, err := os.Stat(d.pidFile); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("health launched an agent: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".local", "share", "team2", "harness", "history.db")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("health created history: %v", err)
+	}
+	watch, err := h.Watch(ctx, &healthpb.HealthCheckRequest{Service: "harness/fake"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := watch.Recv(); err != nil || res.Status != healthpb.HealthCheckResponse_SERVING {
+		t.Fatalf("initial health: %v, %v", res, err)
+	}
+
+	start := newTurn(harness.Resolution{Harness: "fake", Model: "m1"}, t.TempDir(), "go", false)
+	rejected := func(code codes.Code) {
+		t.Helper()
+		_, err := remoteTurn(ctx, d.addr, start, func(string) bool { return false }, func(*pb.Update) error { return nil })
+		if status.Code(err) != code {
+			t.Fatalf("admission: %v", err)
+		}
+	}
+	start.Depth = maxDelegateDepth
+	rejected(codes.FailedPrecondition)
+	start.Depth = 0
+	start.Session.Provider = "absent"
+	rejected(codes.Unavailable)
+	start.Session.Provider = "fake"
+	stream, err := pb.NewDelegationClient(conn).Run(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = stream.Send(&pb.RunRequest{Value: &pb.RunRequest_Start{Start: start}}); err != nil {
+		t.Fatal(err)
+	}
+	// Hold the turn on its first permission request while the daemon drains.
+	for {
+		msg, err := stream.Recv()
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := msg.GetPermission()
+		if p == nil {
+			continue
+		}
+		if p.Id == 1 {
+			close(d.drain)
+			if res, err := watch.Recv(); err != nil || res.Status != healthpb.HealthCheckResponse_NOT_SERVING {
+				t.Fatalf("drain health: %v, %v", res, err)
+			}
+			rejected(codes.Unavailable)
+			if DelegateMCP(true) != nil {
+				t.Fatal("offered a draining daemon")
+			}
+		}
+		err = stream.Send(&pb.RunRequest{Value: &pb.RunRequest_Decision{Decision: &pb.PermissionDecision{Id: p.Id}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.Id == 2 {
+			break
+		}
+	}
+	var reason string
+	for {
+		msg, err := stream.Recv()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if msg.GetStopReason() != "" {
+			reason = msg.GetStopReason()
+		}
+	}
+	if reason != "end_turn" {
+		t.Fatalf("lost running turn during drain: %q", reason)
+	}
+	select {
+	case <-d.stopped:
+	case <-ctx.Done():
+		t.Fatal("health watch held daemon open")
+	}
+}
+
+func TestIdleHealthWatchDrains(t *testing.T) {
+	d := testDaemon(t)
+	conn, err := dialDaemon(d.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	watch, err := healthpb.NewHealthClient(conn).Watch(ctx, &healthpb.HealthCheckRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := watch.Recv(); err != nil || got.Status != healthpb.HealthCheckResponse_SERVING {
+		t.Fatalf("initial status: %v, %v", got, err)
+	}
+	close(d.drain)
+	if got, err := watch.Recv(); err != nil || got.Status != healthpb.HealthCheckResponse_NOT_SERVING {
+		t.Fatalf("final status: %v, %v", got, err)
+	}
+	if _, err := watch.Recv(); !errors.Is(err, io.EOF) {
+		t.Fatalf("watch ended with %v", err)
+	}
+}

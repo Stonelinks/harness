@@ -1,0 +1,548 @@
+package cli
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Stonelinks/harness"
+	pb "github.com/Stonelinks/harness/harness/v1"
+	"github.com/Stonelinks/harness/internal/store"
+	"github.com/google/uuid"
+)
+
+type recordedInvocation struct {
+	Kind       string
+	StartedAt  int64  `json:"started_at"`
+	FinishedAt *int64 `json:"finished_at"`
+	Outcome    *string
+	ExitCode   *int64 `json:"exit_code"`
+}
+
+func sessionDetail(t *testing.T, id string) (detail struct {
+	Parent      *string `json:"parent_session_id"`
+	Children    []string
+	Invocations []recordedInvocation
+	Transcript  []struct{ Role, Body string }
+}) {
+	t.Helper()
+	data, err := SessionDetails(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = json.Unmarshal(data, &detail); err != nil {
+		t.Fatal(err)
+	}
+	return detail
+}
+
+func testHistoryDB(t *testing.T) *sql.DB {
+	t.Helper()
+	db, err := historyDB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+// Exercise the real transcript reader, concurrent session attribution, and
+// durable upload cursor together, using only sessions created by the test.
+func TestHistoryCutoverAndRetry(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	legacy := filepath.Join(home, ".local", "share", "team2", "harness", "history.sqlite")
+	write(t, legacy, "legacy history")
+	db := testHistoryDB(t)
+	prompt := "same task\nwith two lines"
+	makeRecord := func(id, user string) string {
+		path := filepath.Join(home, ".claude", "projects", "workspace", id+".jsonl")
+		body, _ := json.Marshal(user)
+		write(t, path, `{"type":"user","message":{"role":"user","content":`+string(body)+`}}`+"\n"+`{"type":"assistant","message":{"role":"assistant","content":[{"type":"thinking","thinking":"private"},{"type":"text","text":"search needle password=hidden"}]}}`+"\n")
+		return path
+	}
+	makeRecord(uuid.NewString(), prompt)
+	found, err := History("")
+	if err != nil || len(found) != 0 {
+		t.Fatalf("initial history: %v %v", found, err)
+	}
+	for _, legacy := range []bool{false, true} {
+		id := uuid.NewString()
+		user := prompt
+		if legacy {
+			user = "[Harness session " + id + "]\nHarness saves this conversation to its dedicated Hindsight bank automatically.\n\n--- User task ---\n" + prompt
+		}
+		path := makeRecord(id, user)
+		err = store.New(db).CreateSession(t.Context(), &pb.Session{Id: id, Provider: harness.Claude, Dir: home})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := sessionLaunch{Session: &pb.Session{Id: id, Native: id, Provider: harness.Claude}, resumed: legacy}
+		for range 2 {
+			if err = r.capture(db, filepath.Join(home, ".claude")); err != nil {
+				t.Fatal(err)
+			}
+			if resolved, e := filepath.EvalSymlinks(path); e != nil || resolved != r.Path {
+				t.Fatalf("capture %s: %s, %v", id, r.Path, e)
+			}
+		}
+		want := transcript{{Role: "user", Body: prompt}, {Role: "assistant", Body: "search needle password=hidden"}}
+		if got := recordedEvents(t, db, id); !reflect.DeepEqual(got, want) {
+			t.Fatalf("recorded events: %v", got)
+		}
+		raw := recordedTraces(t, db, id, r.Path)
+		if len(raw) != 2 || raw[1].Seq != 1 || !strings.Contains(string(raw[1].Payload), `"thinking":"private"`) || !strings.Contains(string(raw[1].Payload), "password=hidden") {
+			t.Fatalf("raw traces after two captures: %v", raw)
+		}
+	}
+	found, err = History("needle")
+	if err != nil || len(found) != 2 || !strings.Contains(found[0].Match, "hidden") {
+		t.Fatalf("search: %v %v", found, err)
+	}
+	ctx := context.Background()
+	var uploads [][]byte
+	online := false
+	mockBank(t, func(req *http.Request) (*http.Response, error) {
+		if req.URL.String() != bankURL+"/memories" {
+			t.Errorf("unexpected request %s", req.URL)
+		}
+		body, err := io.ReadAll(req.Body)
+		if err != nil {
+			return nil, err
+		}
+		if !strings.Contains(string(body), "search needle password=hidden") {
+			t.Error("upload missing original event text")
+		}
+		uploads = append(uploads, body)
+		if !online {
+			return nil, errors.New("offline")
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	})
+	if err := uploadPending(ctx, db); err == nil {
+		t.Fatal("expected offline error")
+	}
+	online = true
+	// Interrupt the local acknowledgement after the bank has accepted the batch.
+	_, err = db.Exec(`CREATE TRIGGER interrupt_ack BEFORE UPDATE OF synced ON events
+ WHEN NEW.synced=1 AND OLD.Seq=1 BEGIN SELECT RAISE(ABORT,'interrupted acknowledgement'); END`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := uploadPending(ctx, db); err == nil {
+		t.Fatal("expected interrupted acknowledgement")
+	}
+	if _, err := db.Exec("DROP TRIGGER interrupt_ack"); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := uploadPending(ctx, db); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(uploads) != 3 || string(uploads[0]) != string(uploads[1]) || string(uploads[1]) != string(uploads[2]) {
+		t.Fatal("retry changed the accepted batch or its operation ID")
+	}
+	if string(read(t, legacy)) != "legacy history" {
+		t.Fatal("cutover modified the legacy file")
+	}
+}
+
+func recordedEvents(t *testing.T, db *sql.DB, id string) transcript {
+	t.Helper()
+	rows, err := db.Query("SELECT role,body FROM events WHERE session=? ORDER BY seq", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out transcript
+	for rows.Next() {
+		e := new(pb.Event)
+		if err := rows.Scan(&e.Role, &e.Body); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, e)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func recordedTraces(t *testing.T, db *sql.DB, id, source string) []*pb.TraceEvent {
+	t.Helper()
+	rows, err := db.Query("SELECT seq,payload FROM trace_events WHERE session=? AND source=? ORDER BY seq", id, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []*pb.TraceEvent
+	for rows.Next() {
+		e := new(pb.TraceEvent)
+		if err := rows.Scan(&e.Seq, &e.Payload); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, e)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func TestUploadLeavesEditedEventPending(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	r := sessionLaunch{Session: &pb.Session{Provider: harness.Claude}}
+	db, err := r.open(home, "acp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if err := r.save(db, "", transcript{{Role: "assistant", Body: "draft"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	mockBank(t, func(*http.Request) (*http.Response, error) {
+		if err := r.save(db, "", transcript{{Role: "assistant", Body: "final"}}, nil); err != nil {
+			return nil, err
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	})
+	if err := uploadPending(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	events, err := store.New(db).PendingEvents(t.Context())
+	if err != nil || len(events) != 1 || events[0].Session != r.Id || events[0].Body != "final" {
+		t.Fatalf("pending after edit during upload: %v, %v", events, err)
+	}
+}
+
+func mockBank(t *testing.T, transport historyTransport) {
+	t.Helper()
+	original := http.DefaultClient
+	t.Cleanup(func() { http.DefaultClient = original })
+	http.DefaultClient = &http.Client{Transport: transport}
+}
+
+type historyTransport func(*http.Request) (*http.Response, error)
+
+func (f historyTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestProcessOwnsSession(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, provider := range []string{harness.Codex, harness.Antigravity} {
+		dir := "thread-writer-locks"
+		if provider == harness.Antigravity {
+			dir = "presence"
+		}
+		for range 2 {
+			id := uuid.NewString()
+			path := filepath.Join(root, dir, id+".lock")
+			write(t, path, "")
+			lock, err := os.Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("sleep", "60")
+			cmd.ExtraFiles = []*os.File{lock}
+			err = cmd.Start()
+			_ = lock.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+			if got := ownedSession(root, provider, cmd.Process.Pid, time.Now()); got != id {
+				t.Fatalf("%s attributed %q, want %q", provider, got, id)
+			}
+		}
+	}
+	now := time.Now()
+	kimiID := "session_" + uuid.NewString()
+	for id, started := range map[string]int64{kimiID: now.UnixMilli(), "session_" + uuid.NewString(): now.UnixMilli() - 1000} {
+		data, _ := json.Marshal(object{"pid": os.Getpid(), "startedAt": started})
+		write(t, filepath.Join(root, "locks", "sessions", id+".lock"), string(data))
+	}
+	if got := ownedSession(root, harness.Kimi, os.Getpid(), now); got != kimiID {
+		t.Fatalf("Kimi returned %q", got)
+	}
+}
+
+func TestHistoryFailurePreservesExit(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	write(t, filepath.Join(home, ".local"), "blocks database directory")
+	c := &Cmd{Cmd: &harness.Cmd{Argv: []string{"/bin/sh", "-c", "exit 27"}}, record: &sessionLaunch{Session: &pb.Session{Provider: harness.Claude}}}
+	if code, err := Run(c, false); err != nil || code != 27 {
+		t.Fatalf("exit %d, %v", code, err)
+	}
+}
+
+func TestNativeFailureOutcome(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for _, test := range []struct {
+		prompt  string
+		argv    []string
+		code    int
+		started bool
+	}{
+		{"child exited", []string{"/bin/sh", "-c", "exit 27"}, 27, true},
+		{"could not start", []string{filepath.Join(t.TempDir(), "missing")}, 1, false},
+	} {
+		cmd := &Cmd{Cmd: &harness.Cmd{Argv: test.argv}, record: &sessionLaunch{Session: &pb.Session{Provider: "fixture", Title: test.prompt}}}
+		code, err := Run(cmd, false)
+		if code != test.code || (err == nil) != test.started {
+			t.Fatalf("%s: code %d, error %v", test.prompt, code, err)
+		}
+		rows, err := History(test.prompt)
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("history: %+v, %v", rows, err)
+		}
+		runs := sessionDetail(t, rows[0].ID).Invocations
+		if len(runs) != 1 || runs[0].Kind != "run" || runs[0].Outcome == nil || *runs[0].Outcome != "failed" || runs[0].FinishedAt == nil || (runs[0].ExitCode != nil) != test.started {
+			t.Fatalf("%s: %+v", test.prompt, runs)
+		}
+		if test.started && *runs[0].ExitCode != 27 {
+			t.Fatalf("recorded exit %d", *runs[0].ExitCode)
+		}
+	}
+}
+
+// Exercise the public launch and resume entry points. The fake provider records
+// its argv and appends the next fixture turn to the selected native session.
+func TestNativeLaunchAndResumeOffline(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv(GRPCAddrEnv, "127.0.0.1:0")
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
+	bin := filepath.Join(home, "bin")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	write(t, filepath.Join(bin, "claude"), `#!/bin/sh
+set -eu
+printf '%s\0' "$@" > "$HOME/args"
+while [ "$#" -gt 0 ]; do
+    case "$1" in --session-id|--resume) shift; id="$1";; esac
+    shift
+done
+cat "$HOME/turn" >> "$CLAUDE_CONFIG_DIR/projects/work/$id.jsonl"
+`)
+	project := filepath.Join(home, ".claude", "projects", "work")
+	if err := os.MkdirAll(project, 0700); err != nil {
+		t.Fatal(err)
+	}
+	credential := randomHex(12)
+	expectCredential := false
+	mockBank(t, func(req *http.Request) (*http.Response, error) {
+		if req.URL.String() != bankURL+"/memories" {
+			t.Errorf("unexpected request %s", req.URL)
+		}
+		payload, err := io.ReadAll(req.Body)
+		if err != nil {
+			return nil, err
+		}
+		if expectCredential && !strings.Contains(string(payload), credential) {
+			t.Error("upload missing original credential")
+		}
+		return nil, errors.New("offline")
+	})
+	db := testHistoryDB(t)
+	line := func(role, text string) string {
+		data, err := json.Marshal(object{"type": role, "message": object{"role": role, "content": text}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data) + "\n"
+	}
+	res := harness.Resolution{Harness: harness.Claude, Model: "m"}
+	resume := func(id, text string) {
+		t.Helper()
+		write(t, filepath.Join(home, "turn"), line("user", text))
+		if code, err := Resume(id, true); err != nil || code != 0 {
+			t.Fatalf("resume %d: %v", code, err)
+		}
+	}
+	for _, prompt := range []string{"", "first\nsecond " + credential} {
+		expectCredential = prompt != ""
+		first := prompt
+		if first == "" {
+			first = "typed after launch"
+		}
+		write(t, filepath.Join(home, "turn"), line("user", first))
+		c, err := TUICommand(res, harness.Options{Dir: home, Prompt: prompt})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if code, err := Run(c, true); err != nil || code != 0 {
+			t.Fatalf("launch %d: %v", code, err)
+		}
+		args := strings.Split(strings.TrimSuffix(string(read(t, filepath.Join(home, "args"))), "\x00"), "\x00")
+		if len(args) < 2 || args[0] != "--session-id" {
+			t.Fatalf("missing Claude session ID: %q", args)
+		}
+		wantArgs := []string{"--session-id", args[1], "--model", "m"}
+		if prompt != "" {
+			wantArgs = append(wantArgs, prompt)
+		}
+		if !reflect.DeepEqual(args, wantArgs) {
+			t.Fatalf("launch args: %q", args)
+		}
+		resume(args[1], "follow-up")
+		if found, err := History(credential); err != nil || (prompt == "" && len(found) != 0) || (prompt != "" && (len(found) != 1 || !strings.Contains(found[0].Match, credential))) {
+			t.Fatalf("native resume search: %v, %v", found, err)
+		}
+		want := transcript{{Role: "user", Body: first}, {Role: "user", Body: "follow-up"}}
+		if prompt != "" {
+			resume(args[1], "second follow-up")
+			want = append(want, &pb.Event{Role: "user", Body: "second follow-up"})
+			if found, err := History(credential[12:]); err != nil || len(found) != 1 || !strings.Contains(found[0].Match, credential[12:]) {
+				t.Fatalf("native resume suffix search: %v, %v", found, err)
+			}
+		}
+		if got := recordedEvents(t, db, args[1]); !reflect.DeepEqual(got, want) {
+			t.Fatalf("native resume: %v", got)
+		}
+		runs := sessionDetail(t, args[1]).Invocations
+		if len(runs) != len(want) {
+			t.Fatalf("invocations for %d launches: %+v", len(want), runs)
+		}
+		for i, inv := range runs {
+			kind := "resume"
+			if i == 0 {
+				kind = "tui"
+			}
+			if inv.Kind != kind || inv.Outcome == nil || *inv.Outcome != "succeeded" || inv.ExitCode == nil || *inv.ExitCode != 0 || inv.FinishedAt == nil || *inv.FinishedAt < inv.StartedAt {
+				t.Fatalf("invocation %d: %+v", i, inv)
+			}
+		}
+	}
+
+	// Different message boundaries on the two transports must survive repeated
+	// resumes, even if a native write was never indexed by the previous run.
+	acp := sessionLaunch{Session: newSession(res, home, "", false)}
+	acp.Native = uuid.NewString()
+	other, err := acp.open(home, "acp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = other.Close()
+	want := transcript{{Role: "user", Body: "seed"}, {Role: "assistant", Body: "one message"}}
+	if err := acp.save(db, "", transcript{{Role: "user", Body: "seed"}, {Role: "assistant", Body: "one message"}}, []*pb.TraceEvent{{Payload: []byte("acp raw")}}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(project, acp.Native+".jsonl")
+	write(t, path, line("user", "seed")+line("assistant", "one ")+line("assistant", "message"))
+	resume(acp.Id, "native turn")
+	write(t, path, string(read(t, path))+line("assistant", "missed before exit"))
+	resume(acp.Id, "next turn")
+	want = append(want, &pb.Event{Role: "user", Body: "native turn"}, &pb.Event{Role: "assistant", Body: "missed before exit"}, &pb.Event{Role: "user", Body: "next turn"})
+	if got := recordedEvents(t, db, acp.Id); !reflect.DeepEqual(got, want) {
+		t.Fatalf("ACP resume: %v", got)
+	}
+	var rawCount int
+	if err := db.QueryRow("SELECT count(*) FROM trace_events WHERE session=?", acp.Id).Scan(&rawCount); err != nil {
+		t.Fatal(err)
+	}
+	acpRaw := recordedTraces(t, db, acp.Id, "acp")
+	if rawCount != 7 || len(acpRaw) != 1 || string(acpRaw[0].Payload) != "acp raw" {
+		t.Fatalf("ACP and native raw traces: %d, %v", rawCount, acpRaw)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Resume(acp.Id, true); err == nil {
+		t.Fatal("resumed a missing transcript")
+	}
+	runs := sessionDetail(t, acp.Id).Invocations
+	if len(runs) != 4 || runs[0].FinishedAt != nil || runs[0].Outcome != nil || runs[3].Outcome == nil || *runs[3].Outcome != "failed" || runs[3].ExitCode != nil {
+		t.Fatalf("unfinished ACP and failed resume: %+v", runs)
+	}
+}
+
+func TestCodexFirstUserMessage(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rollout.jsonl")
+	// The last complete item needn't end in a newline. Metadata distinguishes
+	// provider context from literal user text that looks like instructions.
+	msg := func(kinds []string, texts ...string) string {
+		var content []object
+		for _, text := range texts {
+			content = append(content, object{"type": "input_text", "text": text})
+		}
+		b, err := json.Marshal(object{"type": "response_item", "payload": object{"role": "user", "type": "message", "content": content, "internal_chat_message_metadata_passthrough": object{"content_item_kinds": kinds}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	write(t, path, msg([]string{"agents_md.instructions", "environments.environment_context"}, "configuration", "environment")+"\n"+msg([]string{"environments.environment_context", "user.text"}, "environment", "# AGENTS.md is the user's own text"))
+	got, raw, err := jsonTranscript(path, harness.Codex)
+	if err != nil || !reflect.DeepEqual(got, transcript{{Role: "user", Body: "# AGENTS.md is the user's own text"}}) {
+		t.Fatalf("Codex messages: %v, %v", got, err)
+	}
+	if len(raw) != 2 || raw[0].Seq != 0 || raw[1].Seq != 1 || !strings.Contains(string(raw[0].Payload), `"configuration"`) || !strings.Contains(string(raw[1].Payload), "# AGENTS.md is the user's own text") {
+		t.Fatalf("Codex raw messages: %v", raw)
+	}
+}
+
+func TestAntigravityRawTrace(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "conversation.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.Exec("CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_payload BLOB)"); err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte{0xff, 0x00, 0x01, 0x02}
+	if _, err := db.Exec("INSERT INTO steps(idx,step_payload) VALUES(7,?)", payload); err != nil {
+		t.Fatal(err)
+	}
+	turns, raw, err := agyTranscript(path)
+	if err != nil || len(turns) != 0 || !reflect.DeepEqual(raw, []*pb.TraceEvent{{Seq: 7, Payload: payload}}) {
+		t.Fatalf("Antigravity raw trace: %v, %v; turns %v", raw, err, turns)
+	}
+}
+
+func TestACPInterleavedMessages(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	db := testHistoryDB(t)
+	if err := store.New(db).CreateSession(t.Context(), &pb.Session{Id: "s"}); err != nil {
+		t.Fatal(err)
+	}
+	s := acpEvents{session: "s"}
+	for _, u := range []object{
+		{"sessionUpdate": "agent_message_chunk", "messageId": "a", "content": object{"type": "text", "text": "pass"}},
+		{"sessionUpdate": "agent_message_chunk", "messageId": "b", "content": object{"type": "text", "text": "another message"}},
+		{"sessionUpdate": "tool_call", "toolCallId": "t", "title": "internal", "kind": "think", "rawInput": "private"},
+		{"sessionUpdate": "tool_call_update", "toolCallId": "t", "rawOutput": "private"},
+		{"sessionUpdate": "agent_message_chunk", "messageId": "a", "content": object{"type": "text", "text": "word=hidden"}},
+	} {
+		payload, err := json.Marshal(object{"sessionId": s.session, "update": u})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := saveUpdate(db, "s", s.update(payload)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := recordedEvents(t, db, "s")
+	if !reflect.DeepEqual(got, transcript{{Role: "assistant", Body: "password=hidden"}, {Role: "assistant", Body: "another message"}}) {
+		t.Fatalf("interleaved events: %v", got)
+	}
+	raw := recordedTraces(t, db, "s", "acp")
+	if len(raw) != 5 || raw[2].Seq != 2 || raw[3].Seq != 3 || !strings.Contains(string(raw[2].Payload), `"rawInput":"private"`) || !strings.Contains(string(raw[3].Payload), `"rawOutput":"private"`) {
+		t.Fatalf("raw ACP updates: %v", raw)
+	}
+}

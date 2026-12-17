@@ -1,0 +1,134 @@
+package cli
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strconv"
+	"time"
+
+	"github.com/Stonelinks/harness"
+	pb "github.com/Stonelinks/harness/harness/v1"
+	acp "github.com/coder/acp-go-sdk"
+	"github.com/google/uuid"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/keepalive"
+)
+
+const (
+	// DefaultGRPCAddr is the local daemon address used by the CLI.
+	DefaultGRPCAddr = "127.0.0.1:4222"
+	// GRPCAddrEnv overrides the daemon used by delegate and the MCP tool.
+	GRPCAddrEnv      = "HARNESS_GRPC_ADDR"
+	sessionEnv       = "HARNESS_SESSION_ID"
+	delegateDepthEnv = "HARNESS_DELEGATE_DEPTH"
+	maxDelegateDepth = 3
+	// An update can contain the original ACP notification (up to 10 MiB)
+	// as well as its searchable transcript records.
+	maxRecordSize = 64 << 20
+)
+
+func grpcAddr() string { return cmp.Or(os.Getenv(GRPCAddrEnv), DefaultGRPCAddr) }
+func dialDaemon(addr string) (*grpc.ClientConn, error) {
+	return grpc.NewClient("passthrough:///"+addr,
+		grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithNoProxy(), grpc.WithDisableRetry(),
+		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(maxRecordSize), grpc.MaxCallSendMsgSize(maxRecordSize)),
+		grpc.WithKeepaliveParams(keepalive.ClientParameters{Time: 15 * time.Second, Timeout: 15 * time.Second}))
+}
+
+// Delegate runs one turn through the named daemon, or HARNESS_GRPC_ADDR when
+// addr is empty. Records, permission decisions and streamed output belong to the caller.
+func Delegate(ctx context.Context, addr string, res harness.Resolution, dir, prompt string, yolo bool, observe func(*pb.Update)) (harness.ACPReply, error) {
+	start := newTurn(res, dir, prompt, yolo)
+	if parent, err := uuid.Parse(os.Getenv(sessionEnv)); err == nil && parent != uuid.Nil {
+		id := parent.String()
+		start.Session.ParentSessionId = &id
+	}
+	depth, err := strconv.ParseUint(cmp.Or(os.Getenv(delegateDepthEnv), "0"), 10, 32)
+	if err != nil {
+		return harness.ACPReply{}, fmt.Errorf("delegation depth: %w", err)
+	}
+	start.Depth = uint32(depth)
+	return recordTurn(ctx, start, observe, func(emit emitUpdate) (acp.StopReason, error) {
+		return remoteTurn(ctx, cmp.Or(addr, grpcAddr()), start, func(string) bool { return yolo }, emit)
+	})
+}
+
+func remoteTurn(ctx context.Context, addr string, start *pb.Start, approve func(string) bool, emit emitUpdate) (acp.StopReason, error) {
+	conn, err := dialDaemon(addr)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = conn.Close() }()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stream, err := pb.NewDelegationClient(conn).Run(ctx)
+	if err != nil {
+		return "", fmt.Errorf("harness serve at %s: %w", addr, err)
+	}
+	if err := stream.Send(&pb.RunRequest{Value: &pb.RunRequest_Start{Start: start}}); err != nil && !errors.Is(err, io.EOF) {
+		return "", err
+	}
+	for {
+		response, err := stream.Recv()
+		if err != nil {
+			return "", fmt.Errorf("harness serve at %s: %w", addr, err)
+		}
+		switch v := response.Value.(type) {
+		case *pb.RunResponse_Update:
+			if err := emit(v.Update); err != nil {
+				return "", err
+			}
+		case *pb.RunResponse_Permission:
+			decision := &pb.PermissionDecision{Id: v.Permission.Id, Allow: approve(v.Permission.Command)}
+			if err := stream.Send(&pb.RunRequest{Value: &pb.RunRequest_Decision{Decision: decision}}); err != nil && !errors.Is(err, io.EOF) {
+				return "", err
+			}
+		case *pb.RunResponse_StopReason:
+			_, err := stream.Recv()
+			if errors.Is(err, io.EOF) {
+				return acp.StopReason(v.StopReason), nil
+			}
+			if err == nil {
+				err = errors.New("unexpected message after end of turn")
+			}
+			return "", err
+		default:
+			return "", errors.New("unknown delegation response")
+		}
+	}
+}
+
+// DelegateMCP offers delegation when the daemon accepts turns.
+func DelegateMCP(yolo bool) map[string]harness.Server {
+	addr := grpcAddr()
+	conn, err := dialDaemon(addr)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = conn.Close() }()
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	health, err := healthpb.NewHealthClient(conn).Check(ctx, &healthpb.HealthCheckRequest{})
+	if err != nil || health.Status != healthpb.HealthCheckResponse_SERVING {
+		return nil
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return nil
+	}
+	args := []string{"mcp"}
+	if !yolo {
+		args = append(args, "--safe")
+	}
+	env := map[string]string{GRPCAddrEnv: addr}
+	if depth := os.Getenv(delegateDepthEnv); depth != "" {
+		env[delegateDepthEnv] = depth
+	}
+	return map[string]harness.Server{"harness": {Command: self, Args: args, Env: env, Delegates: true}}
+}

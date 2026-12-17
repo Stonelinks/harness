@@ -1,0 +1,89 @@
+syntax = "proto3";
+
+package harness.v1;
+option go_package = "github.com/Stonelinks/harness/harness/v1;harnessv1";
+
+// History records. Timestamps are Unix milliseconds, and an absent optional
+// field corresponds to SQL NULL. Session IDs belong to the caller.
+message Session {
+  string id = 1;
+  string provider = 2;
+  string dir = 3;
+  string title = 4;
+  string model = 5;
+  string effort = 6;
+  bool yolo = 7;
+  string native = 8;
+  string path = 9;
+  int64 updated = 10;
+  optional string parent_session_id = 11;
+}
+
+message Invocation {
+  int64 id = 1;
+  string session = 2;
+  string kind = 3;
+  int64 started_at = 4;
+  optional int64 finished_at = 5;
+  optional string outcome = 6;
+  optional int64 exit_code = 7;
+}
+
+message Event {
+  string session = 1;
+  int64 seq = 2;
+  string role = 3;
+  string body = 4;
+}
+
+message TraceEvent {
+  string session = 1;
+  string source = 2;
+  int64 seq = 3;
+  bytes payload = 4;
+}
+
+service Delegation {
+  rpc Run(stream RunRequest) returns (stream RunResponse);
+}
+
+message Start {
+  Session session = 1;
+  string prompt = 2;
+  uint32 depth = 3;
+}
+
+message PermissionRequest {
+  uint64 id = 1;
+  string command = 2;
+}
+
+message PermissionDecision {
+  uint64 id = 1;
+  bool allow = 2;
+}
+
+// Apply one update atomically. Append extends an assistant message. Replace
+// carries revised records; an empty body removes a previously visible record.
+message Update {
+  string native = 1;
+  Event append = 2;
+  repeated Event replace = 3;
+  TraceEvent trace = 4;
+  optional string tool_title = 5;
+}
+
+message RunRequest {
+  oneof value {
+    Start start = 1;
+    PermissionDecision decision = 2;
+  }
+}
+
+message RunResponse {
+  oneof value {
+    Update update = 1;
+    PermissionRequest permission = 2;
+    string stop_reason = 3;
+  }
+}

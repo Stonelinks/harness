@@ -1,0 +1,533 @@
+// harness runs any agent CLI (claude, codex, kimi, antigravity) at a shared
+// tier ladder. It is a thin front end to the harness library.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"runtime/debug"
+	"slices"
+	"strings"
+
+	"github.com/Stonelinks/harness"
+	"github.com/Stonelinks/harness/internal/cli"
+)
+
+var releaseVersion string // set by scripts/build-release
+
+const usage = `harness - one command for every agent CLI, at one tier ladder (easy/medium/hard/max).
+
+  harness --version                                print the installed version
+  harness history [query]                        search recorded sessions and select one to resume
+  harness history --session <id>                 show delegation links, invocations, and the transcript as JSON
+  harness resume [--safe] <id>                     reopen a conversation in its original TUI
+  harness tiers [--refresh]                      table of every harness x tier, with the registry revision;
+                                                 --refresh fetches the published registry through gh api
+  harness resolve <harness> <tier|model>         model + effort + the local command line it maps to
+  harness [run] [--safe] [--tui] [harness] [tier|model] ["prompt"]   run the local CLI at that tier (extra CLI args after --)
+                                                 harness: default a random installed one; tier: default hard;
+                                                 no prompt (or --tui) opens the CLI's own TUI, a prompt runs it one-shot;
+                                                 yolo by default: every permission prompt and sandbox skipped (each CLI's
+                                                 own bypass flag); --safe keeps them (--yolo still accepted, a no-op)
+  harness serve [--listen host:port]
+                                                 serve gRPC delegation and per-harness health checks in the foreground;
+                                                 listens on 127.0.0.1:4222 by default
+  harness delegate [--on <ssh-destination>] [--dir <path>] [--safe] <harness> [tier|model] "prompt" [-- ssh flags]
+                                                 run the prompt on another harness through "harness serve" and print its reply;
+                                                 $HARNESS_GRPC_ADDR names the server. Runs started while a serve is up also
+                                                 get a delegate tool (the MCP server "harness mcp"). --on runs it on a
+                                                 machine set up with "harness remote setup", in --dir there (default its
+                                                 home), starting that machine's daemon if it is not running
+  harness remote list                            every machine set up from here: its daemon, and each CLI's version and sign-in
+  harness remote setup <ssh-destination> [--harness h,..] [--no-login] [--use-home] [-- ssh flags]
+                                                 make another machine ready to run the harnesses: upload harness, install each
+                                                 missing CLI with its vendor's installer, open the sign-in of each CLI that
+                                                 needs one, then run harness check there. Repeats only what is missing;
+                                                 everything lives in ~/.team2-harness on that machine. --no-login stops
+                                                 after installing. --use-home runs in the account's own home from then
+                                                 on, for a machine whose CLIs are already installed and signed in
+  harness remote status <ssh-destination> [--harness h,..] [-- ssh flags]
+                                                 the daemon, and each CLI's version and whether it is signed in there;
+                                                 exit 1 on any gap
+  harness remote forget <ssh-destination>        drop a machine from that list; the machine itself is not touched
+  harness remote stop <ssh-destination> [--force] [-- ssh flags]
+                                                 stop that machine's daemon once its running delegations finish, or at
+                                                 once with --force
+  harness check [--harness h,..] [--tier t,..]   one shell probe per unique (harness, model, effort); exit 0 all pass,
+                                                 1 any fail, 3 only unverified (reply ok, model/effort not observed)
+  harness check --tools [--harness h,..] [--tier t] [--manifest file]
+                                                 each harness makes one read per MCP server in the manifest and lists the
+                                                 skills it cannot load (tier default medium). The servers are offered to
+                                                 that run only. Default manifest: the mock hello-mcp server. Exit 1 on any gap.
+
+Tiers: easy, medium, hard, max (old names haiku, sonnet, opus, fable work too). Harnesses: claude, codex, kimi, antigravity (alias: agy).
+The registry is compiled in; $HARNESS_REGISTRY names a file to use instead, and tiers --refresh caches the published one.`
+
+// sayf and sayln print progress and results; a failed write to the terminal
+// is not worth acting on.
+func sayf(w io.Writer, format string, args ...any) { _, _ = fmt.Fprintf(w, format, args...) }
+func sayln(w io.Writer, args ...any)               { _, _ = fmt.Fprintln(w, args...) }
+
+// exit carries an exit code up to main.
+type exit struct {
+	code int
+	msg  string
+}
+
+func (e *exit) Error() string { return e.msg }
+
+func usageErr(format string, args ...any) error {
+	return &exit{code: 2, msg: fmt.Sprintf(format, args...)}
+}
+
+func main() {
+	err := run(os.Args[1:], os.Stdout, os.Stderr)
+	var e *exit
+	switch {
+	case errors.As(err, &e):
+		if e.msg != "" {
+			fmt.Fprintln(os.Stderr, "harness:", e.msg)
+		}
+		os.Exit(e.code)
+	case err != nil:
+		fmt.Fprintln(os.Stderr, "harness:", err)
+		os.Exit(2)
+	}
+}
+
+func run(args []string, stdout, stderr io.Writer) error {
+	if len(args) > 0 {
+		switch args[0] {
+		case "--version":
+			version := releaseVersion
+			if version == "" {
+				version = "(devel)"
+				if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {
+					version = info.Main.Version
+				}
+			}
+			_, err := fmt.Fprintln(stdout, version)
+			return err
+		case "-h", "--help", "help":
+			_, err := fmt.Fprintln(stdout, usage)
+			return err
+		case "history":
+			return cmdHistory(args[1:], stdout)
+		case "resume":
+			safe := len(args) > 1 && args[1] == "--safe"
+			if safe {
+				args = args[1:]
+			}
+			if len(args) != 2 {
+				return usageErr("usage: harness resume [--safe] <id>")
+			}
+			return resume(args[1], safe)
+		case "tiers":
+			return cmdTiers(args[1:], stdout)
+		case "resolve":
+			return cmdResolve(args[1:], stdout)
+		case "check":
+			return cmdCheck(args[1:], stdout, stderr)
+		case "serve":
+			return cmdServe(args[1:], stderr)
+		case "delegate":
+			return cmdDelegate(args[1:], stdout, stderr)
+		case "remote":
+			return cmdRemote(args[1:], stderr)
+		case "mcp":
+			return cmdMCP(args[1:], os.Stdin, stdout)
+		case "run":
+			args = args[1:]
+		}
+	}
+	// Anything else is a run: `harness` alone opens a random harness's TUI at hard.
+	return cmdRun(args, stderr)
+}
+
+func cmdTiers(args []string, stdout io.Writer) error {
+	var reg *harness.Registry
+	var src harness.Source
+	var err error
+	if slices.Contains(args, "--refresh") {
+		reg, src, err = harness.Refresh(context.Background(), harness.LoadOptions{})
+	} else {
+		reg, src, err = harness.Load(harness.LoadOptions{})
+	}
+	if err != nil {
+		return err
+	}
+	rows := [][]string{append([]string{"harness"}, harness.Tiers...)}
+	for _, h := range reg.Harnesses {
+		name := h.ID
+		if !harness.Installed(h.ID) {
+			name += " (not installed)"
+		}
+		row := []string{name}
+		for _, t := range harness.Tiers {
+			res, err := reg.Resolve(h.ID, t)
+			if err != nil {
+				return err
+			}
+			model := res.Model
+			if model == "" {
+				model, _, _ = strings.Cut(h.FixedModel, " (")
+			}
+			cell := strings.TrimSpace(model + " " + res.Effort)
+			if alias := h.Tiers[t].AliasOf; alias != "" {
+				cell += " (=" + alias + ")"
+			}
+			row = append(row, cell)
+		}
+		rows = append(rows, row)
+	}
+	sayln(stdout, src)
+	widths := make([]int, len(rows[0]))
+	for _, r := range rows {
+		for i, c := range r {
+			widths[i] = max(widths[i], len(c))
+		}
+	}
+	for _, r := range rows {
+		var line strings.Builder
+		for i, c := range r {
+			if i > 0 {
+				line.WriteString("  ")
+			}
+			fmt.Fprintf(&line, "%-*s", widths[i], c)
+		}
+		sayln(stdout, strings.TrimRight(line.String(), " "))
+	}
+	return nil
+}
+
+func cmdResolve(args []string, stdout io.Writer) error {
+	if len(args) != 2 {
+		return usageErr("usage: harness resolve <harness> <tier|model>")
+	}
+	reg, src, err := harness.Load(harness.LoadOptions{})
+	if err != nil {
+		return err
+	}
+	res, err := reg.Resolve(args[0], args[1])
+	if err != nil {
+		return err
+	}
+	command, err := harness.Describe(res)
+	if err != nil {
+		return err
+	}
+	orNull := func(s string) *string {
+		if s == "" {
+			return nil
+		}
+		return &s
+	}
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", " ")
+	enc.SetEscapeHTML(false) // the command shows <prompt>
+	return enc.Encode(struct {
+		Harness  string  `json:"harness"`
+		Tier     *string `json:"tier"`
+		Model    *string `json:"model"`
+		Effort   *string `json:"effort"`
+		Command  string  `json:"command"`
+		Registry *string `json:"registry"`
+		Source   string  `json:"source"`
+	}{res.Harness, orNull(res.Tier), orNull(res.Model), orNull(res.Effort), command, orNull(src.Revision), src.Origin})
+}
+
+// runArgs is a parsed `harness run` command line.
+type runArgs struct {
+	harness string // empty: pick one
+	pin     string // tier or model; empty: hard
+	prompt  string
+	yolo    bool
+	tui     bool
+	extra   []string
+}
+
+const runUsage = `usage: harness [run] [--safe] [--tui] [harness] [tier|model] ["prompt"] [-- extra CLI args]`
+
+// parseRun reads [harness] [tier|model] [prompt], each optional. A model id
+// with no harness names its harness.
+func parseRun(reg *harness.Registry, args []string) (runArgs, error) {
+	out := runArgs{yolo: true}
+	if i := slices.Index(args, "--"); i >= 0 {
+		args, out.extra = args[:i], args[i+1:]
+	}
+	var rest []string
+	for _, a := range args {
+		switch a {
+		case "--safe":
+			out.yolo = false
+		case "--tui":
+			out.tui = true
+		case "--yolo":
+		default:
+			rest = append(rest, a)
+		}
+	}
+	if len(rest) > 0 && slices.Contains(reg.IDs(), harness.CanonicalID(rest[0])) {
+		out.harness, rest = harness.CanonicalID(rest[0]), rest[1:]
+	}
+	if len(rest) > 0 {
+		if _, ok := harness.CanonicalTier(rest[0]); ok {
+			out.pin, rest = rest[0], rest[1:]
+		} else {
+			for _, h := range reg.Harnesses {
+				if (out.harness == "" || h.ID == out.harness) && h.HasModel(rest[0]) {
+					out.harness, out.pin, rest = h.ID, rest[0], rest[1:]
+					break
+				}
+			}
+		}
+	}
+	if len(rest) > 1 {
+		return out, usageErr(runUsage)
+	}
+	if len(rest) == 1 {
+		out.prompt = rest[0]
+	}
+	out.tui = out.tui || out.prompt == ""
+	if out.pin == "" {
+		out.pin = "hard"
+	}
+	return out, nil
+}
+
+func cmdRun(args []string, stderr io.Writer) error {
+	reg, _, err := harness.Load(harness.LoadOptions{})
+	if err != nil {
+		return err
+	}
+	a, err := parseRun(reg, args)
+	if err != nil {
+		return err
+	}
+	if a.harness == "" {
+		if a.harness, err = (harness.RandomPicker{}).Pick(reg.InstalledIDs()); err != nil {
+			return err
+		}
+	}
+	res, err := reg.Resolve(a.harness, a.pin)
+	if err != nil {
+		return err
+	}
+	note := fmt.Sprintf("harness: %s %s -> ", res.Harness, a.pin)
+	if res.Model == "" {
+		note += "(fixed model)"
+	} else {
+		note += res.Model
+	}
+	if res.Effort != "" {
+		note += " effort " + res.Effort
+	}
+	if a.tui {
+		note += " (tui)"
+	}
+	if a.yolo {
+		note += " (yolo)"
+	}
+	sayln(stderr, note)
+
+	opts := harness.Options{Prompt: a.prompt, Extra: a.extra, Yolo: a.yolo}
+	if res.Harness != harness.Antigravity { // agy takes per-run MCP servers only over ACP
+		opts.MCP = cli.DelegateMCP(a.yolo)
+	}
+	build := cli.Command
+	if a.tui {
+		build = cli.TUICommand
+	}
+	c, err := build(res, opts)
+	if err != nil {
+		return err
+	}
+	for _, note := range c.Notes {
+		sayln(stderr, "harness:", note)
+	}
+	code, err := cli.Run(c, a.tui)
+	if err != nil {
+		return err
+	}
+	if code != 0 {
+		return &exit{code: code}
+	}
+	return nil
+}
+
+// listFlag returns the comma-separated values of --name, or nil.
+func listFlag(args []string, name string) ([]string, error) {
+	i := slices.Index(args, name)
+	if i < 0 {
+		return nil, nil
+	}
+	if i+1 >= len(args) {
+		return nil, usageErr("%s needs a value", name)
+	}
+	return strings.Split(args[i+1], ","), nil
+}
+
+func cmdCheck(args []string, stdout, stderr io.Writer) error {
+	onlyH, err := listFlag(args, "--harness")
+	if err != nil {
+		return err
+	}
+	for i, h := range onlyH {
+		onlyH[i] = harness.CanonicalID(h)
+	}
+	onlyT, err := listFlag(args, "--tier")
+	if err != nil {
+		return err
+	}
+	for i, t := range onlyT {
+		tier, ok := harness.CanonicalTier(t)
+		if !ok {
+			return usageErr("%q is not a tier (%s)", t, strings.Join(harness.Tiers, ", "))
+		}
+		onlyT[i] = tier
+	}
+	reg, src, err := harness.Load(harness.LoadOptions{})
+	if err != nil {
+		return err
+	}
+	for _, h := range onlyH {
+		if _, err := reg.Harness(h); err != nil {
+			return err
+		}
+	}
+	if slices.Contains(args, "--tools") {
+		return cmdCheckTools(args, reg, src, onlyH, onlyT, stdout, stderr)
+	}
+
+	sayln(stdout, src)
+	// One probe per distinct (harness, model, effort); tiers that share one are listed together.
+	type cell struct {
+		res   harness.Resolution
+		tiers []string
+	}
+	var cells []*cell
+	for _, h := range reg.Harnesses {
+		if onlyH != nil && !slices.Contains(onlyH, h.ID) {
+			continue
+		}
+		for _, t := range harness.Tiers {
+			if onlyT != nil && !slices.Contains(onlyT, t) {
+				continue
+			}
+			res, err := reg.Resolve(h.ID, t)
+			if err != nil {
+				return err
+			}
+			i := slices.IndexFunc(cells, func(c *cell) bool {
+				return c.res.Harness == res.Harness && c.res.Model == res.Model && c.res.Effort == res.Effort
+			})
+			if i < 0 {
+				cells = append(cells, &cell{res: res})
+				i = len(cells) - 1
+			}
+			cells[i].tiers = append(cells[i].tiers, t)
+		}
+	}
+	dash := func(s string) string {
+		if s == "" {
+			return "-"
+		}
+		return s
+	}
+	worst := 0
+	for _, c := range cells {
+		label := fmt.Sprintf("%s\t%s\t%s\t[%s]", c.res.Harness, dash(c.res.Model), dash(c.res.Effort), strings.Join(c.tiers, ","))
+		if !harness.Installed(c.res.Harness) {
+			sayf(stdout, "SKIP\t%s\t%s not installed\n", label, harness.Binary(c.res.Harness))
+			continue
+		}
+		r := cli.Probe(context.Background(), c.res)
+		models := strings.Join(slices.DeleteFunc(slices.Clone(r.Observed.Models), func(m string) bool { return m == "" }), ",")
+		if models == "" {
+			models = "?"
+		}
+		line := fmt.Sprintf("%s\t%s\t%.0fs\tmodel=%s effort=%s\t%s", r.Status, label, r.Duration.Seconds(), models, dash(r.Observed.Effort), r.Detail)
+		sayln(stdout, strings.TrimRight(line, "\t "))
+		switch r.Status {
+		case cli.Fail:
+			worst = max(worst, 4)
+		case cli.Unverified:
+			worst = max(worst, 3)
+		}
+	}
+	switch worst {
+	case 4:
+		return &exit{code: 1}
+	case 3:
+		return &exit{code: 3}
+	}
+	return nil
+}
+
+func cmdCheckTools(args []string, reg *harness.Registry, src harness.Source, onlyH, onlyT []string, stdout, stderr io.Writer) error {
+	tier := "medium"
+	if len(onlyT) > 0 {
+		tier = onlyT[0]
+	}
+	manifest := cli.DefaultManifest()
+	if paths, err := listFlag(args, "--manifest"); err != nil {
+		return err
+	} else if paths != nil {
+		if manifest, err = cli.LoadManifest(strings.Join(paths, ",")); err != nil {
+			return err
+		}
+	}
+	type row struct {
+		id     string
+		result cli.ToolsResult
+		err    error
+	}
+	var rows []row
+	bad := false
+	for _, h := range reg.Harnesses {
+		if (onlyH != nil && !slices.Contains(onlyH, h.ID)) || !harness.Installed(h.ID) {
+			continue
+		}
+		res, err := reg.Resolve(h.ID, tier)
+		if err != nil {
+			return err
+		}
+		model := res.Model
+		if model == "" {
+			model = "fixed model"
+		}
+		sayf(stderr, "== %s %s (%s) ...\n", h.ID, tier, model)
+		result, err := cli.ToolsCheck(context.Background(), reg, h.ID, tier, manifest, cli.ToolsOptions{})
+		bad = bad || err != nil || !result.OK()
+		rows = append(rows, row{h.ID, result, err})
+	}
+	sayf(stdout, "%s tier %s\n", src, tier)
+	for _, r := range rows {
+		sayf(stdout, "\n%s (%.0fs)\n", r.id, r.result.Duration.Seconds())
+		if r.err != nil {
+			sayf(stdout, "  %-22s FAIL %v\n", "(run)", r.err)
+			continue
+		}
+		for _, c := range r.result.Cells {
+			status := "ok"
+			if !c.OK {
+				status = "FAIL"
+			}
+			sayf(stdout, "  %-22s %s %s\n", c.Server, status, c.Detail)
+		}
+		if r.result.SkillsMissing != "" {
+			sayf(stdout, "  %-22s %s\n", "skills-missing", r.result.SkillsMissing)
+		}
+	}
+	if len(rows) == 0 {
+		return &exit{code: 1, msg: "no matching harness CLI is installed here"}
+	}
+	if bad {
+		return &exit{code: 1}
+	}
+	return nil
+}

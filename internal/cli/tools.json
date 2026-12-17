@@ -1,0 +1,10 @@
+{
+  "servers": {
+    "hello": {
+      "command": "hello-mcp",
+      "token_env": "HELLO_MCP_TOKEN",
+      "read": "call its hello tool with name \"harness\""
+    }
+  },
+  "skills": []
+}

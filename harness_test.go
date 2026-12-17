@@ -1,0 +1,508 @@
+package harness
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/creack/pty"
+)
+
+// fakeHome points HOME at a temp dir holding a Kimi config, and empties PATH
+// so no real CLI is found.
+func fakeHome(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", "")
+	t.Setenv(RegistryEnv, "")
+	kimi := filepath.Join(home, ".kimi-code")
+	write(t, filepath.Join(kimi, "config.toml"), "default_model = \"k\"\ndefault_effort = \"high\"\n")
+	write(t, filepath.Join(kimi, "mcp.json"), `{"mcpServers": {"real": {"url": "http://x"}}}`)
+	write(t, filepath.Join(kimi, "history"), "h")
+	return home
+}
+
+func write(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o755); err != nil { //nolint:gosec // test scripts must be executable
+		t.Fatal(err)
+	}
+}
+
+func read(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path) //nolint:gosec // a file the test made
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func TestEmbedded(t *testing.T) {
+	r := Embedded()
+	if r.Revision == "" || len(r.Harnesses) != 4 {
+		t.Fatalf("embedded registry: revision %q, %d harnesses", r.Revision, len(r.Harnesses))
+	}
+	for _, id := range []string{Claude, Codex, Kimi, Antigravity} {
+
+		for _, tier := range Tiers {
+			res, err := r.Resolve(id, tier)
+			if err != nil {
+				t.Errorf("%s %s: %v", id, tier, err)
+			}
+			if _, err := Describe(res); err != nil {
+				t.Errorf("describe %s %s: %v", id, tier, err)
+			}
+		}
+	}
+
+}
+
+func TestResolve(t *testing.T) {
+	r := Embedded()
+	cases := []struct {
+		harness, pin string
+		want         Resolution
+		errPart      string
+	}{
+		{"claude", "easy", Resolution{"claude", "easy", "claude-haiku-5-5", ""}, ""},
+		{"claude", "fable", Resolution{"claude", "max", "claude-fable-5-2", ""}, ""},
+		{"codex", "opus", Resolution{"codex", "hard", "gpt-6.2-astra", "high"}, ""},
+		{"codex", "gpt-6-luna", Resolution{"codex", "", "gpt-6-luna", ""}, ""},
+		{"kimi", "medium", Resolution{"kimi", "medium", "", "low"}, ""},
+		{"agy", "max", Resolution{"antigravity", "max", "gemini-4-neon-xhigh", ""}, ""},
+		{"claude", "gpt-6-luna", Resolution{}, "is not a tier"},
+		{"nope", "easy", Resolution{}, "unknown harness"},
+	}
+	for _, c := range cases {
+		got, err := r.Resolve(c.harness, c.pin)
+		if c.errPart != "" {
+			if err == nil || !strings.Contains(err.Error(), c.errPart) {
+				t.Errorf("Resolve(%s, %s): error %v, want %q", c.harness, c.pin, err, c.errPart)
+			}
+			continue
+		}
+		if err != nil || got != c.want {
+			t.Errorf("Resolve(%s, %s) = %+v, %v; want %+v", c.harness, c.pin, got, err, c.want)
+		}
+	}
+
+	cyclic, err := Parse([]byte(`{"harnesses": [{"id": "x", "tiers": {
+		"easy": {"alias_of": "medium"}, "medium": {"alias_of": "easy"}, "hard": {"alias_of": "gone"}, "max": {}}}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cyclic.Resolve("x", "easy"); err == nil || !strings.Contains(err.Error(), "alias cycle") {
+		t.Errorf("cycle: %v", err)
+	}
+	if _, err := cyclic.Resolve("x", "hard"); err == nil || !strings.Contains(err.Error(), "unknown tier") {
+		t.Errorf("dangling alias: %v", err)
+	}
+	if _, err := Parse([]byte(`{"harnesses": [{"id": "x", "tiers": {"easy": {}}}]}`)); err == nil {
+		t.Error("Parse accepted a harness with missing tiers")
+	}
+}
+
+// The argv shapes are the contract with each CLI.
+func TestCommandArgv(t *testing.T) {
+	home := fakeHome(t)
+	kimi := filepath.Join(home, ".kimi-code", "bin", "kimi")
+	claude := Resolution{Harness: Claude, Model: "m"}
+	codex := Resolution{Harness: Codex, Model: "m", Effort: "high"}
+	agy := Resolution{Harness: Antigravity, Model: "m"}
+	kimiRes := Resolution{Harness: Kimi, Effort: "max"}
+	// A yolo run trusts its directory for that run: the directory and, since
+	// it is inside a repository, the repository root.
+	repo, _ := filepath.EvalSymlinks(t.TempDir())
+	dir := filepath.Join(repo, "sub")
+	write(t, filepath.Join(repo, ".git", "HEAD"), "")
+	write(t, filepath.Join(dir, "f"), "")
+	codexTrusted := `projects={"` + dir + `"={trust_level="trusted"}, "` + repo + `"={trust_level="trusted"}}`
+	agyTrusted := `{"trustedWorkspaces":["` + dir + `","` + repo + `"]}`
+	cases := []struct {
+		name string
+		res  Resolution
+		opts Options
+		tui  bool
+		want string
+	}{
+		{"claude one-shot", claude, Options{Prompt: "hi"}, false, "claude|-p|--model|m|hi"},
+		{"claude effort yolo extra", Resolution{Harness: Claude, Model: "m", Effort: "low"}, Options{Prompt: "hi", Yolo: true, Extra: []string{"-x"}}, false,
+			"claude|-p|--model|m|--effort|low|--dangerously-skip-permissions|-x|hi"},
+		{"claude probe", claude, Options{Prompt: "hi", Probe: true}, false,
+			"claude|-p|--model|m|--output-format|json|--allowedTools=Bash(printf:*),Bash(shasum:*),Bash(sha1sum:*),Bash(cut:*)|hi"},
+		{"claude tui", claude, Options{}, true, "claude|--model|m"},
+		{"claude tui prompt", claude, Options{Prompt: "hi", Yolo: true}, true, "claude|--model|m|--dangerously-skip-permissions|hi"},
+		{"codex one-shot", codex, Options{Prompt: "hi", Yolo: true, Dir: dir}, false,
+			"codex|exec|--skip-git-repo-check|-m|m|-c|model_reasoning_effort=high|-c|" + codexTrusted + "|--dangerously-bypass-approvals-and-sandbox|hi"},
+		{"codex tui yolo", codex, Options{Yolo: true, Dir: dir}, true,
+			"codex|-m|m|-c|model_reasoning_effort=high|-c|" + codexTrusted + "|--dangerously-bypass-approvals-and-sandbox"},
+		{"codex safe", codex, Options{Prompt: "hi", Dir: dir}, false, "codex|exec|--skip-git-repo-check|-m|m|-c|model_reasoning_effort=high|hi"},
+		{"codex probe", codex, Options{Prompt: "hi", Probe: true}, false,
+			"codex|exec|--skip-git-repo-check|-m|m|-c|model_reasoning_effort=high|--sandbox|read-only|hi"},
+		{"codex tui", codex, Options{}, true, "codex|-m|m|-c|model_reasoning_effort=high"},
+		{"agy one-shot", agy, Options{Prompt: "hi", Yolo: true, Dir: dir}, false,
+			"agy|--model|m|--settings|" + agyTrusted + "|--dangerously-skip-permissions|-p|hi"},
+		{"agy tui yolo", agy, Options{Yolo: true, Dir: dir}, true, "agy|--model|m|--settings|" + agyTrusted + "|--dangerously-skip-permissions"},
+		{"agy safe", agy, Options{Prompt: "hi", Dir: dir}, false, "agy|--model|m|-p|hi"},
+		{"agy probe", agy, Options{Prompt: "hi", Probe: true}, false,
+			`agy|--model|m|--settings|{"permissions":{"allow":["command(printf *)"]}}|-p|hi`},
+		{"agy tui prompt", agy, Options{Prompt: "hi"}, true, "agy|--model|m|-i|hi"},
+		{"agy tui", agy, Options{}, true, "agy|--model|m"},
+		{"kimi one-shot", kimiRes, Options{Prompt: "hi", Yolo: true}, false, kimi + "|-p|hi"},
+		{"kimi tui yolo", kimiRes, Options{Yolo: true}, true, kimi + "|--auto"},
+	}
+	for _, c := range cases {
+		build := Command
+		if c.tui {
+			build = TUICommand
+		}
+		cmd, err := build(c.res, c.opts)
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		if got := strings.Join(cmd.Argv, "|"); got != c.want {
+			t.Errorf("%s:\n got %s\nwant %s", c.name, got, c.want)
+		}
+		if cmd.Dir != c.opts.Dir {
+			t.Errorf("%s: Dir = %q, want %q", c.name, cmd.Dir, c.opts.Dir)
+		}
+		cmd.Cleanup()
+	}
+}
+
+func TestKimiCommand(t *testing.T) {
+	fakeHome(t)
+	envOf := func(c *Cmd, key string) string {
+		for _, kv := range c.Env {
+			if v, ok := strings.CutPrefix(kv, key+"="); ok {
+				return v
+			}
+		}
+		return ""
+	}
+
+	// One-shot: throwaway home with the effort and only mcp.json carried over.
+	c, err := Command(Resolution{Harness: Kimi, Effort: "max"}, Options{Prompt: "hi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := envOf(c, "KIMI_CODE_HOME")
+	cfg := read(t, filepath.Join(home, "config.toml"))
+	if !strings.Contains(string(cfg), `default_effort = "max"`) || !strings.Contains(string(cfg), "default_model") {
+		t.Errorf("config.toml = %q", cfg)
+	}
+	if _, err := os.Stat(filepath.Join(home, "mcp.json")); err != nil {
+		t.Errorf("mcp.json not linked: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, "history")); err == nil {
+		t.Error("a one-shot home should not share history")
+	}
+	if envOf(c, "KIMI_MCP_STARTUP_WAIT_MS") == "" {
+		t.Error("KIMI_MCP_STARTUP_WAIT_MS not set")
+	}
+	if envOf(c, "KIMI_CODE_TRUST_WORKSPACE") != "" {
+		t.Error("a --safe run must keep Kimi's trust dialog")
+	}
+	for _, build := range []func(Resolution, Options) (*Cmd, error){Command, TUICommand} {
+		yolo, err := build(Resolution{Harness: Kimi}, Options{Prompt: "hi", Yolo: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if envOf(yolo, "KIMI_CODE_TRUST_WORKSPACE") != "1" {
+			t.Error("a yolo run should trust the workspace")
+		}
+		yolo.Cleanup()
+	}
+	c.Cleanup()
+	c.Cleanup() // twice is fine
+	if _, err := os.Stat(home); err == nil {
+		t.Error("Cleanup left the throwaway home")
+	}
+
+	// TUI: everything is shared, and a first prompt goes through the relay.
+	c, err = TUICommand(Resolution{Harness: Kimi, Effort: "low"}, Options{Prompt: "a\r\nb"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.FirstPrompt != "a\nb" {
+		t.Errorf("FirstPrompt = %q", c.FirstPrompt)
+	}
+	if _, err := os.Stat(filepath.Join(envOf(c, "KIMI_CODE_HOME"), "history")); err != nil {
+		t.Errorf("TUI home should share history: %v", err)
+	}
+	c.Cleanup()
+	if _, err := TUICommand(Resolution{Harness: Kimi}, Options{Prompt: "a\x1bb"}); err == nil {
+		t.Error("control characters in a Kimi TUI prompt were accepted")
+	}
+
+	// Per-run MCP servers are merged over the user's, in a file of the run's own.
+	c, err = Command(Resolution{Harness: Kimi}, Options{Prompt: "hi", MCP: map[string]Server{"hello": {Command: "/x/hello", Env: map[string]string{"T": "1"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Cleanup()
+	home = envOf(c, "KIMI_CODE_HOME")
+	var mcp struct {
+		Servers map[string]map[string]any `json:"mcpServers"`
+	}
+	data := read(t, filepath.Join(home, "mcp.json"))
+	if err := json.Unmarshal(data, &mcp); err != nil {
+		t.Fatal(err)
+	}
+	if mcp.Servers["real"]["url"] != "http://x" || mcp.Servers["hello"]["command"] != "/x/hello" {
+		t.Errorf("merged mcp.json = %s", data)
+	}
+	if info, err := os.Lstat(filepath.Join(home, "mcp.json")); err != nil || info.Mode()&os.ModeSymlink != 0 {
+		t.Error("merged mcp.json must be a real file, not a link to the user's")
+	}
+	cfg = read(t, filepath.Join(home, "config.toml"))
+	if !strings.Contains(string(cfg), `default_effort = "high"`) {
+		t.Errorf("no effort asked, config should be unchanged: %q", cfg)
+	}
+}
+
+func TestKimiHomeCleanupOnInvalidMCP(t *testing.T) {
+	home := fakeHome(t)
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	for _, data := range []string{"{", "null"} {
+		write(t, filepath.Join(home, ".kimi-code", "mcp.json"), data)
+		if _, err := kimiHome("", true, map[string]Server{"hello": {Command: "hello-mcp"}}); err == nil {
+			t.Fatalf("expected MCP config %q to fail", data)
+		}
+	}
+	entries, err := os.ReadDir(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatal("failed setup left a temporary Kimi home")
+	}
+}
+
+func TestKimiHomeNeedsEffortLine(t *testing.T) {
+	home := fakeHome(t)
+	write(t, filepath.Join(home, ".kimi-code", "config.toml"), "default_model = \"k\"\n")
+	if _, err := Command(Resolution{Harness: Kimi, Effort: "max"}, Options{Prompt: "hi"}); err == nil {
+		t.Error("want an error when config.toml has no default_effort line")
+	}
+}
+
+func TestMCPInjection(t *testing.T) {
+	fakeHome(t)
+	servers := map[string]Server{
+		"hello": {Command: "/x/hello", Args: []string{"a b"}, Env: map[string]string{"T": `q"1`}},
+		"web":   {URL: "http://h/mcp", Headers: map[string]string{"A": "b"}},
+	}
+	c, err := Command(Resolution{Harness: Claude, Model: "m"}, Options{Prompt: "hi", MCP: servers})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// --mcp-config takes several values: a flag, not the prompt, must follow it.
+	if c.Argv[2] != "--mcp-config" || c.Argv[4] != "--model" {
+		t.Fatalf("claude argv = %q", c.Argv)
+	}
+	var cfg struct {
+		Servers map[string]map[string]any `json:"mcpServers"`
+	}
+	if err := json.Unmarshal([]byte(c.Argv[3]), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Servers["hello"]["command"] != "/x/hello" || cfg.Servers["web"]["type"] != "http" {
+		t.Errorf("claude mcp config = %s", c.Argv[3])
+	}
+
+	want := []string{
+		`mcp_servers.hello.command="/x/hello"`, `mcp_servers.hello.args=["a b"]`, `mcp_servers.hello.env={"T" = "q\"1"}`,
+		`mcp_servers.web.url="http://h/mcp"`, `mcp_servers.web.http_headers={"A" = "b"}`,
+	}
+	if got := codexServers(servers); !reflect.DeepEqual(got, want) {
+		t.Errorf("codexServers = %q", got)
+	}
+	got, _ := json.Marshal(acpServers(servers))
+	wantACP := `[{"args":["a b"],"command":"/x/hello","env":[{"name":"T","value":"q\"1"}],"name":"hello"},` +
+		`{"headers":[{"name":"A","value":"b"}],"name":"web","type":"http","url":"http://h/mcp"}]`
+	if string(got) != wantACP {
+		t.Errorf("acpServers = %s", got)
+	}
+	if got, _ := json.Marshal(acpServers(nil)); string(got) != "[]" {
+		t.Errorf("acpServers(nil) = %s, want []", got)
+	}
+	if _, err := Command(Resolution{Harness: Antigravity, Model: "m"}, Options{Prompt: "hi", MCP: servers}); err == nil {
+		t.Error("antigravity one-shot should refuse per-run MCP servers")
+	}
+}
+
+func TestLoadAndRefresh(t *testing.T) {
+	home := fakeHome(t)
+	cache := filepath.Join(home, "cache")
+	opts := LoadOptions{CacheDir: cache}
+
+	_, src, err := Load(opts)
+	if err != nil || src.Origin != "embedded" {
+		t.Fatalf("Load = %+v, %v; want embedded", src, err)
+	}
+
+	// A fake gh serves a registry with one renamed model.
+	reg := Embedded()
+	reg.Revision = ""
+	reg.Harnesses[0].Tiers["easy"] = Tier{Model: "fresh-model"}
+	body, _ := json.Marshal(reg)
+	content, _ := json.Marshal(map[string]string{"content": encodeLikeGitHub(body), "sha": "0123456789abcdef"})
+	bin := filepath.Join(home, "bin")
+	write(t, filepath.Join(bin, "contents.json"), string(content))
+	write(t, filepath.Join(bin, "gh"), "#!/bin/sh\ncase \"$2\" in\n*commits*) echo '[{\"sha\": \"fedcba9876543210\"}]' ;;\n*) /bin/cat \"${0%/*}/contents.json\" ;;\nesac\n")
+	t.Setenv("PATH", bin)
+
+	r, src, err := Refresh(context.Background(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if src.Origin != "cache" || src.Revision != "fedcba987654" || r.Harnesses[0].Tiers["easy"].Model != "fresh-model" {
+		t.Errorf("Refresh = %+v", src)
+	}
+	r, src, err = Load(opts)
+	if err != nil || src.Origin != "cache" || src.Revision != "fedcba987654" || r.Harnesses[0].Tiers["easy"].Model != "fresh-model" {
+		t.Errorf("Load after Refresh = %+v, %v", src, err)
+	}
+	if !strings.Contains(src.String(), "cache") {
+		t.Errorf("Source.String() = %q", src)
+	}
+
+	// A named file beats the cache.
+	file := filepath.Join(home, "mine.json")
+	write(t, file, `{"_revision": "mine", "harnesses": [{"id": "x", "tiers": {"easy": {}, "medium": {}, "hard": {}, "max": {}}}]}`)
+	t.Setenv(RegistryEnv, file)
+	if _, src, err = Load(opts); err != nil || src.Origin != "file" || src.Revision != "mine" {
+		t.Errorf("Load with %s = %+v, %v", RegistryEnv, src, err)
+	}
+
+	// A failing gh is an error, and leaves the cache alone.
+	write(t, filepath.Join(bin, "gh"), "#!/bin/sh\necho 'HTTP 404' >&2\nexit 1\n")
+	if _, _, err := Refresh(context.Background(), opts); err == nil || !strings.Contains(err.Error(), "HTTP 404") {
+		t.Errorf("Refresh with failing gh: %v", err)
+	}
+}
+
+func TestACPCommand(t *testing.T) {
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	if _, _, err := ACPCommand(Codex); err == nil || !strings.Contains(err.Error(), "missing ACP adapter") {
+		t.Errorf("no adapter: %v", err)
+	}
+	for _, name := range []string{"codex-acp", "codex"} {
+		if _, _, err := ACPCommand(Codex); err == nil {
+			t.Errorf("served without %s", name)
+		}
+		if err := os.WriteFile(filepath.Join(bin, name), nil, 0o755); err != nil { //nolint:gosec // a stand-in executable
+			t.Fatal(err)
+		}
+	}
+	argv, env, err := ACPCommand(Codex)
+	if err != nil || !reflect.DeepEqual(argv, []string{filepath.Join(bin, "codex-acp")}) || !reflect.DeepEqual(env, []string{"CODEX_PATH=" + filepath.Join(bin, "codex")}) {
+		t.Errorf("ACPCommand(codex) = %v, %v, %v", argv, env, err)
+	}
+}
+
+// brokenPipe is an agent that stays silent and whose input is already closed.
+type brokenPipe struct{ io.WriteCloser }
+
+func (b brokenPipe) Connect(context.Context, string) (io.ReadWriteCloser, error) { return b, nil }
+func (brokenPipe) Read([]byte) (int, error)                                      { select {} }
+
+func TestACPExitBeforeFirstWrite(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = reader.Close()
+	defer func() { _ = writer.Close() }()
+	_, err = ACPPrompt(context.Background(), ACPRequest{Via: brokenPipe{writer}, Harness: "fixture"})
+	if !errors.Is(err, syscall.EPIPE) || !strings.Contains(err.Error(), "fixture exited during initialize") {
+		t.Fatalf("early adapter exit: %v", err)
+	}
+}
+
+func TestPicker(t *testing.T) {
+	if _, err := (RandomPicker{}).Pick(nil); err == nil {
+		t.Error("Pick(nil): want an error")
+	}
+	if got, _ := (RandomPicker{}).Pick([]string{"only"}); got != "only" {
+		t.Errorf("Pick = %q", got)
+	}
+	home := fakeHome(t)
+	write(t, filepath.Join(home, ".kimi-code", "bin", "kimi"), "#!/bin/sh\n")
+	if got := Embedded().InstalledIDs(); !reflect.DeepEqual(got, []string{Kimi}) {
+		t.Errorf("InstalledIDs = %v", got)
+	}
+}
+func TestRelay(t *testing.T) {
+	// A stand-in TUI: shows the composer marker, then reads one line.
+	cmd := exec.Command("/bin/sh", "-c", `printf 'booting\n'; sleep 0.2; printf 'context: 3%%\n'; read line; printf 'got<%s>\n' "$line"`)
+	ptmx, err := pty.Start(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ptmx.Close() }()
+	var out bytes.Buffer
+	if err := relay(ptmx, &out, "hello there", 10*time.Second, func() { _ = cmd.Process.Kill() }); err != nil {
+		t.Fatal(err)
+	}
+	_ = cmd.Wait()
+	if !strings.Contains(out.String(), "got<\x1b[200~hello there\x1b[201~>") {
+		t.Errorf("the prompt was not submitted: %q", out.String())
+	}
+
+	// No composer: the relay gives up and kills the TUI.
+	cmd = exec.Command("/bin/sh", "-c", "sleep 30")
+	ptmx2, err := pty.Start(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ptmx2.Close() }()
+	err = relay(ptmx2, &out, "x", 200*time.Millisecond, func() { _ = cmd.Process.Kill() })
+	_ = cmd.Wait()
+	if err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Errorf("relay without a composer: %v", err)
+	}
+}
+
+func TestRun(t *testing.T) {
+	cleaned := false
+	c := &Cmd{Argv: []string{"/bin/sh", "-c", "exit 7"}, Env: os.Environ(), cleanup: func() { cleaned = true }}
+	code, err := Run(c, false)
+	if code != 7 || err != nil || !cleaned {
+		t.Errorf("Run = %d, %v, cleaned %v", code, err, cleaned)
+	}
+	if code, _ := Run(&Cmd{Argv: []string{"/bin/sh", "-c", "kill -TERM $$"}, Env: os.Environ()}, false); code != 143 {
+		t.Errorf("signalled child: exit %d, want 143", code)
+	}
+	// SIGTERM to the harness ends a child that ignores it, and still cleans up.
+	cleaned = false
+	c = &Cmd{Argv: []string{"/bin/sh", "-c", "trap '' TERM; exec sleep 30"}, Env: os.Environ(), cleanup: func() { cleaned = true }}
+	time.AfterFunc(300*time.Millisecond, func() { _ = syscall.Kill(os.Getpid(), syscall.SIGTERM) })
+	start := time.Now()
+	if code, _ := Run(c, true); code != 143 || !cleaned || time.Since(start) > 10*time.Second {
+		t.Errorf("SIGTERM during a TUI run: exit %d, cleaned %v, after %s", code, cleaned, time.Since(start))
+	}
+	if _, err := Run(&Cmd{Argv: []string{"/no/such/binary"}}, false); err == nil {
+		t.Error("missing binary: want an error")
+	}
+}

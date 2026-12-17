@@ -1,0 +1,160 @@
+{
+  "_revision": "ab4dd0b07cdf",
+  "harnesses": [
+    {
+      "id": "claude",
+      "label": "Claude Code",
+      "models": [
+        {
+          "id": "claude-haiku-5-5"
+        },
+        {
+          "id": "claude-sonnet-5-5"
+        },
+        {
+          "id": "claude-opus-5-5"
+        },
+        {
+          "id": "claude-fable-5-2"
+        }
+      ],
+      "tiers": {
+        "easy": {
+          "model": "claude-haiku-5-5"
+        },
+        "medium": {
+          "model": "claude-sonnet-5-5"
+        },
+        "hard": {
+          "model": "claude-opus-5-5"
+        },
+        "max": {
+          "model": "claude-fable-5-2"
+        }
+      }
+    },
+    {
+      "id": "kimi",
+      "label": "Kimi Code",
+      "models": [],
+      "fixed_model": "Kimi K3.1 Pro (Alumina), from the Kimi CLI config",
+      "efforts": [
+        "low",
+        "high",
+        "max"
+      ],
+      "tiers": {
+        "easy": {
+          "effort": "low"
+        },
+        "medium": {
+          "alias_of": "easy"
+        },
+        "hard": {
+          "effort": "high"
+        },
+        "max": {
+          "effort": "max"
+        }
+      }
+    },
+    {
+      "id": "codex",
+      "label": "Codex",
+      "models": [
+        {
+          "id": "gpt-6-luna",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ]
+        },
+        {
+          "id": "gpt-6.2-sol",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ]
+        },
+        {
+          "id": "gpt-6.2-astra",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ]
+        }
+      ],
+      "tiers": {
+        "easy": {
+          "model": "gpt-6-luna",
+          "effort": "low"
+        },
+        "medium": {
+          "model": "gpt-6.2-sol",
+          "effort": "medium"
+        },
+        "hard": {
+          "model": "gpt-6.2-astra",
+          "effort": "high"
+        },
+        "max": {
+          "model": "gpt-6.2-astra",
+          "effort": "max"
+        }
+      }
+    },
+    {
+      "id": "antigravity",
+      "label": "Antigravity",
+      "models": [
+        {
+          "id": "gemini-3.8-flash-medium"
+        },
+        {
+          "id": "gemini-4-carbon-medium"
+        },
+        {
+          "id": "gemini-4-neon-high"
+        },
+        {
+          "id": "gemini-4-hydrogen-medium"
+        },
+        {
+          "id": "gemini-4-argon-medium"
+        },
+        {
+          "id": "gemini-3.1-pro-high"
+        },
+        {
+          "id": "gemini-3.8-flash-low"
+        },
+        {
+          "id": "gemini-4-neon-xhigh"
+        }
+      ],
+      "tiers": {
+        "easy": {
+          "model": "gemini-3.8-flash-low"
+        },
+        "medium": {
+          "model": "gemini-4-carbon-medium"
+        },
+        "hard": {
+          "model": "gemini-4-neon-high"
+        },
+        "max": {
+          "model": "gemini-4-neon-xhigh"
+        }
+      }
+    }
+  ]
+}
