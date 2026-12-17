@@ -51,5 +51,5 @@ find node_modules -type f \( -iname license -o -iname 'license.*' -o -iname noti
     cp "$file" "$dest"
 done
 # Suppress machine-specific macOS extended attributes.
-COPYFILE_DISABLE=1 tar -czf "$out/harness-$version.tar.gz" -C "$stage" "harness-$version"
+COPYFILE_DISABLE=1 tar --no-xattrs -czf "$out/harness-$version.tar.gz" -C "$stage" "harness-$version"
 (cd "$out" && shasum -a 256 "harness-$version.tar.gz" >"harness-$version.tar.gz.sha256")
