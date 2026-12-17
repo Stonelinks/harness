@@ -22,7 +22,8 @@ func (c *Conn) Initialize(ctx context.Context, name string, capabilities map[str
 }
 
 // Open creates a session or resumes resumeID. The caller owns any retry or
-// fallback decision. The raw result includes the adapter's config and metadata.
+// fallback decision. resumeID supplies sessionId without modifying params.
+// The raw result includes the adapter's config and metadata.
 func (c *Conn) Open(ctx context.Context, params map[string]any, resumeID string) (*Session, json.RawMessage, error) {
 	method := "session/new"
 	p := make(map[string]any, len(params)+1)

@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"sort"
 	"sync"
+	"syscall"
 	"time"
 
 	wire "github.com/Stonelinks/harness/acp"
@@ -95,6 +96,7 @@ func (l Local) Connect(ctx context.Context, harnessID string) (io.ReadWriteClose
 		return nil, err
 	}
 	exited, stderrDone := make(chan struct{}), make(chan struct{})
+	force := make(chan struct{})
 	c := &localConn{stdout: p.Stdout, Writer: p.Stdin, exited: exited}
 	go func() {
 		_, _ = io.Copy(io.Discard, p.Stderr)
@@ -102,7 +104,14 @@ func (l Local) Connect(ctx context.Context, harnessID string) (io.ReadWriteClose
 	}()
 	go func() {
 		_ = p.Wait()
-		_ = p.Kill() // descendants may still hold the output pipes
+		if syscall.Kill(-cmd.Process.Pid, 0) == nil {
+			// The adapter can exit before its CLI finishes writing the transcript.
+			select {
+			case <-time.After(localCloseGrace):
+			case <-force:
+			}
+		}
+		_ = p.Kill()
 		c.readDeadline()
 		close(exited)
 	}()
@@ -118,6 +127,7 @@ func (l Local) Connect(ctx context.Context, harnessID string) (io.ReadWriteClose
 		case <-abort:
 		case <-time.After(localCloseGrace):
 		}
+		close(force)
 		err := p.Kill()
 		<-exited
 		_ = p.Stdout.Close()

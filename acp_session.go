@@ -167,11 +167,24 @@ func (s *ACPSession) callError(method string, err error) error {
 	if errors.Is(err, wire.ErrClosed) {
 		return fmt.Errorf("%s exited during %s: %w", s.opts.Harness, method, err)
 	}
+	var rpc *wire.Error
+	if errors.As(err, &rpc) {
+		return &acpMethodError{method, rpc}
+	}
 	if err != nil {
 		return fmt.Errorf("%s: %w", method, err)
 	}
 	return nil
 }
+
+// Keep the one-shot API's error text and let applications inspect the RPC code.
+type acpMethodError struct {
+	method string
+	rpc    *wire.Error
+}
+
+func (e *acpMethodError) Error() string { return e.method + ": " + e.rpc.Message }
+func (e *acpMethodError) Unwrap() error { return e.rpc }
 
 // Prompt runs one turn. Cancel can stop it cooperatively and leave the session
 // usable. Canceling the prompt context abandons an in-flight turn and ends the

@@ -250,10 +250,80 @@ func TestACPObserverErrors(t *testing.T) {
 	}
 }
 
+func TestACPSessionRetryRejectedTurn(t *testing.T) {
+	s, err := harness.OpenACPSession(t.Context(), harness.ACPSessionOptions{Via: scripted(t, func(p peer) {
+		p.handshake(false)
+		first := p.read("session/prompt")
+		p.send(`{"id":%s,"error":{"code":-32001,"message":"busy","data":{"active":true}}}`, first.ID)
+		second := p.read("session/prompt")
+		if !strings.Contains(string(second.Params), `"text":"next"`) {
+			t.Errorf("retried without caller input: %s", second.Params)
+		}
+		p.respond(second, `{"stopReason":"end_turn"}`)
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	var rpc *wire.Error
+	if _, err := s.Prompt(t.Context(), "first"); !errors.As(err, &rpc) || rpc.Code != -32001 || string(rpc.Data) != `{"active":true}` || err.Error() != "session/prompt: busy" {
+		t.Fatalf("prompt error = %v", err)
+	}
+	if _, err := s.Prompt(t.Context(), "next"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestACPSessionPromptContext(t *testing.T) {
+	received := make(chan struct{})
+	s, err := harness.OpenACPSession(t.Context(), harness.ACPSessionOptions{
+		Via: scripted(t, func(p peer) {
+			p.handshake(false)
+			f := p.read("session/prompt")
+			if !strings.Contains(string(f.Params), `"text":"started"`) {
+				t.Errorf("unexpected prompt %s", f.Params)
+			}
+			p.update("s", "partial")
+			if _, err := p.in.Token(); !errors.Is(err, io.EOF) {
+				t.Errorf("abandoned turn kept its transport: %v", err)
+			}
+		}),
+		OnUpdate: func(acp.SessionUpdate) { close(received) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := s.Prompt(ctx, "already cancelled"); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	ctx, cancel = context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		turn, err := s.Prompt(ctx, "started")
+		if turn.Text != "partial" {
+			t.Errorf("abandoned turn text = %q", turn.Text)
+		}
+		done <- err
+	}()
+	<-received
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if _, err := s.Prompt(t.Context(), "retry"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("retried on a session with an unconfirmed turn: %v", err)
+	}
+}
+
 func TestACPPublicPackageDependencies(t *testing.T) {
 	const base = "github.com/Stonelinks/harness"
+	const deps = `{{if or (not .Standard) (eq .ImportPath "database/sql")}}{{.ImportPath}}{{end}}`
 	for _, pkg := range []string{base + "/acp", base} {
-		out, err := exec.Command("go", "list", "-deps", "-f", "{{if not .Standard}}{{.ImportPath}}{{end}}", pkg).CombinedOutput() //nolint:gosec // pkg is one of the two package paths listed here
+		out, err := exec.Command("go", "list", "-deps", "-f", deps, pkg).CombinedOutput() //nolint:gosec // pkg is one of the two package paths listed here
 		if err != nil {
 			t.Fatalf("go list %s: %s, %v", pkg, out, err)
 		}
@@ -261,7 +331,7 @@ func TestACPPublicPackageDependencies(t *testing.T) {
 			if dep == pkg || dep == base+"/acp" {
 				continue
 			}
-			if pkg != base || strings.HasPrefix(dep, base+"/") || strings.Contains(dep, "sqlite") || strings.HasPrefix(dep, "google.golang.org/grpc") {
+			if pkg != base || dep == "database/sql" || dep == base+"/internal/cli" || dep == base+"/internal/store" || dep == base+"/harness/v1" || strings.Contains(dep, "sqlite") || strings.HasPrefix(dep, "google.golang.org/grpc") {
 				t.Errorf("%s pulls in %s", pkg, dep)
 			}
 		}

@@ -117,6 +117,9 @@ func TestProcessStartFailure(t *testing.T) {
 	if p, err := acp.StartProcess(cmd); p != nil || !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("missing command = %v, %v", p, err)
 	}
+	if cmd.Stdin != nil || cmd.Stdout != nil || cmd.Stderr != nil || cmd.SysProcAttr != nil {
+		t.Fatal("failed start left closed pipes or group settings on the command")
+	}
 	cmd = exec.Command("sh", "-c", "exit 0")
 	cmd.Stderr = io.Discard
 	if p, err := acp.StartProcess(cmd); p != nil || err == nil || cmd.Process != nil || cmd.Stdin != nil {

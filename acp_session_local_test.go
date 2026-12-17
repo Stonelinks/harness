@@ -1,0 +1,147 @@
+package harness_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/Stonelinks/harness"
+	"github.com/Stonelinks/harness/acp"
+)
+
+// TestLocalSessionAgent runs as the child of TestLocalSessionTeardown.
+func TestLocalSessionAgent(t *testing.T) {
+	mode := os.Getenv("HARNESS_TEST_SESSION_AGENT")
+	if mode == "" {
+		t.Skip("subprocess fixture")
+	}
+	p := peer{t, json.NewDecoder(os.Stdin), os.Stdout}
+	p.respond(p.read("initialize"), "{}")
+	id := strconv.Itoa(os.Getpid())
+	var detached int
+	if mode == "detached" {
+		cmd := exec.Command("sleep", "30")
+		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		detached = cmd.Process.Pid
+	}
+	p.respond(p.read("session/new"), fmt.Sprintf(`{"sessionId":%q,"detached":%d}`, id, detached))
+	prompt := p.read("session/prompt")
+	// More than a pipe buffer on each stream, with a final update just before exit.
+	if _, err := io.WriteString(os.Stderr, strings.Repeat("diagnostic", 32<<10)); err != nil {
+		t.Fatal(err)
+	}
+	p.update(id, strings.Repeat("x", 128<<10))
+	p.update(id, "last")
+	switch mode {
+	case "detached", "exit":
+		os.Exit(7)
+	case "hang":
+		time.Sleep(30 * time.Second)
+	default:
+		p.respond(prompt, `{"stopReason":"end_turn"}`)
+		if _, err := p.in.Token(); !errors.Is(err, io.EOF) {
+			t.Fatalf("want EOF on shutdown, got %v", err)
+		}
+		if mode == "group" {
+			// The CLI persists its transcript after its adapter has exited.
+			cmd := exec.Command("sh", "-c", `while kill -0 "$1" 2>/dev/null; do sleep 0.01; done; echo done >flushed`, "sh", id) //nolint:gosec // the only argument is our own PID
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := os.WriteFile("flushed", []byte("done"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	os.Exit(0)
+}
+
+func TestLocalSessionTeardown(t *testing.T) {
+	for _, mode := range []string{"orderly", "group", "exit", "hang", "detached"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			defer cancel()
+			received := make(chan struct{})
+			s, err := harness.OpenACPSession(ctx, harness.ACPSessionOptions{
+				Harness: "fixture", Dir: dir,
+				Via: harness.Local{Dir: dir, Argv: []string{os.Args[0], "-test.run=^TestLocalSessionAgent$"},
+					Env: append(os.Environ(), "GORACE=atexit_sleep_ms=0", "HARNESS_TEST_SESSION_AGENT="+mode)},
+				OnRawUpdate: func(raw json.RawMessage) error {
+					if strings.Contains(string(raw), `"text":"last"`) {
+						close(received)
+					}
+					return nil
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = s.Close() }()
+			pid, err := strconv.Atoi(s.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode == "detached" {
+				var result struct{ Detached int }
+				if err := json.Unmarshal(s.OpenResult, &result); err != nil || result.Detached <= 0 {
+					t.Fatalf("detached pid = %s, %v", s.OpenResult, err)
+				}
+				defer func() { _ = syscall.Kill(result.Detached, syscall.SIGKILL) }()
+			}
+			// A turn can have its own context. Terminating the owner's lifetime
+			// must still unblock it and reap the local process.
+			if mode == "hang" {
+				go func() {
+					select {
+					case <-received:
+						cancel()
+					case <-ctx.Done():
+					}
+				}()
+			}
+			turn, err := s.Prompt(t.Context(), "go")
+			switch mode {
+			case "orderly", "group":
+				if err != nil || turn.StopReason != "end_turn" {
+					t.Fatalf("orderly stop = %q, %v", turn.StopReason, err)
+				}
+			case "hang":
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("owner cancellation = %v", err)
+				}
+			default:
+				if !errors.Is(err, acp.ErrClosed) || !strings.Contains(err.Error(), "fixture exited during session/prompt") {
+					t.Fatalf("exit during prompt = %v", err)
+				}
+			}
+			if want := strings.Repeat("x", 128<<10) + "last"; turn.Text != want {
+				t.Fatalf("final output: got %d bytes, want %d", len(turn.Text), len(want))
+			}
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := syscall.Wait4(pid, nil, syscall.WNOHANG, nil); !errors.Is(err, syscall.ECHILD) {
+				t.Fatalf("child %d was not reaped: %v", pid, err)
+			}
+			if mode == "orderly" || mode == "group" {
+				if _, err := os.Stat(filepath.Join(dir, "flushed")); err != nil {
+					t.Fatalf("agent failed to flush on EOF: %v", err)
+				}
+			}
+		})
+	}
+}

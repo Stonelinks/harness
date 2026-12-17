@@ -18,17 +18,18 @@ type Process struct {
 }
 
 // StartProcess starts the supplied command with its directory, environment and
-// sandbox settings. Its stdio must be unset. cmd.Process.Pid is the group ID.
+// sandbox and context settings. Its stdio must be unset. cmd.Process.Pid is
+// the group ID. Use Kill when cancellation should terminate the whole group.
 func StartProcess(cmd *exec.Cmd) (_ *Process, err error) {
 	if cmd == nil || cmd.Process != nil || cmd.Stdin != nil || cmd.Stdout != nil || cmd.Stderr != nil {
 		return nil, errors.New("acp: expected an unstarted command with unset stdio")
 	}
+	original := cmd.SysProcAttr
 	var attr syscall.SysProcAttr
-	if cmd.SysProcAttr != nil {
-		attr = *cmd.SysProcAttr
+	if original != nil {
+		attr = *original
 	}
 	attr.Setpgid, attr.Pgid = !attr.Setsid, 0 // setsid already creates a new group
-	cmd.SysProcAttr = &attr
 
 	// os/exec's StdoutPipe and StderrPipe close on Wait, even if final frames
 	// and diagnostics are still buffered. Keep the read ends caller-owned.
@@ -54,25 +55,39 @@ func StartProcess(cmd *exec.Cmd) (_ *Process, err error) {
 		}
 	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = child[0], child[1], child[2]
+	cmd.SysProcAttr = &attr
 	if err := cmd.Start(); err != nil {
+		cmd.Stdin, cmd.Stdout, cmd.Stderr, cmd.SysProcAttr = nil, nil, nil, original
 		return nil, err
 	}
 	pid := cmd.Process.Pid
+	var killOnce sync.Once
+	var killErr error
 	return &Process{
 		Stdin: parent[0], Stdout: parent[1], Stderr: parent[2],
-		wait: sync.OnceValue(cmd.Wait),
-		kill: sync.OnceValue(func() error {
-			err := syscall.Kill(-pid, syscall.SIGKILL)
-			if errors.Is(err, syscall.ESRCH) {
-				err = nil
+		wait: sync.OnceValue(func() error {
+			err := cmd.Wait()
+			if errors.Is(syscall.Kill(-pid, 0), syscall.ESRCH) {
+				// Retire the empty group before a later Kill can see a reused PID.
+				killOnce.Do(func() {})
 			}
-			// The direct child could have moved out of its original group.
-			childErr := cmd.Process.Kill()
-			if errors.Is(childErr, os.ErrProcessDone) {
-				childErr = nil
-			}
-			return errors.Join(err, childErr)
+			return err
 		}),
+		kill: func() error {
+			killOnce.Do(func() {
+				err := syscall.Kill(-pid, syscall.SIGKILL)
+				if errors.Is(err, syscall.ESRCH) {
+					err = nil
+				}
+				// The direct child could have moved out of its original group.
+				childErr := cmd.Process.Kill()
+				if errors.Is(childErr, os.ErrProcessDone) {
+					childErr = nil
+				}
+				killErr = errors.Join(err, childErr)
+			})
+			return killErr
+		},
 	}, nil
 }
 
