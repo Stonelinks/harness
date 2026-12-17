@@ -35,14 +35,17 @@ const usage = `harness - one command for every agent CLI, at one tier ladder (ea
   harness [run] --continue <session> [--safe] ["prompt"]
                                                  send another prompt to that session's conversation, with the harness, model
                                                  and directory it started with; no prompt reopens it in the TUI, as resume does
-  harness serve [--listen host:port]
-                                                 serve gRPC delegation and per-harness health checks in the foreground;
-                                                 listens on 127.0.0.1:4222 by default
+  harness serve status                           the daemon delegations run through on this machine. Runs, resumes and
+                                                 delegations start it, and replace one from another build once the turns
+                                                 it is running finish
+  harness serve stop [--force]                   stop it once its running delegations finish, or at once with --force
+  harness serve [--listen host:port|unix:path]
+                                                 serve in the foreground instead, on 127.0.0.1:4222 by default; commands
+                                                 use it only when $HARNESS_GRPC_ADDR names it
   harness delegate [--on <ssh-destination>] [--dir <path>] [--safe] <harness> [tier|model] "prompt" [-- ssh flags]
-                                                 run the prompt on another harness through "harness serve" and print its reply;
-                                                 $HARNESS_GRPC_ADDR names the server. Every run gets the MCP server
-                                                 "harness mcp": a recall tool that searches the Hindsight memory all
-                                                 harnesses save to and, while a serve is up, a delegate tool. A delegated
+                                                 run the prompt on another harness through this machine's daemon and print
+                                                 its reply. Every run gets the MCP server "harness mcp": a delegate tool,
+                                                 and a recall tool that searches the Hindsight memory all harnesses save to. A delegated
                                                  agent recalls from the memory of the machine that delegated. --on runs it on a
                                                  machine set up with "harness remote setup", in --dir there (default its
                                                  home), starting that machine's daemon if it is not running
@@ -52,7 +55,7 @@ const usage = `harness - one command for every agent CLI, at one tier ladder (ea
   harness skill                                  print the guide to using harness well: when to delegate, verify and
                                                  continue, with these commands, the tier table and the tools. Each run
                                                  keeps it installed as the "harness" skill of every agent CLI
-  harness mcp install                            save the recall tool in Antigravity's own configuration: its CLI takes
+  harness mcp install                            save those tools in Antigravity's own configuration: its CLI takes
                                                  MCP servers for a single run only when delegated to
   harness remote list                            every machine set up from here: its daemon, and each CLI's version and sign-in
   harness remote setup <ssh-destination> [--harness h,..] [--no-login] [--use-home] [-- ssh flags]
@@ -145,7 +148,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 		case "check":
 			return cmdCheck(args[1:], stdout, stderr)
 		case "serve":
-			return cmdServe(args[1:], stderr)
+			return cmdServe(args[1:], stdout, stderr)
 		case "delegate":
 			return cmdDelegate(args[1:], stdout, stderr)
 		case "remote":
@@ -347,6 +350,7 @@ func cmdRun(args []string, stderr io.Writer) error {
 	if err := prepare(context.Background()); err != nil {
 		return err
 	}
+	ensureDaemon(stderr)
 	a, err := parseRun(reg, args)
 	if err != nil {
 		return err
@@ -381,7 +385,7 @@ func cmdRun(args []string, stderr io.Writer) error {
 	if res.Harness != harness.Antigravity { // agy takes per-run MCP servers only over ACP
 		opts.MCP = cli.ToolsMCP(a.yolo)
 	} else if !recallInstalled() {
-		sayln(stderr, "harness: antigravity has no recall tool here; run: harness mcp install")
+		sayln(stderr, "harness: antigravity has no harness tools here; run: harness mcp install")
 	}
 	build := cli.Command
 	if a.tui {

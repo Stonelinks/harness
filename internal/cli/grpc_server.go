@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -65,11 +66,25 @@ func ListenAndServe(ctx context.Context, drain <-chan struct{}, listen string, r
 }
 
 func serve(ctx context.Context, drain <-chan struct{}, listen string, local harness.Local, known, offered []string, ready func(string)) error {
-	l, err := net.Listen("tcp", listen)
+	network, at := "tcp", listen
+	if path, ok := strings.CutPrefix(listen, "unix:"); ok {
+		// The caller holds the daemon lock, so a socket left here is a dead daemon's.
+		network, at = "unix", path
+		_ = os.Remove(path)
+	}
+	l, err := net.Listen(network, at)
 	if err != nil {
 		return err
 	}
-	d := &daemon{addr: l.Addr().String(), local: local, health: health.NewServer(), draining: make(chan struct{})}
+	addr := l.Addr().String()
+	if network == "unix" {
+		if err := os.Chmod(at, 0o600); err != nil {
+			_ = l.Close()
+			return err
+		}
+		addr = listen
+	}
+	d := &daemon{addr: addr, local: local, health: health.NewServer(), draining: make(chan struct{})}
 	for _, id := range known {
 		d.health.SetServingStatus("harness/"+id, healthpb.HealthCheckResponse_NOT_SERVING)
 	}

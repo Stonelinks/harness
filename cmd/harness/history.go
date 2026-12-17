@@ -20,6 +20,7 @@ func resume(id, prompt string, safe bool) error {
 	if err := prepare(context.Background()); err != nil {
 		return err
 	}
+	ensureDaemon(os.Stderr)
 	code, err := cli.Resume(id, prompt, safe)
 	if err == nil && code != 0 {
 		return &exit{code: code}

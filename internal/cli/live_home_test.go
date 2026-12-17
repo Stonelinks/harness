@@ -133,4 +133,9 @@ func liveHome(t *testing.T, providers []string, work string) {
 	} {
 		t.Setenv(key, value)
 	}
+	// Runs in this home start its daemon. End it with the test.
+	t.Cleanup(func() {
+		stop := exec.Command(filepath.Join(os.Getenv("HARNESS_LIVE_DIR"), "harness"), "serve", "stop", "--force") //nolint:gosec // the test's own CLI build
+		_ = stop.Run()
+	})
 }

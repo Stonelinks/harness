@@ -19,11 +19,50 @@ import (
 	"github.com/Stonelinks/harness/internal/cli"
 )
 
-func cmdServe(args []string, stderr io.Writer) error {
+const serveUsage = `usage: harness serve status
+       harness serve stop [--force]
+       harness serve [--listen host:port|unix:path]`
+
+// ensureDaemon brings up this machine's daemon on this build, so the agent
+// about to start can delegate. A run goes ahead without it.
+func ensureDaemon(stderr io.Writer) {
+	_, _, done, err := cli.Remote{Out: stderr}.Daemon(context.Background())
+	if err != nil {
+		sayf(stderr, "harness: no daemon, so this run cannot delegate: %v\n", err)
+		return
+	}
+	done()
+}
+
+func cmdServe(args []string, stdout, stderr io.Writer) error {
+	// The daemon harness keeps running on this machine, as `harness remote` has it for another.
+	if len(args) > 0 && (args[0] == "status" || args[0] == "stop") {
+		local := cli.Remote{Out: stderr, Force: slices.Contains(args[1:], "--force")}
+		if len(args) > 2 || (len(args) == 2 && (args[0] == "status" || !local.Force)) {
+			return usageErr(serveUsage)
+		}
+		if args[0] == "stop" {
+			if err := local.Stop(context.Background()); err != nil {
+				return err
+			}
+		}
+		status, err := local.DaemonStatus(context.Background())
+		if err != nil {
+			return err
+		}
+		sayln(stdout, status)
+		return nil
+	}
+	// --detach is how the daemon scripts start it: in a session of its own, out
+	// of reach of a Ctrl-C in the terminal of the command that needed it.
+	if i := slices.Index(args, "--detach"); i >= 0 {
+		args = slices.Delete(slices.Clone(args), i, i+1)
+		_, _ = syscall.Setsid()
+	}
 	listen := cli.DefaultGRPCAddr
 	if len(args) > 0 {
 		if len(args) != 2 || args[0] != "--listen" {
-			return usageErr("usage: harness serve [--listen host:port]")
+			return usageErr(serveUsage)
 		}
 		listen = args[1]
 	}
@@ -48,7 +87,7 @@ func cmdServe(args []string, stderr io.Writer) error {
 		close(drain)
 	}()
 	return cli.ListenAndServe(ctx, drain, listen, reg, func(url string, ids []string) {
-		sayf(stderr, "harness: serving %s on %s (Ctrl-C to stop)\n", strings.Join(ids, ", "), url)
+		sayf(stderr, "harness: serving %s on %s (Ctrl-C to stop; %s=%s uses this daemon)\n", strings.Join(ids, ", "), url, cli.GRPCAddrEnv, url)
 	})
 }
 
@@ -129,19 +168,12 @@ func delegate(ctx context.Context, to target, harnessID, pin, prompt string, yol
 		}
 		harnessID = res.Harness
 	}
-	dir, err := os.Getwd()
+	// The machine's daemon, here or over ssh, and where a turn starts on it.
+	addr, dir, done, err := cli.Remote{Dest: to.on, SSHArgs: to.sshArgs, Out: progress}.Daemon(ctx)
 	if err != nil {
 		return "", err
 	}
-	var addr string
-	if to.on != "" {
-		url, home, done, err := cli.Remote{Dest: to.on, SSHArgs: to.sshArgs, Out: progress}.Daemon(ctx)
-		if err != nil {
-			return "", err
-		}
-		defer done()
-		addr, dir = url, home
-	}
+	defer done()
 	if filepath.IsAbs(to.dir) {
 		dir = to.dir
 	} else {
@@ -216,18 +248,18 @@ func recallInstalled() bool {
 	return err == nil && json.Unmarshal(data, &cfg) == nil && cfg.Servers["harness"] != nil
 }
 
-// installMCP saves the recall server in Antigravity's configuration.
+// installMCP saves the harness server in Antigravity's configuration.
 func installMCP(stderr io.Writer) error {
 	self, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command("agy", "mcp", "add", "harness", "--", self, "mcp", "--no-delegate") //nolint:gosec // this binary's own path
+	cmd := exec.Command("agy", "mcp", "add", "harness", "--", self, "mcp") //nolint:gosec // this binary's own path
 	cmd.Stdout, cmd.Stderr = stderr, stderr
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("agy mcp add: %w", err)
 	}
-	sayf(stderr, "harness: Antigravity now has the recall tool in every session (saved in %s; undo with: agy mcp remove harness)\n", agyServers())
+	sayf(stderr, "harness: Antigravity now has the harness tools in every session (saved in %s; undo with: agy mcp remove harness)\n", agyServers())
 	return nil
 }
 

@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Stonelinks/harness"
@@ -21,9 +22,10 @@ import (
 )
 
 const (
-	// DefaultGRPCAddr is the local daemon address used by the CLI.
+	// DefaultGRPCAddr is where a daemon run in the foreground listens.
 	DefaultGRPCAddr = "127.0.0.1:4222"
-	// GRPCAddrEnv overrides the daemon used by delegate and the MCP tool.
+	// GRPCAddrEnv names a daemon to use as it is, in place of the one harness
+	// keeps running on this machine.
 	GRPCAddrEnv = "HARNESS_GRPC_ADDR"
 	sessionEnv  = "HARNESS_SESSION_ID"
 	// recallTurnEnv names the delegated turn this process runs in. Its memory
@@ -36,9 +38,13 @@ const (
 	maxRecordSize = 64 << 20
 )
 
-func grpcAddr() string { return cmp.Or(os.Getenv(GRPCAddrEnv), DefaultGRPCAddr) }
+func grpcAddr() string { return cmp.Or(os.Getenv(GRPCAddrEnv), localAddr()) }
 func dialDaemon(addr string) (*grpc.ClientConn, error) {
-	return grpc.NewClient("passthrough:///"+addr,
+	target := "passthrough:///" + addr
+	if strings.HasPrefix(addr, "unix:") {
+		target = addr
+	}
+	return grpc.NewClient(target,
 		grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithNoProxy(), grpc.WithDisableRetry(),
 		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(maxRecordSize), grpc.MaxCallSendMsgSize(maxRecordSize)),
 		grpc.WithKeepaliveParams(keepalive.ClientParameters{Time: 15 * time.Second, Timeout: 15 * time.Second}))
@@ -144,14 +150,15 @@ func ToolsMCP(yolo bool) map[string]harness.Server {
 	if !yolo {
 		args = append(args, "--safe")
 	}
-	addr := grpcAddr()
-	env := map[string]string{GRPCAddrEnv: addr}
-	for _, name := range []string{delegateDepthEnv, recallTurnEnv} {
+	env := map[string]string{}
+	for _, name := range []string{GRPCAddrEnv, delegateDepthEnv, recallTurnEnv} {
 		if value := os.Getenv(name); value != "" {
 			env[name] = value
 		}
 	}
-	if !daemonServing(addr) {
+	// The delegate tool starts this machine's daemon itself. One named by the
+	// environment is someone else's to run, and is offered only while it serves.
+	if env[GRPCAddrEnv] != "" && !daemonServing(env[GRPCAddrEnv]) {
 		return map[string]harness.Server{"harness": {Command: self, Args: append(args, "--no-delegate"), Env: env}}
 	}
 	return map[string]harness.Server{"harness": {Command: self, Args: args, Env: env, Delegates: true}}

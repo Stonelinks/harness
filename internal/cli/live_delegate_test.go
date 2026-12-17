@@ -145,6 +145,58 @@ func TestLiveDelegate(t *testing.T) {
 		t.Skip("none of the selected providers has an ACP server")
 	}
 
+	// With no daemon named, harness keeps this machine's own running, as it
+	// does a remote's: started on demand, kept between commands, replaced when
+	// its build is not the caller's.
+	local := func(args ...string) (string, string) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, cli, args...) //nolint:gosec // the test's own CLI build
+		var stderr bytes.Buffer
+		cmd.Dir, cmd.Stderr = work, &stderr
+		cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, GRPCAddrEnv+"=") })
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("harness %s on its own daemon: %v\n%s", strings.Join(args, " "), err, stderr.String())
+		}
+		return string(out), stderr.String()
+	}
+	status := func() string { out, _ := local("serve", "status"); return strings.TrimSpace(out) }
+	if got := status(); got != "daemon\tstopped" {
+		t.Fatalf("daemon before any command: %q", got)
+	}
+	if out, _ := local("delegate", served[0], "easy", livePrompt("aspen")); !strings.EqualFold(strings.Trim(out, " \r\n.!*`"), "aspen") {
+		t.Fatalf("delegation that starts the daemon printed %q", out)
+	}
+	first := status()
+	if !strings.HasPrefix(first, "daemon\trunning (pid ") {
+		t.Fatalf("daemon after a delegation: %q", first)
+	}
+	if _, progress := local("delegate", served[0], "easy", livePrompt("aspen")); status() != first || strings.Contains(progress, "up to date") {
+		t.Fatalf("a second delegation replaced the daemon: %q then %q\n%s", first, status(), progress)
+	}
+	if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), ".local", "share", "harness", "serve.sha256"), []byte("stale\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, progress := local("delegate", served[0], "easy", livePrompt("aspen")); !strings.Contains(progress, "bringing it up to date") || status() == first || !strings.HasPrefix(status(), "daemon\trunning (pid ") {
+		t.Fatalf("a daemon from another build was kept: %q then %q\n%s", first, status(), progress)
+	}
+	if out, _ := local("serve", "stop"); strings.TrimSpace(out) != "daemon\tstopped" {
+		t.Fatalf("serve stop: %q", out)
+	}
+	// A plain run brings the daemon up, so its agent can always delegate.
+	for _, driver := range providers {
+		if driver == harness.Antigravity {
+			continue
+		}
+		out, _ := local(driver, "easy", `Call the delegate tool with harness "`+served[0]+`", tier "easy" and this exact prompt: "Reply with only this word: rowan". Then reply with only the text the tool returned.`)
+		if !strings.Contains(strings.ToLower(out), "rowan") || !strings.HasPrefix(status(), "daemon\trunning (pid ") {
+			t.Fatalf("%s delegating through a daemon its run started: %q, %s", driver, out, status())
+		}
+		break
+	}
+
 	// Every agent reaches the recall tool: delegated ones through the daemon,
 	// local ones through their own CLI. The test binary refuses outside
 	// connections, so the tool's own failure text proves the call was made.

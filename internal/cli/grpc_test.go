@@ -29,7 +29,9 @@ type daemonFixture struct {
 	pidFile string
 }
 
-func testDaemon(t *testing.T) daemonFixture {
+func testDaemon(t *testing.T) daemonFixture { return testDaemonOn(t, "127.0.0.1:0") }
+
+func testDaemonOn(t *testing.T, listen string) daemonFixture {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	d := daemonFixture{drain: make(chan struct{}), stopped: make(chan struct{}), pidFile: filepath.Join(t.TempDir(), "pid")}
@@ -37,7 +39,7 @@ func testDaemon(t *testing.T) daemonFixture {
 	ready := make(chan string)
 	var serveErr error
 	go func() {
-		serveErr = serve(ctx, d.drain, "127.0.0.1:0", d.local, []string{"fake", "absent"}, []string{"fake"}, func(addr string) { ready <- addr })
+		serveErr = serve(ctx, d.drain, listen, d.local, []string{"fake", "absent"}, []string{"fake"}, func(addr string) { ready <- addr })
 		close(d.stopped)
 	}()
 	select {
@@ -387,5 +389,60 @@ func TestDelegatedRecall(t *testing.T) {
 	t.Setenv(recallTurnEnv, "00000000-0000-4000-8000-000000000000")
 	if _, err := Recall(t.Context(), "indentation"); err == nil || !strings.Contains(err.Error(), "no running turn") {
 		t.Fatalf("recall for a finished turn: %v", err)
+	}
+}
+
+// This machine's daemon listens on a socket in the state directory of its home.
+func TestLocalDaemonAddress(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv(sessionEnv, "")
+	t.Setenv(delegateDepthEnv, "")
+	t.Setenv(recallTurnEnv, "")
+	mockBank(t, func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	})
+	// A home too deep for a socket path gets one under /tmp, the same each time.
+	addr := localAddr()
+	path := strings.TrimPrefix(addr, "unix:")
+	if len(filepath.Join(home, ".local", "share", "harness", "serve.sock")) > 100 && (filepath.Dir(path) != "/tmp" || addr != localAddr()) {
+		t.Fatalf("socket for a deep home: %s", addr)
+	}
+	if len(path) > 100 || !strings.HasPrefix(addr, "unix:") {
+		t.Fatalf("local address %s", addr)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(path) })
+	write(t, path, "left by a daemon that died")
+	d := testDaemonOn(t, addr)
+	if d.addr != addr {
+		t.Fatalf("daemon address %s, want %s", d.addr, addr)
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("socket is not private to its user: %v, %v", info, err)
+	}
+	// With no address in the environment, commands reach that daemon.
+	t.Setenv(GRPCAddrEnv, "")
+	_, reply, err := Delegate(t.Context(), "", "", harness.Resolution{Harness: "fake", Model: "m1"}, t.TempDir(), "go", true, nil)
+	if err != nil || !strings.HasPrefix(reply.Text, "model=m1") {
+		t.Fatalf("delegation over the socket: %+v, %v", reply, err)
+	}
+	if server := ToolsMCP(true)["harness"]; !server.Delegates || len(server.Env) != 0 {
+		t.Fatalf("a run on this machine's own daemon: %+v", server)
+	}
+
+	// A daemon named by the environment is used as it is, never managed.
+	t.Setenv(GRPCAddrEnv, "127.0.0.1:1")
+	if got, _, done, err := (Remote{}).Daemon(t.Context()); err != nil || got != "127.0.0.1:1" {
+		t.Fatalf("named daemon: %s, %v", got, err)
+	} else {
+		done()
+	}
+	// Only an executable named harness manages one: a test never starts a daemon.
+	t.Setenv(GRPCAddrEnv, "")
+	if _, _, _, err := (Remote{}).Daemon(t.Context()); err == nil || !strings.Contains(err.Error(), "named harness") {
+		t.Fatalf("managed a daemon from the test binary: %v", err)
 	}
 }
