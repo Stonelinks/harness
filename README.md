@@ -45,7 +45,7 @@ harness remote stop my-host
 
 For local delegation, run `harness serve` in a terminal and use `harness delegate` from another. Every run and delegation names its session on standard error. Pass it to `--continue` on either command with a new prompt to carry on that conversation with the same harness, model, directory and machine: `harness delegate --continue SESSION_ID "Also update the tests."`. Run `harness --help` for the full command list.
 
-The CLI stores session history, unredacted transcripts and remembered SSH destinations in `~/.local/share/harness/history.db`. Native resume uses the provider's original transcript and working directory. CLI memory delivery targets a local Hindsight service.
+The CLI stores session history, unredacted transcripts and remembered SSH destinations in `~/.local/share/harness/history.db`. Native resume uses the provider's original transcript and working directory. The CLI delivers every harness's conversations to one bank in a local Hindsight service, and gives each agent a `recall` tool that searches it, so a harness can use what another one learned. A delegated agent recalls from the memory of the machine that delegated, wherever it runs. Antigravity takes per-run tools only when delegated to, so run `harness mcp install` once to save the recall tool in its own configuration. Runs, resumes and delegations refuse to start while Hindsight is unreachable; set `HARNESS_MEMORY_OPTIONAL=1` on a machine without it.
 
 ## Use the Go module
 

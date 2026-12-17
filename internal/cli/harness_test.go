@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -340,6 +341,11 @@ func TestHelperProcess(t *testing.T) {
 			}
 			if resumed {
 				text += " resumed=yes"
+			}
+			if model == "recall" {
+				// The agent's recall tool: answered by whoever delegated this turn.
+				found, err := Recall(context.Background(), "indentation")
+				text = fmt.Sprintf("recalled=%q err=%v", found, err)
 			}
 			update := func(sid string, u object) {
 				send(object{"method": "session/update", "params": object{"sessionId": sid, "update": u}})

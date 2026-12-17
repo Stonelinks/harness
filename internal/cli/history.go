@@ -147,7 +147,7 @@ func Resume(id, prompt string, safe bool) (code int, err error) {
 	flag := map[string]string{harness.Claude: "--resume", harness.Codex: "resume", harness.Kimi: "--session", harness.Antigravity: "--conversation"}[r.Provider]
 	opts := harness.Options{Dir: r.Dir, Yolo: r.Yolo, Extra: []string{flag, r.Native}, Prompt: prompt}
 	if r.Provider != harness.Antigravity {
-		opts.MCP = DelegateMCP(r.Yolo)
+		opts.MCP = ToolsMCP(r.Yolo)
 	}
 	build, tui := TUICommand, prompt == ""
 	if !tui {

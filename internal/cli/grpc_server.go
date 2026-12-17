@@ -40,6 +40,22 @@ type daemon struct {
 	draining chan struct{}
 	mu       sync.Mutex // couples admission and the transition to draining
 	turns    sync.WaitGroup
+	recalls  sync.Map // history ID of a running turn -> recallFunc that asks its caller
+}
+
+type recallFunc func(ctx context.Context, query string) (string, error)
+
+// Recall serves an agent's recall tool from the memory of whoever delegated its turn.
+func (d *daemon) Recall(ctx context.Context, req *pb.RecallRequest) (*pb.RecallReply, error) {
+	ask, ok := d.recalls.Load(req.Session)
+	if !ok {
+		return nil, status.Errorf(codes.NotFound, "no running turn %s to recall for", req.Session)
+	}
+	text, err := ask.(recallFunc)(ctx, req.Query)
+	if err != nil {
+		return nil, status.Error(codes.Unavailable, err.Error())
+	}
+	return &pb.RecallReply{Text: text}, nil
 }
 
 // ListenAndServe offers the registry's installed providers on one gRPC listener.
@@ -143,12 +159,25 @@ func (d *daemon) Run(stream pb.Delegation_RunServer) error {
 	ctx, cancel := context.WithCancelCause(stream.Context())
 	defer cancel(nil)
 	requests := make(chan *pb.RunRequest)
+	// Recall answers arrive between permission decisions, in any order.
+	var answering sync.Mutex
+	answers := map[uint64]chan *pb.RecallAnswer{}
 	go func() {
 		for {
 			req, err := stream.Recv()
 			if err != nil {
 				cancel(err)
 				return
+			}
+			if a := req.GetRecalled(); a != nil {
+				answering.Lock()
+				waiter := answers[a.Id]
+				delete(answers, a.Id)
+				answering.Unlock()
+				if waiter != nil {
+					waiter <- a
+				}
+				continue
 			}
 			select {
 			case requests <- req:
@@ -212,13 +241,51 @@ func (d *daemon) Run(stream pb.Delegation_RunServer) error {
 			return decision.Allow
 		}
 	}
+	var recallID uint64
+	d.recalls.Store(session.Id, recallFunc(func(asker context.Context, query string) (string, error) {
+		waiter := make(chan *pb.RecallAnswer, 1)
+		answering.Lock()
+		recallID++
+		id := recallID
+		answers[id] = waiter
+		answering.Unlock()
+		defer func() {
+			answering.Lock()
+			delete(answers, id)
+			answering.Unlock()
+		}()
+		if err := send(&pb.RunResponse{Value: &pb.RunResponse_Recall{Recall: &pb.RecallQuery{Id: id, Query: query}}}); err != nil {
+			return "", err
+		}
+		select {
+		case a := <-waiter:
+			if a.Error != nil {
+				return "", errors.New(*a.Error)
+			}
+			return a.Text, nil
+		case <-ctx.Done():
+			return "", context.Cause(ctx)
+		case <-asker.Done():
+			return "", asker.Err()
+		}
+	}))
+	defer d.recalls.Delete(session.Id)
 	local := d.local
 	env := local.Env
 	if env == nil {
 		env = os.Environ()
 	}
-	local.Env = slices.Concat(env, []string{fmt.Sprintf("%s=%d", delegateDepthEnv, start.Depth+1), GRPCAddrEnv + "=" + d.addr})
-	stop, err := driveACP(ctx, start, harness.ACPRequest{Via: local, Approve: approve}, func(u *pb.Update) error {
+	// The agent's own harness commands and its recall tool find this turn
+	// through the environment. A provider may start MCP servers without it.
+	route := map[string]string{GRPCAddrEnv: d.addr, recallTurnEnv: session.Id}
+	local.Env = slices.Concat(env, []string{fmt.Sprintf("%s=%d", delegateDepthEnv, start.Depth+1), GRPCAddrEnv + "=" + d.addr, recallTurnEnv + "=" + session.Id})
+	// A delegated agent hands work on with the harness CLI, as before, not a
+	// second delegate tool.
+	var tools map[string]harness.Server
+	if self, err := os.Executable(); err == nil {
+		tools = map[string]harness.Server{"harness": {Command: self, Args: []string{"mcp", "--no-delegate"}, Env: route}}
+	}
+	stop, err := driveACP(ctx, start, harness.ACPRequest{Via: local, Approve: approve, MCP: tools}, func(u *pb.Update) error {
 		return send(&pb.RunResponse{Value: &pb.RunResponse_Update{Update: u}})
 	})
 	if err != nil {

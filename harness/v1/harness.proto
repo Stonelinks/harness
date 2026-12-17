@@ -46,6 +46,30 @@ message TraceEvent {
 
 service Delegation {
   rpc Run(stream RunRequest) returns (stream RunResponse);
+  // Recall asks the caller of a running turn to search its memory. The memory
+  // belongs to the machine that delegated, which the agent may not be on.
+  rpc Recall(RecallRequest) returns (RecallReply);
+}
+
+message RecallRequest {
+  string session = 1; // the history ID of the turn the agent runs in
+  string query = 2;
+}
+
+message RecallReply {
+  string text = 1;
+}
+
+// A recall passed to the caller over its turn, and the caller's answer.
+message RecallQuery {
+  uint64 id = 1;
+  string query = 2;
+}
+
+message RecallAnswer {
+  uint64 id = 1;
+  string text = 2;
+  optional string error = 3;
 }
 
 message Start {
@@ -78,6 +102,7 @@ message RunRequest {
   oneof value {
     Start start = 1;
     PermissionDecision decision = 2;
+    RecallAnswer recalled = 3;
   }
 }
 
@@ -86,5 +111,6 @@ message RunResponse {
     Update update = 1;
     PermissionRequest permission = 2;
     string stop_reason = 3;
+    RecallQuery recall = 4;
   }
 }

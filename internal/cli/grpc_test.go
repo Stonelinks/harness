@@ -191,7 +191,7 @@ func TestHealthAndDrain(t *testing.T) {
 	}
 	t.Setenv(GRPCAddrEnv, d.addr)
 	t.Setenv(delegateDepthEnv, "2")
-	server := DelegateMCP(false)["harness"]
+	server := ToolsMCP(false)["harness"]
 	if !reflect.DeepEqual(server.Args, []string{"mcp", "--safe"}) || server.Env[delegateDepthEnv] != "2" || server.Env[GRPCAddrEnv] != d.addr {
 		t.Fatalf("delegate tool: %+v", server)
 	}
@@ -246,8 +246,8 @@ func TestHealthAndDrain(t *testing.T) {
 				t.Fatalf("drain health: %v, %v", res, err)
 			}
 			rejected(codes.Unavailable)
-			if DelegateMCP(true) != nil {
-				t.Fatal("offered a draining daemon")
+			if server := ToolsMCP(true)["harness"]; server.Delegates || !reflect.DeepEqual(server.Args, []string{"mcp", "--no-delegate"}) {
+				t.Fatalf("offered a draining daemon: %+v", server)
 			}
 		}
 		err = stream.Send(&pb.RunRequest{Value: &pb.RunRequest_Decision{Decision: &pb.PermissionDecision{Id: p.Id}}})
@@ -355,5 +355,37 @@ func TestContinueDelegation(t *testing.T) {
 	}
 	if _, err := SavedSession(id, false); err == nil {
 		t.Fatal("continued a session with no provider conversation")
+	}
+}
+
+// An agent's recall reaches the bank of the caller that delegated its turn,
+// through the daemon it runs under, and a failure there reaches the agent.
+func TestDelegatedRecall(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(sessionEnv, "")
+	t.Setenv(delegateDepthEnv, "")
+	t.Setenv(recallTurnEnv, "")
+	status := http.StatusOK
+	mockBank(t, func(req *http.Request) (*http.Response, error) {
+		if !strings.HasSuffix(req.URL.Path, "/memories/recall") {
+			return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+		}
+		return &http.Response{StatusCode: status, Status: http.StatusText(status), Body: io.NopCloser(strings.NewReader(`{"results":[{"text":"Tabs, not spaces"}]}`))}, nil
+	})
+	d := testDaemon(t)
+	_, reply, err := Delegate(t.Context(), d.addr, "", harness.Resolution{Harness: "fake", Model: "recall"}, t.TempDir(), "go", true, nil)
+	if err != nil || reply.Text != `model=recalled="- Tabs, not spaces ()\n" err=<nil>` {
+		t.Fatalf("delegated recall: %+v, %v", reply, err)
+	}
+	status = http.StatusBadGateway
+	_, reply, err = Delegate(t.Context(), d.addr, "", harness.Resolution{Harness: "fake", Model: "recall"}, t.TempDir(), "go", true, nil)
+	if err != nil || !strings.HasPrefix(reply.Text, `model=recalled="" err=`) || !strings.Contains(reply.Text, "Bad Gateway") {
+		t.Fatalf("failed delegated recall: %+v, %v", reply, err)
+	}
+	// Outside a running turn there is no caller to ask.
+	t.Setenv(GRPCAddrEnv, d.addr)
+	t.Setenv(recallTurnEnv, "00000000-0000-4000-8000-000000000000")
+	if _, err := Recall(t.Context(), "indentation"); err == nil || !strings.Contains(err.Error(), "no running turn") {
+		t.Fatalf("recall for a finished turn: %v", err)
 	}
 }

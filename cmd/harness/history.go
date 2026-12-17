@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,9 @@ import (
 )
 
 func resume(id, prompt string, safe bool) error {
+	if err := cli.RequireMemory(context.Background()); err != nil {
+		return err
+	}
 	code, err := cli.Resume(id, prompt, safe)
 	if err == nil && code != 0 {
 		return &exit{code: code}

@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -365,6 +366,20 @@ cat "$HOME/turn" >> "$CLAUDE_CONFIG_DIR/projects/work/$id.jsonl"
 		}
 		return string(data) + "\n"
 	}
+	// launched is the provider's argv. A resumed run also gets the recall
+	// server, without delegate while no daemon serves; it is checked and removed.
+	launched := func(resumed bool) []string {
+		t.Helper()
+		args := strings.Split(strings.TrimSuffix(string(read(t, filepath.Join(home, "args"))), "\x00"), "\x00")
+		if !resumed {
+			return args
+		}
+		i := slices.Index(args, "--mcp-config")
+		if i < 0 || i+1 >= len(args) || !strings.Contains(args[i+1], `"--no-delegate"`) {
+			t.Fatalf("resumed without the recall server: %q", args)
+		}
+		return slices.Delete(args, i, i+2)
+	}
 	res := harness.Resolution{Harness: harness.Claude, Model: "m"}
 	resume := func(id, text string) {
 		t.Helper()
@@ -387,7 +402,7 @@ cat "$HOME/turn" >> "$CLAUDE_CONFIG_DIR/projects/work/$id.jsonl"
 		if code, err := Run(c, true); err != nil || code != 0 {
 			t.Fatalf("launch %d: %v", code, err)
 		}
-		args := strings.Split(strings.TrimSuffix(string(read(t, filepath.Join(home, "args"))), "\x00"), "\x00")
+		args := launched(false)
 		if len(args) < 2 || args[0] != "--session-id" {
 			t.Fatalf("missing Claude session ID: %q", args)
 		}
@@ -432,8 +447,7 @@ cat "$HOME/turn" >> "$CLAUDE_CONFIG_DIR/projects/work/$id.jsonl"
 			if code, err := Resume(args[1], "one-shot", true); err != nil || code != 0 {
 				t.Fatalf("one-shot continue %d: %v", code, err)
 			}
-			oneShot := strings.Split(strings.TrimSuffix(string(read(t, filepath.Join(home, "args"))), "\x00"), "\x00")
-			if !reflect.DeepEqual(oneShot, []string{"-p", "--model", "m", "--resume", args[1], "one-shot"}) {
+			if oneShot := launched(true); !reflect.DeepEqual(oneShot, []string{"-p", "--model", "m", "--resume", args[1], "one-shot"}) {
 				t.Fatalf("one-shot continue args: %q", oneShot)
 			}
 			want = append(want, &pb.Event{Role: "user", Body: "one-shot"})
@@ -566,5 +580,59 @@ func TestACPInterleavedMessages(t *testing.T) {
 	raw := recordedTraces(t, db, "s", "acp")
 	if len(raw) != 5 || raw[2].Seq != 2 || raw[3].Seq != 3 || !strings.Contains(string(raw[2].Payload), `"rawInput":"private"`) || !strings.Contains(string(raw[3].Payload), `"rawOutput":"private"`) {
 		t.Fatalf("raw ACP updates: %v", raw)
+	}
+}
+
+func TestRecall(t *testing.T) {
+	reply := `{"results":[{"text":"Tabs, not spaces","context":"Harness session s1","mentioned_at":"2026-12-17T06:38:52Z"},{"text":"Deploys go out on Tuesdays"}]}`
+	mockBank(t, func(req *http.Request) (*http.Response, error) {
+		body, _ := io.ReadAll(req.Body)
+		if req.URL.String() != bankURL+"/memories/recall" || !strings.Contains(string(body), `"query":"indentation"`) {
+			t.Errorf("recall request %s %s", req.URL, body)
+		}
+		if reply == "" {
+			return &http.Response{StatusCode: http.StatusBadGateway, Status: "502 Bad Gateway", Body: http.NoBody}, nil
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(reply))}, nil
+	})
+	got, err := Recall(t.Context(), "indentation")
+	if err != nil || got != "- Tabs, not spaces (Harness session s1 2026-12-17)\n- Deploys go out on Tuesdays ()\n" {
+		t.Fatalf("recall: %q, %v", got, err)
+	}
+	reply = `{"results":[]}`
+	if got, err := Recall(t.Context(), "indentation"); err != nil || got != "No memories match." {
+		t.Fatalf("empty recall: %q, %v", got, err)
+	}
+	// An unreachable bank must not read as "nothing remembered".
+	reply = ""
+	if got, err := Recall(t.Context(), "indentation"); err == nil || got != "" {
+		t.Fatalf("failed recall: %q, %v", got, err)
+	}
+}
+
+func TestRequireMemory(t *testing.T) {
+	t.Setenv(MemoryOptionalEnv, "")
+	t.Setenv(recallTurnEnv, "")
+	up := true
+	mockBank(t, func(*http.Request) (*http.Response, error) {
+		if !up {
+			return nil, errors.New("connection refused")
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	})
+	if err := RequireMemory(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	up = false
+	if err := RequireMemory(t.Context()); err == nil || !strings.Contains(err.Error(), MemoryOptionalEnv) {
+		t.Fatalf("unreachable memory: %v", err)
+	}
+	// A delegated turn relies on its caller, and a machine may opt out.
+	for _, name := range []string{recallTurnEnv, MemoryOptionalEnv} {
+		t.Setenv(name, "1")
+		if err := RequireMemory(t.Context()); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		t.Setenv(name, "")
 	}
 }

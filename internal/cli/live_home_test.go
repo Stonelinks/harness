@@ -129,7 +129,7 @@ func liveHome(t *testing.T, providers []string, work string) {
 		"XDG_CONFIG_HOME": filepath.Join(home, ".config"), "XDG_CACHE_HOME": filepath.Join(home, ".cache"), "XDG_STATE_HOME": filepath.Join(home, ".local/state"),
 		"CLAUDE_CONFIG_DIR": "", "CODEX_HOME": filepath.Join(home, ".codex"), "KIMI_CODE_HOME": filepath.Join(home, ".kimi-code"),
 		"DISABLE_AUTOUPDATER": "1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "ENABLE_CLAUDEAI_MCP_SERVERS": "false",
-		"KIMI_CODE_TRUST_WORKSPACE": "1", "BROWSER": "false", "HARNESS_LIVE_TERMINAL": "1", "SHELL": "/bin/sh", "TMUX": "",
+		"KIMI_CODE_TRUST_WORKSPACE": "1", "BROWSER": "false", "HARNESS_LIVE_TERMINAL": "1", MemoryOptionalEnv: "1", "SHELL": "/bin/sh", "TMUX": "",
 	} {
 		t.Setenv(key, value)
 	}

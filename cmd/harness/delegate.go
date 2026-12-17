@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"slices"
@@ -108,7 +109,10 @@ type target struct {
 func delegate(ctx context.Context, to target, harnessID, pin, prompt string, yolo bool, out, progress io.Writer) (string, error) {
 	var session *pb.Session
 	var res harness.Resolution
-	var err error
+	err := cli.RequireMemory(ctx)
+	if err != nil {
+		return "", err
+	}
 	if to.continueID != "" {
 		if session, err = cli.SavedSession(to.continueID, !yolo); err != nil {
 			return "", err
@@ -195,9 +199,41 @@ func cmdDelegate(args []string, stdout, stderr io.Writer) error {
 	return nil
 }
 
-// cmdMCP is a stdio MCP server with one tool, delegate, for the agent CLIs.
+// agyServers is where Antigravity keeps the MCP servers "agy mcp add" saves.
+func agyServers() string {
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".gemini", "config", "mcp_config.json")
+}
+
+// recallInstalled reports whether Antigravity's own configuration has the
+// harness server. Its CLI takes servers for one run only over ACP.
+func recallInstalled() bool {
+	var cfg struct {
+		Servers map[string]json.RawMessage `json:"mcpServers"`
+	}
+	data, err := os.ReadFile(agyServers())
+	return err == nil && json.Unmarshal(data, &cfg) == nil && cfg.Servers["harness"] != nil
+}
+
+// installMCP saves the recall server in Antigravity's configuration.
+func installMCP(stderr io.Writer) error {
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command("agy", "mcp", "add", "harness", "--", self, "mcp", "--no-delegate") //nolint:gosec // this binary's own path
+	cmd.Stdout, cmd.Stderr = stderr, stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("agy mcp add: %w", err)
+	}
+	sayf(stderr, "harness: Antigravity now has the recall tool in every session (saved in %s; undo with: agy mcp remove harness)\n", agyServers())
+	return nil
+}
+
+// cmdMCP is a stdio MCP server for the agent CLIs. Its tools are recall and,
+// unless --no-delegate says no daemon takes turns, delegate.
 func cmdMCP(args []string, in io.Reader, out io.Writer) error {
-	yolo := !slices.Contains(args, "--safe")
+	yolo, delegates := !slices.Contains(args, "--safe"), !slices.Contains(args, "--no-delegate")
 	r := bufio.NewReaderSize(in, 1<<20)
 	enc := json.NewEncoder(out)
 	for {
@@ -209,7 +245,7 @@ func cmdMCP(args []string, in io.Reader, out io.Writer) error {
 		}
 		if len(line) > 1 && json.Unmarshal(line, &req) == nil && req.ID != nil {
 			reply := map[string]any{"jsonrpc": "2.0", "id": req.ID}
-			if result, rpcErr := mcpCall(req.Method, req.Params, yolo); rpcErr != "" {
+			if result, rpcErr := mcpCall(req.Method, req.Params, yolo, delegates); rpcErr != "" {
 				reply["error"] = map[string]any{"code": -32601, "message": rpcErr}
 			} else {
 				reply["result"] = result
@@ -240,7 +276,7 @@ func knownHosts() string {
 	return ". Set up now: " + strings.Join(names, ", ")
 }
 
-func mcpCall(method string, params json.RawMessage, yolo bool) (result any, rpcErr string) {
+func mcpCall(method string, params json.RawMessage, yolo, delegates bool) (result any, rpcErr string) {
 	switch method {
 	case "initialize":
 		var p struct {
@@ -261,7 +297,19 @@ func mcpCall(method string, params json.RawMessage, yolo bool) (result any, rpcE
 		text := func(description string) map[string]any {
 			return map[string]any{"type": "string", "description": description}
 		}
-		return map[string]any{"tools": []map[string]any{{
+		tools := []map[string]any{{
+			"name":        "recall",
+			"description": "Search the long-term memory shared by every coding agent on this machine: facts, decisions and outcomes from earlier conversations with any of them. Call it before starting work that may have history, such as a project's conventions, an earlier decision or how a problem was solved before.",
+			"inputSchema": map[string]any{
+				"type":       "object",
+				"properties": map[string]any{"query": text("What to look for, as a question or a topic")},
+				"required":   []string{"query"},
+			},
+		}}
+		if !delegates {
+			return map[string]any{"tools": tools}, ""
+		}
+		return map[string]any{"tools": append(tools, map[string]any{
 			"name":        "delegate",
 			"description": "Hand a task to another coding agent, on this machine or with host on another one, and return its final reply. The agent works with its own tools and does not see this conversation, so the prompt must stand alone. The result also names a session: pass it back as session with a new prompt to continue that agent's conversation, which then remembers its earlier turns.",
 			"inputSchema": map[string]any{
@@ -276,15 +324,25 @@ func mcpCall(method string, params json.RawMessage, yolo bool) (result any, rpcE
 				},
 				"required": []string{"prompt"},
 			},
-		}}}, ""
+		})}, ""
 	case "tools/call":
 		var p struct {
 			Name      string `json:"name"`
 			Arguments struct {
-				Harness, Tier, Prompt, Host, Dir, Session string
+				Harness, Tier, Prompt, Host, Dir, Session, Query string
 			} `json:"arguments"`
 		}
-		if err := json.Unmarshal(params, &p); err != nil || p.Name != "delegate" {
+		if err := json.Unmarshal(params, &p); err != nil {
+			return nil, "unknown tool"
+		}
+		if p.Name == "recall" {
+			found, err := cli.Recall(context.Background(), p.Arguments.Query)
+			if err != nil {
+				found = fmt.Sprintf("recall failed: %v", err)
+			}
+			return map[string]any{"content": []map[string]any{{"type": "text", "text": found}}, "isError": err != nil}, ""
+		}
+		if p.Name != "delegate" || !delegates {
 			return nil, "unknown tool"
 		}
 		if p.Arguments.Tier == "" {

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -142,6 +143,26 @@ func TestLiveDelegate(t *testing.T) {
 	}
 	if len(served) == 0 {
 		t.Skip("none of the selected providers has an ACP server")
+	}
+
+	// Every agent reaches the recall tool: delegated ones through the daemon,
+	// local ones through their own CLI. The test binary refuses outside
+	// connections, so the tool's own failure text proves the call was made.
+	const recall = `Call the recall tool with the query "indentation". Then reply with only the exact text the tool returned.`
+	if slices.Contains(providers, harness.Antigravity) {
+		// Its CLI takes servers for one run only over ACP, so the tool is saved
+		// in its configuration, where a delegated run's own server joins it.
+		run("mcp", "install")
+	}
+	for _, p := range served {
+		if out := run("delegate", p, "easy", recall); !strings.Contains(out, "recall failed") {
+			t.Fatalf("%s delegated: recall tool not reached: %q", p, out)
+		}
+	}
+	for _, p := range providers {
+		if out := run(p, "easy", recall); !strings.Contains(out, "recall failed") {
+			t.Fatalf("%s local: recall tool not reached: %q", p, out)
+		}
 	}
 
 	// A provider that takes per-run MCP servers hands the same kind of task on.

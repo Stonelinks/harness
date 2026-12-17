@@ -40,13 +40,17 @@ const usage = `harness - one command for every agent CLI, at one tier ladder (ea
                                                  listens on 127.0.0.1:4222 by default
   harness delegate [--on <ssh-destination>] [--dir <path>] [--safe] <harness> [tier|model] "prompt" [-- ssh flags]
                                                  run the prompt on another harness through "harness serve" and print its reply;
-                                                 $HARNESS_GRPC_ADDR names the server. Runs started while a serve is up also
-                                                 get a delegate tool (the MCP server "harness mcp"). --on runs it on a
+                                                 $HARNESS_GRPC_ADDR names the server. Every run gets the MCP server
+                                                 "harness mcp": a recall tool that searches the Hindsight memory all
+                                                 harnesses save to and, while a serve is up, a delegate tool. A delegated
+                                                 agent recalls from the memory of the machine that delegated. --on runs it on a
                                                  machine set up with "harness remote setup", in --dir there (default its
                                                  home), starting that machine's daemon if it is not running
   harness delegate --continue <session> [--safe] "prompt"
                                                  send another prompt to a delegated conversation, on the machine it ran on.
                                                  The delegate tool takes the same session
+  harness mcp install                            save the recall tool in Antigravity's own configuration: its CLI takes
+                                                 MCP servers for a single run only when delegated to
   harness remote list                            every machine set up from here: its daemon, and each CLI's version and sign-in
   harness remote setup <ssh-destination> [--harness h,..] [--no-login] [--use-home] [-- ssh flags]
                                                  make another machine ready to run the harnesses: upload harness, install each
@@ -70,7 +74,10 @@ const usage = `harness - one command for every agent CLI, at one tier ladder (ea
                                                  that run only. Exit 1 on any gap.
 
 Tiers: easy, medium, hard, max (old names haiku, sonnet, opus, fable work too). Harnesses: claude, codex, kimi, antigravity (alias: agy).
-The registry is compiled in; $HARNESS_REGISTRY names a file to use instead, and tiers --refresh caches the published one.`
+The registry is compiled in; $HARNESS_REGISTRY names a file to use instead, and tiers --refresh caches the published one.
+
+Runs, resumes and delegations need the Hindsight memory on this machine and refuse to start without it.
+Set HARNESS_MEMORY_OPTIONAL=1 where there is none.`
 
 // sayf and sayln print progress and results; a failed write to the terminal
 // is not worth acting on.
@@ -141,6 +148,9 @@ func run(args []string, stdout, stderr io.Writer) error {
 		case "remote":
 			return cmdRemote(args[1:], stderr)
 		case "mcp":
+			if len(args) == 2 && args[1] == "install" {
+				return installMCP(stderr)
+			}
 			return cmdMCP(args[1:], os.Stdin, stdout)
 		case "run":
 			args = args[1:]
@@ -318,6 +328,9 @@ func cmdRun(args []string, stderr io.Writer) error {
 		}
 		return resume(id, a.prompt, !a.yolo)
 	}
+	if err := cli.RequireMemory(context.Background()); err != nil {
+		return err
+	}
 	a, err := parseRun(reg, args)
 	if err != nil {
 		return err
@@ -350,7 +363,9 @@ func cmdRun(args []string, stderr io.Writer) error {
 
 	opts := harness.Options{Prompt: a.prompt, Extra: a.extra, Yolo: a.yolo}
 	if res.Harness != harness.Antigravity { // agy takes per-run MCP servers only over ACP
-		opts.MCP = cli.DelegateMCP(a.yolo)
+		opts.MCP = cli.ToolsMCP(a.yolo)
+	} else if !recallInstalled() {
+		sayln(stderr, "harness: antigravity has no recall tool here; run: harness mcp install")
 	}
 	build := cli.Command
 	if a.tui {

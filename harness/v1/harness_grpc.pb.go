@@ -19,7 +19,8 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	Delegation_Run_FullMethodName = "/harness.v1.Delegation/Run"
+	Delegation_Run_FullMethodName    = "/harness.v1.Delegation/Run"
+	Delegation_Recall_FullMethodName = "/harness.v1.Delegation/Recall"
 )
 
 // DelegationClient is the client API for Delegation service.
@@ -27,6 +28,9 @@ const (
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 type DelegationClient interface {
 	Run(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[RunRequest, RunResponse], error)
+	// Recall asks the caller of a running turn to search its memory. The memory
+	// belongs to the machine that delegated, which the agent may not be on.
+	Recall(ctx context.Context, in *RecallRequest, opts ...grpc.CallOption) (*RecallReply, error)
 }
 
 type delegationClient struct {
@@ -50,11 +54,24 @@ func (c *delegationClient) Run(ctx context.Context, opts ...grpc.CallOption) (gr
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type Delegation_RunClient = grpc.BidiStreamingClient[RunRequest, RunResponse]
 
+func (c *delegationClient) Recall(ctx context.Context, in *RecallRequest, opts ...grpc.CallOption) (*RecallReply, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RecallReply)
+	err := c.cc.Invoke(ctx, Delegation_Recall_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // DelegationServer is the server API for Delegation service.
 // All implementations must embed UnimplementedDelegationServer
 // for forward compatibility.
 type DelegationServer interface {
 	Run(grpc.BidiStreamingServer[RunRequest, RunResponse]) error
+	// Recall asks the caller of a running turn to search its memory. The memory
+	// belongs to the machine that delegated, which the agent may not be on.
+	Recall(context.Context, *RecallRequest) (*RecallReply, error)
 	mustEmbedUnimplementedDelegationServer()
 }
 
@@ -67,6 +84,9 @@ type UnimplementedDelegationServer struct{}
 
 func (UnimplementedDelegationServer) Run(grpc.BidiStreamingServer[RunRequest, RunResponse]) error {
 	return status.Error(codes.Unimplemented, "method Run not implemented")
+}
+func (UnimplementedDelegationServer) Recall(context.Context, *RecallRequest) (*RecallReply, error) {
+	return nil, status.Error(codes.Unimplemented, "method Recall not implemented")
 }
 func (UnimplementedDelegationServer) mustEmbedUnimplementedDelegationServer() {}
 func (UnimplementedDelegationServer) testEmbeddedByValue()                    {}
@@ -96,13 +116,36 @@ func _Delegation_Run_Handler(srv interface{}, stream grpc.ServerStream) error {
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type Delegation_RunServer = grpc.BidiStreamingServer[RunRequest, RunResponse]
 
+func _Delegation_Recall_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RecallRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DelegationServer).Recall(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Delegation_Recall_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DelegationServer).Recall(ctx, req.(*RecallRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // Delegation_ServiceDesc is the grpc.ServiceDesc for Delegation service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
 var Delegation_ServiceDesc = grpc.ServiceDesc{
 	ServiceName: "harness.v1.Delegation",
 	HandlerType: (*DelegationServer)(nil),
-	Methods:     []grpc.MethodDesc{},
+	Methods: []grpc.MethodDesc{
+		{
+			MethodName: "Recall",
+			Handler:    _Delegation_Recall_Handler,
+		},
+	},
 	Streams: []grpc.StreamDesc{
 		{
 			StreamName:    "Run",

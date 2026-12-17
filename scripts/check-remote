@@ -6,6 +6,8 @@
 # HARNESS_CHECK_OLD_TRANSPORT=grpc or nats to override. Without it, exercise two
 # daemon generations of this build.
 set -euo pipefail
+# The disposable host and a clean builder have no Hindsight service.
+export HARNESS_MEMORY_OPTIONAL=1
 trap 'echo "check-remote failed on line $LINENO" >&2' ERR
 command -v docker >/dev/null || {
     echo "docker not found: check-remote needs Docker" >&2
@@ -115,7 +117,7 @@ remote_ssh 'cat >"$HOME/.harness/bin/agy"; chmod +x "$HOME/.harness/bin/agy"' <<
 exec bun-run "$HOME/upgrade-provider.js" "$@"
 WRAPPER
 # shellcheck disable=SC2016 # expanded by the remote shell for both legacy commands
-remote_env='R="$HOME/.harness"; export HOME="$R/home" PATH="$R/bin:$PATH"; cd "$HOME";'
+remote_env='R="$HOME/.harness"; export HOME="$R/home" PATH="$R/bin:$PATH" HARNESS_MEMORY_OPTIONAL=1; cd "$HOME";'
 # shellcheck disable=SC2016 # expanded on the remote
 remote_ssh "$remote_env"'sha256sum "$R/bin/harness" | cut -d" " -f1 >"$R/harness.sha256"; cp "$R/harness.sha256" "$R/serve.sha256"; nohup harness serve --listen 127.0.0.1:4233 >"$R/serve.log" 2>&1 </dev/null & echo $! >"$R/serve.pid"'
 until_remote() {

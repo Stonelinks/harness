@@ -18,6 +18,7 @@ func TestDelegateWithoutServe(t *testing.T) {
 	}
 	t.Setenv(cli.GRPCAddrEnv, l.Addr().String())
 	_ = l.Close()
+	t.Setenv(cli.MemoryOptionalEnv, "1") // the memory gate has its own test
 
 	var e *exit
 	var out bytes.Buffer
@@ -45,8 +46,21 @@ func TestDelegateWithoutServe(t *testing.T) {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	if len(lines) != 4 || !strings.Contains(lines[1], `"name":"delegate"`) || !strings.Contains(lines[1], `"session":`) ||
+	if len(lines) != 4 || !strings.Contains(lines[1], `"name":"recall"`) || !strings.Contains(lines[1], `"name":"delegate"`) || !strings.Contains(lines[1], `"session":`) ||
 		!strings.Contains(lines[2], `"isError":true`) || !strings.Contains(lines[2], "harness serve") || !strings.Contains(lines[3], `"error"`) {
 		t.Errorf("mcp replies:\n%s", out.String())
+	}
+
+	// With no daemon to take turns the server offers recall alone.
+	out.Reset()
+	in = strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"delegate","arguments":{"harness":"kimi","prompt":"hi"}}}
+`)
+	if err := cmdMCP([]string{"--no-delegate"}, in, &out); err != nil {
+		t.Fatal(err)
+	}
+	lines = strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 2 || !strings.Contains(lines[0], `"name":"recall"`) || strings.Contains(lines[0], `"name":"delegate"`) || !strings.Contains(lines[1], "unknown tool") {
+		t.Errorf("mcp --no-delegate replies:\n%s", out.String())
 	}
 }

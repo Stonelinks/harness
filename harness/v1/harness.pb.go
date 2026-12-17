@@ -383,6 +383,215 @@ func (x *TraceEvent) GetPayload() []byte {
 	return nil
 }
 
+type RecallRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Session       string                 `protobuf:"bytes,1,opt,name=session,proto3" json:"session,omitempty"` // the history ID of the turn the agent runs in
+	Query         string                 `protobuf:"bytes,2,opt,name=query,proto3" json:"query,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RecallRequest) Reset() {
+	*x = RecallRequest{}
+	mi := &file_harness_v1_harness_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RecallRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RecallRequest) ProtoMessage() {}
+
+func (x *RecallRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_harness_v1_harness_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RecallRequest.ProtoReflect.Descriptor instead.
+func (*RecallRequest) Descriptor() ([]byte, []int) {
+	return file_harness_v1_harness_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *RecallRequest) GetSession() string {
+	if x != nil {
+		return x.Session
+	}
+	return ""
+}
+
+func (x *RecallRequest) GetQuery() string {
+	if x != nil {
+		return x.Query
+	}
+	return ""
+}
+
+type RecallReply struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Text          string                 `protobuf:"bytes,1,opt,name=text,proto3" json:"text,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RecallReply) Reset() {
+	*x = RecallReply{}
+	mi := &file_harness_v1_harness_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RecallReply) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RecallReply) ProtoMessage() {}
+
+func (x *RecallReply) ProtoReflect() protoreflect.Message {
+	mi := &file_harness_v1_harness_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RecallReply.ProtoReflect.Descriptor instead.
+func (*RecallReply) Descriptor() ([]byte, []int) {
+	return file_harness_v1_harness_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *RecallReply) GetText() string {
+	if x != nil {
+		return x.Text
+	}
+	return ""
+}
+
+// A recall passed to the caller over its turn, and the caller's answer.
+type RecallQuery struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            uint64                 `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
+	Query         string                 `protobuf:"bytes,2,opt,name=query,proto3" json:"query,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RecallQuery) Reset() {
+	*x = RecallQuery{}
+	mi := &file_harness_v1_harness_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RecallQuery) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RecallQuery) ProtoMessage() {}
+
+func (x *RecallQuery) ProtoReflect() protoreflect.Message {
+	mi := &file_harness_v1_harness_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RecallQuery.ProtoReflect.Descriptor instead.
+func (*RecallQuery) Descriptor() ([]byte, []int) {
+	return file_harness_v1_harness_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *RecallQuery) GetId() uint64 {
+	if x != nil {
+		return x.Id
+	}
+	return 0
+}
+
+func (x *RecallQuery) GetQuery() string {
+	if x != nil {
+		return x.Query
+	}
+	return ""
+}
+
+type RecallAnswer struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            uint64                 `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
+	Text          string                 `protobuf:"bytes,2,opt,name=text,proto3" json:"text,omitempty"`
+	Error         *string                `protobuf:"bytes,3,opt,name=error,proto3,oneof" json:"error,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RecallAnswer) Reset() {
+	*x = RecallAnswer{}
+	mi := &file_harness_v1_harness_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RecallAnswer) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RecallAnswer) ProtoMessage() {}
+
+func (x *RecallAnswer) ProtoReflect() protoreflect.Message {
+	mi := &file_harness_v1_harness_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RecallAnswer.ProtoReflect.Descriptor instead.
+func (*RecallAnswer) Descriptor() ([]byte, []int) {
+	return file_harness_v1_harness_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *RecallAnswer) GetId() uint64 {
+	if x != nil {
+		return x.Id
+	}
+	return 0
+}
+
+func (x *RecallAnswer) GetText() string {
+	if x != nil {
+		return x.Text
+	}
+	return ""
+}
+
+func (x *RecallAnswer) GetError() string {
+	if x != nil && x.Error != nil {
+		return *x.Error
+	}
+	return ""
+}
+
 type Start struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Session       *Session               `protobuf:"bytes,1,opt,name=session,proto3" json:"session,omitempty"`
@@ -394,7 +603,7 @@ type Start struct {
 
 func (x *Start) Reset() {
 	*x = Start{}
-	mi := &file_harness_v1_harness_proto_msgTypes[4]
+	mi := &file_harness_v1_harness_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -406,7 +615,7 @@ func (x *Start) String() string {
 func (*Start) ProtoMessage() {}
 
 func (x *Start) ProtoReflect() protoreflect.Message {
-	mi := &file_harness_v1_harness_proto_msgTypes[4]
+	mi := &file_harness_v1_harness_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -419,7 +628,7 @@ func (x *Start) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Start.ProtoReflect.Descriptor instead.
 func (*Start) Descriptor() ([]byte, []int) {
-	return file_harness_v1_harness_proto_rawDescGZIP(), []int{4}
+	return file_harness_v1_harness_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *Start) GetSession() *Session {
@@ -453,7 +662,7 @@ type PermissionRequest struct {
 
 func (x *PermissionRequest) Reset() {
 	*x = PermissionRequest{}
-	mi := &file_harness_v1_harness_proto_msgTypes[5]
+	mi := &file_harness_v1_harness_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -465,7 +674,7 @@ func (x *PermissionRequest) String() string {
 func (*PermissionRequest) ProtoMessage() {}
 
 func (x *PermissionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_harness_v1_harness_proto_msgTypes[5]
+	mi := &file_harness_v1_harness_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -478,7 +687,7 @@ func (x *PermissionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PermissionRequest.ProtoReflect.Descriptor instead.
 func (*PermissionRequest) Descriptor() ([]byte, []int) {
-	return file_harness_v1_harness_proto_rawDescGZIP(), []int{5}
+	return file_harness_v1_harness_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *PermissionRequest) GetId() uint64 {
@@ -505,7 +714,7 @@ type PermissionDecision struct {
 
 func (x *PermissionDecision) Reset() {
 	*x = PermissionDecision{}
-	mi := &file_harness_v1_harness_proto_msgTypes[6]
+	mi := &file_harness_v1_harness_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -517,7 +726,7 @@ func (x *PermissionDecision) String() string {
 func (*PermissionDecision) ProtoMessage() {}
 
 func (x *PermissionDecision) ProtoReflect() protoreflect.Message {
-	mi := &file_harness_v1_harness_proto_msgTypes[6]
+	mi := &file_harness_v1_harness_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -530,7 +739,7 @@ func (x *PermissionDecision) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PermissionDecision.ProtoReflect.Descriptor instead.
 func (*PermissionDecision) Descriptor() ([]byte, []int) {
-	return file_harness_v1_harness_proto_rawDescGZIP(), []int{6}
+	return file_harness_v1_harness_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *PermissionDecision) GetId() uint64 {
@@ -562,7 +771,7 @@ type Update struct {
 
 func (x *Update) Reset() {
 	*x = Update{}
-	mi := &file_harness_v1_harness_proto_msgTypes[7]
+	mi := &file_harness_v1_harness_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -574,7 +783,7 @@ func (x *Update) String() string {
 func (*Update) ProtoMessage() {}
 
 func (x *Update) ProtoReflect() protoreflect.Message {
-	mi := &file_harness_v1_harness_proto_msgTypes[7]
+	mi := &file_harness_v1_harness_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -587,7 +796,7 @@ func (x *Update) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Update.ProtoReflect.Descriptor instead.
 func (*Update) Descriptor() ([]byte, []int) {
-	return file_harness_v1_harness_proto_rawDescGZIP(), []int{7}
+	return file_harness_v1_harness_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *Update) GetNative() string {
@@ -631,6 +840,7 @@ type RunRequest struct {
 	//
 	//	*RunRequest_Start
 	//	*RunRequest_Decision
+	//	*RunRequest_Recalled
 	Value         isRunRequest_Value `protobuf_oneof:"value"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -638,7 +848,7 @@ type RunRequest struct {
 
 func (x *RunRequest) Reset() {
 	*x = RunRequest{}
-	mi := &file_harness_v1_harness_proto_msgTypes[8]
+	mi := &file_harness_v1_harness_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -650,7 +860,7 @@ func (x *RunRequest) String() string {
 func (*RunRequest) ProtoMessage() {}
 
 func (x *RunRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_harness_v1_harness_proto_msgTypes[8]
+	mi := &file_harness_v1_harness_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -663,7 +873,7 @@ func (x *RunRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunRequest.ProtoReflect.Descriptor instead.
 func (*RunRequest) Descriptor() ([]byte, []int) {
-	return file_harness_v1_harness_proto_rawDescGZIP(), []int{8}
+	return file_harness_v1_harness_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *RunRequest) GetValue() isRunRequest_Value {
@@ -691,6 +901,15 @@ func (x *RunRequest) GetDecision() *PermissionDecision {
 	return nil
 }
 
+func (x *RunRequest) GetRecalled() *RecallAnswer {
+	if x != nil {
+		if x, ok := x.Value.(*RunRequest_Recalled); ok {
+			return x.Recalled
+		}
+	}
+	return nil
+}
+
 type isRunRequest_Value interface {
 	isRunRequest_Value()
 }
@@ -703,9 +922,15 @@ type RunRequest_Decision struct {
 	Decision *PermissionDecision `protobuf:"bytes,2,opt,name=decision,proto3,oneof"`
 }
 
+type RunRequest_Recalled struct {
+	Recalled *RecallAnswer `protobuf:"bytes,3,opt,name=recalled,proto3,oneof"`
+}
+
 func (*RunRequest_Start) isRunRequest_Value() {}
 
 func (*RunRequest_Decision) isRunRequest_Value() {}
+
+func (*RunRequest_Recalled) isRunRequest_Value() {}
 
 type RunResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -714,6 +939,7 @@ type RunResponse struct {
 	//	*RunResponse_Update
 	//	*RunResponse_Permission
 	//	*RunResponse_StopReason
+	//	*RunResponse_Recall
 	Value         isRunResponse_Value `protobuf_oneof:"value"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -721,7 +947,7 @@ type RunResponse struct {
 
 func (x *RunResponse) Reset() {
 	*x = RunResponse{}
-	mi := &file_harness_v1_harness_proto_msgTypes[9]
+	mi := &file_harness_v1_harness_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -733,7 +959,7 @@ func (x *RunResponse) String() string {
 func (*RunResponse) ProtoMessage() {}
 
 func (x *RunResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_harness_v1_harness_proto_msgTypes[9]
+	mi := &file_harness_v1_harness_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -746,7 +972,7 @@ func (x *RunResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunResponse.ProtoReflect.Descriptor instead.
 func (*RunResponse) Descriptor() ([]byte, []int) {
-	return file_harness_v1_harness_proto_rawDescGZIP(), []int{9}
+	return file_harness_v1_harness_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *RunResponse) GetValue() isRunResponse_Value {
@@ -783,6 +1009,15 @@ func (x *RunResponse) GetStopReason() string {
 	return ""
 }
 
+func (x *RunResponse) GetRecall() *RecallQuery {
+	if x != nil {
+		if x, ok := x.Value.(*RunResponse_Recall); ok {
+			return x.Recall
+		}
+	}
+	return nil
+}
+
 type isRunResponse_Value interface {
 	isRunResponse_Value()
 }
@@ -799,11 +1034,17 @@ type RunResponse_StopReason struct {
 	StopReason string `protobuf:"bytes,3,opt,name=stop_reason,json=stopReason,proto3,oneof"`
 }
 
+type RunResponse_Recall struct {
+	Recall *RecallQuery `protobuf:"bytes,4,opt,name=recall,proto3,oneof"`
+}
+
 func (*RunResponse_Update) isRunResponse_Value() {}
 
 func (*RunResponse_Permission) isRunResponse_Value() {}
 
 func (*RunResponse_StopReason) isRunResponse_Value() {}
+
+func (*RunResponse_Recall) isRunResponse_Value() {}
 
 var File_harness_v1_harness_proto protoreflect.FileDescriptor
 
@@ -852,7 +1093,20 @@ const file_harness_v1_harness_proto_rawDesc = "" +
 	"\asession\x18\x01 \x01(\tR\asession\x12\x16\n" +
 	"\x06source\x18\x02 \x01(\tR\x06source\x12\x10\n" +
 	"\x03seq\x18\x03 \x01(\x03R\x03seq\x12\x18\n" +
-	"\apayload\x18\x04 \x01(\fR\apayload\"d\n" +
+	"\apayload\x18\x04 \x01(\fR\apayload\"?\n" +
+	"\rRecallRequest\x12\x18\n" +
+	"\asession\x18\x01 \x01(\tR\asession\x12\x14\n" +
+	"\x05query\x18\x02 \x01(\tR\x05query\"!\n" +
+	"\vRecallReply\x12\x12\n" +
+	"\x04text\x18\x01 \x01(\tR\x04text\"3\n" +
+	"\vRecallQuery\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x14\n" +
+	"\x05query\x18\x02 \x01(\tR\x05query\"W\n" +
+	"\fRecallAnswer\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x12\n" +
+	"\x04text\x18\x02 \x01(\tR\x04text\x12\x19\n" +
+	"\x05error\x18\x03 \x01(\tH\x00R\x05error\x88\x01\x01B\b\n" +
+	"\x06_error\"d\n" +
 	"\x05Start\x12-\n" +
 	"\asession\x18\x01 \x01(\v2\x13.harness.v1.SessionR\asession\x12\x16\n" +
 	"\x06prompt\x18\x02 \x01(\tR\x06prompt\x12\x14\n" +
@@ -870,23 +1124,26 @@ const file_harness_v1_harness_proto_rawDesc = "" +
 	"\x05trace\x18\x04 \x01(\v2\x16.harness.v1.TraceEventR\x05trace\x12\"\n" +
 	"\n" +
 	"tool_title\x18\x05 \x01(\tH\x00R\ttoolTitle\x88\x01\x01B\r\n" +
-	"\v_tool_title\"~\n" +
+	"\v_tool_title\"\xb6\x01\n" +
 	"\n" +
 	"RunRequest\x12)\n" +
 	"\x05start\x18\x01 \x01(\v2\x11.harness.v1.StartH\x00R\x05start\x12<\n" +
-	"\bdecision\x18\x02 \x01(\v2\x1e.harness.v1.PermissionDecisionH\x00R\bdecisionB\a\n" +
-	"\x05value\"\xa8\x01\n" +
+	"\bdecision\x18\x02 \x01(\v2\x1e.harness.v1.PermissionDecisionH\x00R\bdecision\x126\n" +
+	"\brecalled\x18\x03 \x01(\v2\x18.harness.v1.RecallAnswerH\x00R\brecalledB\a\n" +
+	"\x05value\"\xdb\x01\n" +
 	"\vRunResponse\x12,\n" +
 	"\x06update\x18\x01 \x01(\v2\x12.harness.v1.UpdateH\x00R\x06update\x12?\n" +
 	"\n" +
 	"permission\x18\x02 \x01(\v2\x1d.harness.v1.PermissionRequestH\x00R\n" +
 	"permission\x12!\n" +
 	"\vstop_reason\x18\x03 \x01(\tH\x00R\n" +
-	"stopReasonB\a\n" +
-	"\x05value2H\n" +
+	"stopReason\x121\n" +
+	"\x06recall\x18\x04 \x01(\v2\x17.harness.v1.RecallQueryH\x00R\x06recallB\a\n" +
+	"\x05value2\x86\x01\n" +
 	"\n" +
 	"Delegation\x12:\n" +
-	"\x03Run\x12\x16.harness.v1.RunRequest\x1a\x17.harness.v1.RunResponse(\x010\x01B4Z2github.com/Stonelinks/harness/harness/v1;harnessv1b\x06proto3"
+	"\x03Run\x12\x16.harness.v1.RunRequest\x1a\x17.harness.v1.RunResponse(\x010\x01\x12<\n" +
+	"\x06Recall\x12\x19.harness.v1.RecallRequest\x1a\x17.harness.v1.RecallReplyB4Z2github.com/Stonelinks/harness/harness/v1;harnessv1b\x06proto3"
 
 var (
 	file_harness_v1_harness_proto_rawDescOnce sync.Once
@@ -900,35 +1157,43 @@ func file_harness_v1_harness_proto_rawDescGZIP() []byte {
 	return file_harness_v1_harness_proto_rawDescData
 }
 
-var file_harness_v1_harness_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
+var file_harness_v1_harness_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
 var file_harness_v1_harness_proto_goTypes = []any{
 	(*Session)(nil),            // 0: harness.v1.Session
 	(*Invocation)(nil),         // 1: harness.v1.Invocation
 	(*Event)(nil),              // 2: harness.v1.Event
 	(*TraceEvent)(nil),         // 3: harness.v1.TraceEvent
-	(*Start)(nil),              // 4: harness.v1.Start
-	(*PermissionRequest)(nil),  // 5: harness.v1.PermissionRequest
-	(*PermissionDecision)(nil), // 6: harness.v1.PermissionDecision
-	(*Update)(nil),             // 7: harness.v1.Update
-	(*RunRequest)(nil),         // 8: harness.v1.RunRequest
-	(*RunResponse)(nil),        // 9: harness.v1.RunResponse
+	(*RecallRequest)(nil),      // 4: harness.v1.RecallRequest
+	(*RecallReply)(nil),        // 5: harness.v1.RecallReply
+	(*RecallQuery)(nil),        // 6: harness.v1.RecallQuery
+	(*RecallAnswer)(nil),       // 7: harness.v1.RecallAnswer
+	(*Start)(nil),              // 8: harness.v1.Start
+	(*PermissionRequest)(nil),  // 9: harness.v1.PermissionRequest
+	(*PermissionDecision)(nil), // 10: harness.v1.PermissionDecision
+	(*Update)(nil),             // 11: harness.v1.Update
+	(*RunRequest)(nil),         // 12: harness.v1.RunRequest
+	(*RunResponse)(nil),        // 13: harness.v1.RunResponse
 }
 var file_harness_v1_harness_proto_depIdxs = []int32{
-	0, // 0: harness.v1.Start.session:type_name -> harness.v1.Session
-	2, // 1: harness.v1.Update.append:type_name -> harness.v1.Event
-	2, // 2: harness.v1.Update.replace:type_name -> harness.v1.Event
-	3, // 3: harness.v1.Update.trace:type_name -> harness.v1.TraceEvent
-	4, // 4: harness.v1.RunRequest.start:type_name -> harness.v1.Start
-	6, // 5: harness.v1.RunRequest.decision:type_name -> harness.v1.PermissionDecision
-	7, // 6: harness.v1.RunResponse.update:type_name -> harness.v1.Update
-	5, // 7: harness.v1.RunResponse.permission:type_name -> harness.v1.PermissionRequest
-	8, // 8: harness.v1.Delegation.Run:input_type -> harness.v1.RunRequest
-	9, // 9: harness.v1.Delegation.Run:output_type -> harness.v1.RunResponse
-	9, // [9:10] is the sub-list for method output_type
-	8, // [8:9] is the sub-list for method input_type
-	8, // [8:8] is the sub-list for extension type_name
-	8, // [8:8] is the sub-list for extension extendee
-	0, // [0:8] is the sub-list for field type_name
+	0,  // 0: harness.v1.Start.session:type_name -> harness.v1.Session
+	2,  // 1: harness.v1.Update.append:type_name -> harness.v1.Event
+	2,  // 2: harness.v1.Update.replace:type_name -> harness.v1.Event
+	3,  // 3: harness.v1.Update.trace:type_name -> harness.v1.TraceEvent
+	8,  // 4: harness.v1.RunRequest.start:type_name -> harness.v1.Start
+	10, // 5: harness.v1.RunRequest.decision:type_name -> harness.v1.PermissionDecision
+	7,  // 6: harness.v1.RunRequest.recalled:type_name -> harness.v1.RecallAnswer
+	11, // 7: harness.v1.RunResponse.update:type_name -> harness.v1.Update
+	9,  // 8: harness.v1.RunResponse.permission:type_name -> harness.v1.PermissionRequest
+	6,  // 9: harness.v1.RunResponse.recall:type_name -> harness.v1.RecallQuery
+	12, // 10: harness.v1.Delegation.Run:input_type -> harness.v1.RunRequest
+	4,  // 11: harness.v1.Delegation.Recall:input_type -> harness.v1.RecallRequest
+	13, // 12: harness.v1.Delegation.Run:output_type -> harness.v1.RunResponse
+	5,  // 13: harness.v1.Delegation.Recall:output_type -> harness.v1.RecallReply
+	12, // [12:14] is the sub-list for method output_type
+	10, // [10:12] is the sub-list for method input_type
+	10, // [10:10] is the sub-list for extension type_name
+	10, // [10:10] is the sub-list for extension extendee
+	0,  // [0:10] is the sub-list for field type_name
 }
 
 func init() { file_harness_v1_harness_proto_init() }
@@ -939,14 +1204,17 @@ func file_harness_v1_harness_proto_init() {
 	file_harness_v1_harness_proto_msgTypes[0].OneofWrappers = []any{}
 	file_harness_v1_harness_proto_msgTypes[1].OneofWrappers = []any{}
 	file_harness_v1_harness_proto_msgTypes[7].OneofWrappers = []any{}
-	file_harness_v1_harness_proto_msgTypes[8].OneofWrappers = []any{
+	file_harness_v1_harness_proto_msgTypes[11].OneofWrappers = []any{}
+	file_harness_v1_harness_proto_msgTypes[12].OneofWrappers = []any{
 		(*RunRequest_Start)(nil),
 		(*RunRequest_Decision)(nil),
+		(*RunRequest_Recalled)(nil),
 	}
-	file_harness_v1_harness_proto_msgTypes[9].OneofWrappers = []any{
+	file_harness_v1_harness_proto_msgTypes[13].OneofWrappers = []any{
 		(*RunResponse_Update)(nil),
 		(*RunResponse_Permission)(nil),
 		(*RunResponse_StopReason)(nil),
+		(*RunResponse_Recall)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -954,7 +1222,7 @@ func file_harness_v1_harness_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_harness_v1_harness_proto_rawDesc), len(file_harness_v1_harness_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   10,
+			NumMessages:   14,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

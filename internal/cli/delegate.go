@@ -24,8 +24,11 @@ const (
 	// DefaultGRPCAddr is the local daemon address used by the CLI.
 	DefaultGRPCAddr = "127.0.0.1:4222"
 	// GRPCAddrEnv overrides the daemon used by delegate and the MCP tool.
-	GRPCAddrEnv      = "HARNESS_GRPC_ADDR"
-	sessionEnv       = "HARNESS_SESSION_ID"
+	GRPCAddrEnv = "HARNESS_GRPC_ADDR"
+	sessionEnv  = "HARNESS_SESSION_ID"
+	// recallTurnEnv names the delegated turn this process runs in. Its memory
+	// is the caller's, reached through the daemon at HARNESS_GRPC_ADDR.
+	recallTurnEnv    = "HARNESS_RECALL_TURN"
 	delegateDepthEnv = "HARNESS_DELEGATE_DEPTH"
 	maxDelegateDepth = 3
 	// An update can contain the original ACP notification (up to 10 MiB)
@@ -100,6 +103,16 @@ func remoteTurn(ctx context.Context, addr string, start *pb.Start, approve func(
 			if err := emit(v.Update); err != nil {
 				return "", err
 			}
+		case *pb.RunResponse_Recall:
+			// Answered in line: the agent is waiting on this tool call.
+			answer := &pb.RecallAnswer{Id: v.Recall.Id}
+			if answer.Text, err = Recall(ctx, v.Recall.Query); err != nil {
+				failure := err.Error()
+				answer.Error = &failure
+			}
+			if err := stream.Send(&pb.RunRequest{Value: &pb.RunRequest_Recalled{Recalled: answer}}); err != nil && !errors.Is(err, io.EOF) {
+				return "", err
+			}
 		case *pb.RunResponse_Permission:
 			decision := &pb.PermissionDecision{Id: v.Permission.Id, Allow: approve(v.Permission.Command)}
 			if err := stream.Send(&pb.RunRequest{Value: &pb.RunRequest_Decision{Decision: decision}}); err != nil && !errors.Is(err, io.EOF) {
@@ -120,20 +133,9 @@ func remoteTurn(ctx context.Context, addr string, start *pb.Start, approve func(
 	}
 }
 
-// DelegateMCP offers delegation when the daemon accepts turns.
-func DelegateMCP(yolo bool) map[string]harness.Server {
-	addr := grpcAddr()
-	conn, err := dialDaemon(addr)
-	if err != nil {
-		return nil
-	}
-	defer func() { _ = conn.Close() }()
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer cancel()
-	health, err := healthpb.NewHealthClient(conn).Check(ctx, &healthpb.HealthCheckRequest{})
-	if err != nil || health.Status != healthpb.HealthCheckResponse_SERVING {
-		return nil
-	}
+// ToolsMCP is the harness MCP server every agent gets: recall from the bank
+// all harnesses share, and delegate when the daemon accepts turns.
+func ToolsMCP(yolo bool) map[string]harness.Server {
 	self, err := os.Executable()
 	if err != nil {
 		return nil
@@ -142,9 +144,27 @@ func DelegateMCP(yolo bool) map[string]harness.Server {
 	if !yolo {
 		args = append(args, "--safe")
 	}
+	addr := grpcAddr()
 	env := map[string]string{GRPCAddrEnv: addr}
-	if depth := os.Getenv(delegateDepthEnv); depth != "" {
-		env[delegateDepthEnv] = depth
+	for _, name := range []string{delegateDepthEnv, recallTurnEnv} {
+		if value := os.Getenv(name); value != "" {
+			env[name] = value
+		}
+	}
+	if !daemonServing(addr) {
+		return map[string]harness.Server{"harness": {Command: self, Args: append(args, "--no-delegate"), Env: env}}
 	}
 	return map[string]harness.Server{"harness": {Command: self, Args: args, Env: env, Delegates: true}}
+}
+
+func daemonServing(addr string) bool {
+	conn, err := dialDaemon(addr)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = conn.Close() }()
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	health, err := healthpb.NewHealthClient(conn).Check(ctx, &healthpb.HealthCheckRequest{})
+	return err == nil && health.Status == healthpb.HealthCheckResponse_SERVING
 }
