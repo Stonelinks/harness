@@ -76,16 +76,16 @@ func (q *Queries) FinishInvocation(ctx context.Context, record *pb.Invocation) e
 }
 
 func (q *Queries) CreateSession(ctx context.Context, record *pb.Session) error {
-	const query = "INSERT INTO sessions (id, provider, dir, title, model, effort, yolo, native, updated, parent_session_id)\nVALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+	const query = "INSERT INTO sessions (id, provider, dir, title, model, effort, yolo, native, updated, parent_session_id, host)\nVALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 
-	_, err := q.db.ExecContext(ctx, query, record.Id, record.Provider, record.Dir, record.Title, record.Model, record.Effort, record.Yolo, record.Native, record.Updated, record.ParentSessionId)
+	_, err := q.db.ExecContext(ctx, query, record.Id, record.Provider, record.Dir, record.Title, record.Model, record.Effort, record.Yolo, record.Native, record.Updated, record.ParentSessionId, record.Host)
 	return err
 }
 
 func (q *Queries) GetSession(ctx context.Context, record *pb.Session) error {
-	const query = "SELECT id, provider, dir, title, model, effort, yolo, native, path, updated, parent_session_id FROM sessions WHERE id = ?"
+	const query = "SELECT id, provider, dir, title, model, effort, yolo, native, path, updated, parent_session_id, host FROM sessions WHERE id = ?"
 
-	return q.db.QueryRowContext(ctx, query, record.Id).Scan(&record.Id, &record.Provider, &record.Dir, &record.Title, &record.Model, &record.Effort, &record.Yolo, &record.Native, &record.Path, &record.Updated, &record.ParentSessionId)
+	return q.db.QueryRowContext(ctx, query, record.Id).Scan(&record.Id, &record.Provider, &record.Dir, &record.Title, &record.Model, &record.Effort, &record.Yolo, &record.Native, &record.Path, &record.Updated, &record.ParentSessionId, &record.Host)
 }
 
 func (q *Queries) SetSessionNativeID(ctx context.Context, record *pb.Session) error {

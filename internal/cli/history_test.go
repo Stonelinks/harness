@@ -369,7 +369,7 @@ cat "$HOME/turn" >> "$CLAUDE_CONFIG_DIR/projects/work/$id.jsonl"
 	resume := func(id, text string) {
 		t.Helper()
 		write(t, filepath.Join(home, "turn"), line("user", text))
-		if code, err := Resume(id, true); err != nil || code != 0 {
+		if code, err := Resume(id, "", true); err != nil || code != 0 {
 			t.Fatalf("resume %d: %v", code, err)
 		}
 	}
@@ -426,6 +426,21 @@ cat "$HOME/turn" >> "$CLAUDE_CONFIG_DIR/projects/work/$id.jsonl"
 				t.Fatalf("invocation %d: %+v", i, inv)
 			}
 		}
+		if prompt != "" {
+			// A prompt continues the same conversation in one-shot mode.
+			write(t, filepath.Join(home, "turn"), line("user", "one-shot"))
+			if code, err := Resume(args[1], "one-shot", true); err != nil || code != 0 {
+				t.Fatalf("one-shot continue %d: %v", code, err)
+			}
+			oneShot := strings.Split(strings.TrimSuffix(string(read(t, filepath.Join(home, "args"))), "\x00"), "\x00")
+			if !reflect.DeepEqual(oneShot, []string{"-p", "--model", "m", "--resume", args[1], "one-shot"}) {
+				t.Fatalf("one-shot continue args: %q", oneShot)
+			}
+			want = append(want, &pb.Event{Role: "user", Body: "one-shot"})
+			if got := recordedEvents(t, db, args[1]); !reflect.DeepEqual(got, want) || len(sessionDetail(t, args[1]).Invocations) != len(want) {
+				t.Fatalf("one-shot continue: %v", got)
+			}
+		}
 	}
 
 	// Different message boundaries on the two transports must survive repeated
@@ -461,12 +476,19 @@ cat "$HOME/turn" >> "$CLAUDE_CONFIG_DIR/projects/work/$id.jsonl"
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Resume(acp.Id, true); err == nil {
+	if _, err := Resume(acp.Id, "", true); err == nil {
 		t.Fatal("resumed a missing transcript")
 	}
 	runs := sessionDetail(t, acp.Id).Invocations
 	if len(runs) != 4 || runs[0].FinishedAt != nil || runs[0].Outcome != nil || runs[3].Outcome == nil || *runs[3].Outcome != "failed" || runs[3].ExitCode != nil {
 		t.Fatalf("unfinished ACP and failed resume: %+v", runs)
+	}
+	// A conversation on another machine is continued there.
+	if _, err := db.Exec("UPDATE sessions SET host='box' WHERE id=?", acp.Id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Resume(acp.Id, "hi", true); err == nil || !strings.Contains(err.Error(), "delegate --continue") {
+		t.Fatalf("local continue of a remote session: %v", err)
 	}
 }
 

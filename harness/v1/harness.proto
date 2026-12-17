@@ -17,6 +17,7 @@ message Session {
   string path = 9;
   int64 updated = 10;
   optional string parent_session_id = 11;
+  string host = 12; // ssh destination of a delegation; empty for this machine
 }
 
 message Invocation {

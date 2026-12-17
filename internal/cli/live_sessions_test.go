@@ -266,6 +266,19 @@ func TestLiveSessions(t *testing.T) {
 	for _, s := range sessions {
 		m.waitExit(s)
 	}
+	// A one-shot follow-up lands in the conversation its TUI left behind.
+	for i, s := range sessions[:n] {
+		word := []string{"holly", "lime", "plane", "willow"}[i]
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+		cmd := exec.CommandContext(ctx, m.cli, "run", "--continue", s.id, "--safe", livePrompt(word)) //nolint:gosec // the test's own CLI build
+		cmd.Dir = work
+		out, err := cmd.CombinedOutput()
+		cancel()
+		if err != nil {
+			t.Fatalf("%s: one-shot continue: %v\n%s", s.provider, err, out)
+		}
+		s.words = append(s.words, word)
+	}
 	if slices.Contains(providers, harness.Antigravity) {
 		res, err := harness.Embedded().Resolve(harness.Antigravity, "easy")
 		if err != nil {
@@ -312,7 +325,7 @@ func TestLiveSessions(t *testing.T) {
 		paths[path] = true
 		events, raw, err := readTranscript(path, s.provider)
 		if err != nil || !liveMatches(events, s.words) || !liveMatches(recordedEvents(t, db, s.id), s.words) {
-			t.Fatalf("%s %s: native and SQLite must each contain the two exact exchanges: %v", s.provider, s.id, err)
+			t.Fatalf("%s %s: native and SQLite must each contain its exact exchanges: %v", s.provider, s.id, err)
 		}
 		if stored := recordedTraces(t, db, s.id, path); len(raw) == 0 || !reflect.DeepEqual(stored, raw) {
 			t.Fatalf("%s %s: native raw records and SQLite differ: %v", s.provider, s.id, stored)
@@ -322,5 +335,5 @@ func TestLiveSessions(t *testing.T) {
 	if err := db.QueryRow("SELECT count(*) FROM sessions").Scan(&count); err != nil || count != len(sessions) {
 		t.Fatalf("resume created extra session rows: got %d, want %d (%v)", count, len(sessions), err)
 	}
-	t.Logf("%d conversations, %d short model turns, each verified against its native record and SQLite", count, 2*count)
+	t.Logf("%d conversations, %d short model turns, each verified against its native record and SQLite", count, 2*count+n)
 }

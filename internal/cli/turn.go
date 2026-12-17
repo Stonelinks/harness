@@ -30,14 +30,21 @@ type emitUpdate func(*pb.Update) error
 
 // The caller owns history for both a local turn and a delegation. The daemon
 // can run a provider without opening a database.
-func recordTurn(ctx context.Context, start *pb.Start, observe func(*pb.Update), run func(emitUpdate) (acp.StopReason, error)) (reply harness.ACPReply, err error) {
+// A resumed turn extends the session's saved transcript.
+func recordTurn(ctx context.Context, start *pb.Start, resumed bool, observe func(*pb.Update), run func(emitUpdate) (acp.StopReason, error)) (reply harness.ACPReply, err error) {
 	var db *sql.DB
 	var stop acp.StopReason
+	var base store.NextSeqsRow
 	archive, recordErr := historyDB()
 	if recordErr == nil {
 		defer func() { _ = archive.Close() }()
+		if resumed {
+			base, recordErr = store.New(archive).NextSeqs(ctx, start.Session.Id)
+		}
 		var id int64
-		id, recordErr = startInvocation(archive, start.Session, "acp", false)
+		if recordErr == nil {
+			id, recordErr = startInvocation(archive, start.Session, "acp", resumed)
+		}
 		if recordErr == nil {
 			db = archive
 			defer func() { finishInvocation(db, id, acpOutcome(stop, err, ctx.Err()), nil) }()
@@ -50,6 +57,18 @@ func recordTurn(ctx context.Context, start *pb.Start, observe func(*pb.Update), 
 
 	var text strings.Builder
 	stop, err = run(func(u *pb.Update) error {
+		// The agent numbers each turn from zero. Saved events keep their place.
+		if u.Append != nil {
+			u.Append.Seq += base.Event
+		}
+		for _, e := range u.Replace {
+			if e != nil {
+				e.Seq += base.Event
+			}
+		}
+		if u.Trace != nil {
+			u.Trace.Seq += base.Trace
+		}
 		if db != nil {
 			if err := saveUpdate(db, start.Session.Id, u); err != nil {
 				return err

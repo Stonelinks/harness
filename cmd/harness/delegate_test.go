@@ -25,7 +25,9 @@ func TestDelegateWithoutServe(t *testing.T) {
 	if !errors.As(err, &e) || e.code != 1 || !strings.Contains(e.msg, "harness serve") {
 		t.Errorf("delegate with no server: %v", err)
 	}
-	for _, args := range [][]string{{"delegate", "kimi"}, {"delegate", "easy", "hi"}, {"delegate", "--tui", "kimi", "hi"}, {"delegate", "kimi", "hi", "--on"}, {"delegate", "kimi", "hi", "--", "-v"}, {"serve", "--listen"}} {
+	for _, args := range [][]string{{"delegate", "kimi"}, {"delegate", "easy", "hi"}, {"delegate", "--tui", "kimi", "hi"}, {"delegate", "kimi", "hi", "--on"}, {"delegate", "kimi", "hi", "--", "-v"}, {"serve", "--listen"},
+		{"delegate", "--continue"}, {"delegate", "--continue", "id"}, {"delegate", "--continue", "id", "kimi", "hi"}, {"delegate", "--continue", "id", "--on", "host", "hi"},
+		{"run", "--continue"}, {"run", "--continue", "id", "--tui", "hi"}, {"run", "--continue", "id", "kimi", "hi"}} {
 		if err := run(args, &out, &out); !errors.As(err, &e) || e.code != 2 {
 			t.Errorf("run(%q) = %v, want a usage error", args, err)
 		}
@@ -43,7 +45,7 @@ func TestDelegateWithoutServe(t *testing.T) {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	if len(lines) != 4 || !strings.Contains(lines[1], `"name":"delegate"`) ||
+	if len(lines) != 4 || !strings.Contains(lines[1], `"name":"delegate"`) || !strings.Contains(lines[1], `"session":`) ||
 		!strings.Contains(lines[2], `"isError":true`) || !strings.Contains(lines[2], "harness serve") || !strings.Contains(lines[3], `"error"`) {
 		t.Errorf("mcp replies:\n%s", out.String())
 	}

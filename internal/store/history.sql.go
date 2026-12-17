@@ -56,6 +56,24 @@ func (q *Queries) GetACPResume(ctx context.Context, session string) (AcpResume, 
 	return i, err
 }
 
+const nextSeqs = `-- name: NextSeqs :one
+SELECT
+    CAST((SELECT COALESCE(MAX(seq) + 1, 0) FROM events WHERE events.session = ?1) AS INTEGER) AS event,
+    CAST((SELECT COALESCE(MAX(seq) + 1, 0) FROM trace_events WHERE trace_events.session = ?1 AND source = 'acp') AS INTEGER) AS trace
+`
+
+type NextSeqsRow struct {
+	Event int64 `json:"event"`
+	Trace int64 `json:"trace"`
+}
+
+func (q *Queries) NextSeqs(ctx context.Context, session string) (NextSeqsRow, error) {
+	row := q.db.QueryRowContext(ctx, nextSeqs, session)
+	var i NextSeqsRow
+	err := row.Scan(&i.Event, &i.Trace)
+	return i, err
+}
+
 const searchSessions = `-- name: SearchSessions :many
 SELECT id, provider, dir AS directory, title, updated, excerpt AS "match"
 FROM (
@@ -112,7 +130,7 @@ func (q *Queries) SearchSessions(ctx context.Context, term string) ([]SearchSess
 
 const sessionDetails = `-- name: SessionDetails :one
 SELECT CAST(json_object(
-    'id', s.id, 'provider', s.provider, 'title', s.title, 'parent_session_id', s.parent_session_id,
+    'id', s.id, 'provider', s.provider, 'title', s.title, 'parent_session_id', s.parent_session_id, 'host', s.host,
     'children', json((SELECT json_group_array(id) FROM (
         SELECT id FROM sessions WHERE parent_session_id = s.id ORDER BY updated, id
     ) AS children)),

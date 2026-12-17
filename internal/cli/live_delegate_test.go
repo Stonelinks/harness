@@ -17,9 +17,9 @@ import (
 	"github.com/Stonelinks/harness"
 )
 
-// TestLiveDelegate drives real providers through `harness serve`: once from
-// the shell with `harness delegate`, once from inside another provider through
-// the delegate MCP tool.
+// TestLiveDelegate drives real providers through `harness serve`: from the
+// shell with `harness delegate` and a follow-up in the same conversation, and
+// from inside another provider through the delegate MCP tool.
 func TestLiveDelegate(t *testing.T) {
 	stage := os.Getenv("HARNESS_LIVE_DIR")
 	if stage == "" {
@@ -125,6 +125,19 @@ func TestLiveDelegate(t *testing.T) {
 		}
 		if !recorded(p, livePrompt(word), word) {
 			t.Fatalf("delegate %s: exchange not in SQLite", p)
+		}
+		// Only the first turn's conversation can answer the follow-up.
+		var id string
+		if err := db.QueryRow("SELECT id FROM sessions WHERE provider=? AND dir=? AND title=?", p, work, shortTitle(livePrompt(word))).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		const again = "Reply again with only the same word as before."
+		if out := run("delegate", "--continue", id, again); !strings.EqualFold(strings.Trim(out, " \r\n.!*`"), word) {
+			t.Fatalf("delegate --continue %s printed %q, want %s", p, out, word)
+		}
+		var users, runs int
+		if err := db.QueryRow("SELECT (SELECT count(*) FROM events WHERE session=?1 AND role='user'), (SELECT count(*) FROM invocations WHERE session=?1)", id).Scan(&users, &runs); err != nil || users != 2 || runs != 2 {
+			t.Fatalf("delegate --continue %s: %d prompts and %d invocations in SQLite, %v", p, users, runs, err)
 		}
 	}
 	if len(served) == 0 {

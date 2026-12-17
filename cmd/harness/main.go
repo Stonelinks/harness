@@ -30,7 +30,11 @@ const usage = `harness - one command for every agent CLI, at one tier ladder (ea
                                                  harness: default a random installed one; tier: default hard;
                                                  no prompt (or --tui) opens the CLI's own TUI, a prompt runs it one-shot;
                                                  yolo by default: every permission prompt and sandbox skipped (each CLI's
-                                                 own bypass flag); --safe keeps them (--yolo still accepted, a no-op)
+                                                 own bypass flag); --safe keeps them (--yolo still accepted, a no-op).
+                                                 Each run ends by naming its session on stderr
+  harness [run] --continue <session> [--safe] ["prompt"]
+                                                 send another prompt to that session's conversation, with the harness, model
+                                                 and directory it started with; no prompt reopens it in the TUI, as resume does
   harness serve [--listen host:port]
                                                  serve gRPC delegation and per-harness health checks in the foreground;
                                                  listens on 127.0.0.1:4222 by default
@@ -40,6 +44,9 @@ const usage = `harness - one command for every agent CLI, at one tier ladder (ea
                                                  get a delegate tool (the MCP server "harness mcp"). --on runs it on a
                                                  machine set up with "harness remote setup", in --dir there (default its
                                                  home), starting that machine's daemon if it is not running
+  harness delegate --continue <session> [--safe] "prompt"
+                                                 send another prompt to a delegated conversation, on the machine it ran on.
+                                                 The delegate tool takes the same session
   harness remote list                            every machine set up from here: its daemon, and each CLI's version and sign-in
   harness remote setup <ssh-destination> [--harness h,..] [--no-login] [--use-home] [-- ssh flags]
                                                  make another machine ready to run the harnesses: upload harness, install each
@@ -120,7 +127,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 			if len(args) != 2 {
 				return usageErr("usage: harness resume [--safe] <id>")
 			}
-			return resume(args[1], safe)
+			return resume(args[1], "", safe)
 		case "tiers":
 			return cmdTiers(args[1:], stdout)
 		case "resolve":
@@ -245,7 +252,8 @@ type runArgs struct {
 	extra   []string
 }
 
-const runUsage = `usage: harness [run] [--safe] [--tui] [harness] [tier|model] ["prompt"] [-- extra CLI args]`
+const runUsage = `usage: harness [run] [--safe] [--tui] [harness] [tier|model] ["prompt"] [-- extra CLI args]
+       harness [run] --continue <session> [--safe] ["prompt"]`
 
 // parseRun reads [harness] [tier|model] [prompt], each optional. A model id
 // with no harness names its harness.
@@ -299,6 +307,17 @@ func cmdRun(args []string, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	id, args, err := takeFlag(args, "--continue")
+	if err != nil {
+		return err
+	}
+	if id != "" {
+		a, ok := continueArgs(args)
+		if !ok || (a.tui && a.prompt != "") {
+			return usageErr(runUsage)
+		}
+		return resume(id, a.prompt, !a.yolo)
+	}
 	a, err := parseRun(reg, args)
 	if err != nil {
 		return err
@@ -345,6 +364,7 @@ func cmdRun(args []string, stderr io.Writer) error {
 		sayln(stderr, "harness:", note)
 	}
 	code, err := cli.Run(c, a.tui)
+	saySession(stderr, c.SessionID())
 	if err != nil {
 		return err
 	}

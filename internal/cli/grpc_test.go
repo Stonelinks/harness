@@ -68,7 +68,7 @@ func TestGRPCTurnMatchesLocal(t *testing.T) {
 		t.Fatal(err)
 	}
 	start := newTurn(harness.Resolution{Harness: "fake", Model: req.Model}, req.Dir, req.Prompt, false)
-	remote, err := recordTurn(t.Context(), start, nil, func(emit emitUpdate) (acp.StopReason, error) {
+	remote, err := recordTurn(t.Context(), start, false, nil, func(emit emitUpdate) (acp.StopReason, error) {
 		return remoteTurn(t.Context(), d.addr, start, req.Approve, emit)
 	})
 	if err != nil || remote != local || remote.Text != "model=m1 good=yes evil=no unsupported=refused" {
@@ -87,7 +87,7 @@ func TestGRPCTurnMatchesLocal(t *testing.T) {
 		t.Fatalf("daemon opened an extra session: %d %v", count, err)
 	}
 
-	partial, err := Delegate(t.Context(), d.addr, harness.Resolution{Harness: "fake", Model: "interrupt"}, req.Dir, "stop", false, nil)
+	_, partial, err := Delegate(t.Context(), d.addr, "", harness.Resolution{Harness: "fake", Model: "interrupt"}, req.Dir, "stop", false, nil)
 	if err == nil || !strings.HasPrefix(partial.Text, "model=interrupt") {
 		t.Fatalf("lost partial reply: %q, %v", partial.Text, err)
 	}
@@ -109,7 +109,7 @@ func TestNestedDelegateHistory(t *testing.T) {
 	t.Setenv(GRPCAddrEnv, d.addr)
 	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
 	defer cancel()
-	if _, err := Delegate(ctx, "", harness.Resolution{Harness: "fake", Model: "branch"}, home, "branch", false, nil); err != nil {
+	if _, _, err := Delegate(ctx, "", "", harness.Resolution{Harness: "fake", Model: "branch"}, home, "branch", false, nil); err != nil {
 		t.Fatal(err)
 	}
 	sessions, err := History("")
@@ -153,7 +153,7 @@ func TestLargeDelegation(t *testing.T) {
 	})
 	d := testDaemon(t)
 	prompt := strings.Repeat("12345678", 700<<10)
-	r, err := Delegate(t.Context(), d.addr, harness.Resolution{Harness: "fake", Model: "large"}, t.TempDir(), prompt, false, nil)
+	_, r, err := Delegate(t.Context(), d.addr, "", harness.Resolution{Harness: "fake", Model: "large"}, t.TempDir(), prompt, false, nil)
 	if err != nil || r.Text != prompt {
 		t.Fatalf("large round trip: %d bytes, %v", len(r.Text), err)
 	}
@@ -303,5 +303,57 @@ func TestIdleHealthWatchDrains(t *testing.T) {
 	}
 	if _, err := watch.Recv(); !errors.Is(err, io.EOF) {
 		t.Fatalf("watch ended with %v", err)
+	}
+}
+
+func TestContinueDelegation(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(sessionEnv, "")
+	t.Setenv(delegateDepthEnv, "")
+	mockBank(t, func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	})
+	d := testDaemon(t)
+	id, first, err := Delegate(t.Context(), d.addr, "", harness.Resolution{Harness: "fake", Model: "m1"}, t.TempDir(), "one", true, nil)
+	if err != nil || strings.Contains(first.Text, "resumed") {
+		t.Fatalf("first turn: %+v, %v", first, err)
+	}
+	db := testHistoryDB(t)
+	events, traces := recordedEvents(t, db, id), recordedTraces(t, db, id, "acp")
+
+	saved, err := SavedSession(id, true)
+	if err != nil || saved.Yolo || saved.Native != first.Session {
+		t.Fatalf("saved session: %+v, %v", saved, err)
+	}
+	second, err := Continue(t.Context(), d.addr, saved, "two", nil)
+	// --safe on the follow-up withdrew the first turn's approval.
+	if err != nil || second.Text != "model=m1 good=no evil=no unsupported=refused resumed=yes" {
+		t.Fatalf("continued turn: %+v, %v", second, err)
+	}
+	after, rawAfter := recordedEvents(t, db, id), recordedTraces(t, db, id, "acp")
+	n := len(events)
+	if n == 0 || len(after) != 2*n || !reflect.DeepEqual(after[:n], events) || after[n].Role != "user" || after[n].Body != "two" {
+		t.Fatalf("transcript after the second turn: %v", after)
+	}
+	if len(traces) == 0 || len(rawAfter) != 2*len(traces) || !reflect.DeepEqual(rawAfter[:len(traces)], traces) {
+		t.Fatalf("traces after the second turn: %d, was %d", len(rawAfter), len(traces))
+	}
+	runs := sessionDetail(t, id).Invocations
+	if len(runs) != 2 || runs[1].Kind != "acp" || runs[1].Outcome == nil || *runs[1].Outcome != "succeeded" {
+		t.Fatalf("invocations: %+v", runs)
+	}
+	var count int
+	if err := db.QueryRow("SELECT count(*) FROM sessions").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("sessions after continuing: %d %v", count, err)
+	}
+
+	if _, err := SavedSession("00000000-0000-4000-8000-000000000000", false); err == nil || !strings.Contains(err.Error(), "unknown session") {
+		t.Fatalf("unknown session: %v", err)
+	}
+	if _, err := db.Exec("UPDATE sessions SET native=''"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SavedSession(id, false); err == nil {
+		t.Fatal("continued a session with no provider conversation")
 	}
 }

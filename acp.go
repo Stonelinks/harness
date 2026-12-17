@@ -184,6 +184,8 @@ type ACPRequest struct {
 	Effort  string // optional
 	Prompt  string
 	MCP     map[string]Server
+	// ResumeID continues the provider session an earlier turn reported.
+	ResumeID string
 	// Approve decides each permission request from the shell command it is
 	// for (empty when the request is not a command). nil refuses everything.
 	Approve func(command string) bool
@@ -229,7 +231,7 @@ func driveACPTurn(ctx context.Context, req ACPRequest, observer ACPObserver) (AC
 	}
 	opts := ACPSessionOptions{
 		Via: req.Via, Harness: req.Harness, Dir: req.Dir, Model: req.Model, Effort: req.Effort,
-		MCP: req.MCP, OnUpdate: req.OnUpdate, OnRawUpdate: observer.Update,
+		MCP: req.MCP, ResumeID: req.ResumeID, OnUpdate: req.OnUpdate, OnRawUpdate: observer.Update,
 	}
 	if req.Approve != nil {
 		opts.RequestPermission = func(_ context.Context, p acp.RequestPermissionRequest) acp.RequestPermissionOutcome {

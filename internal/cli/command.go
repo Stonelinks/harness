@@ -5,8 +5,12 @@ import "github.com/Stonelinks/harness"
 // Cmd pairs a provider command with its optional CLI history record.
 type Cmd struct {
 	*harness.Cmd
-	record *sessionLaunch
+	record  *sessionLaunch
+	session string
 }
+
+// SessionID is the history ID of the last recorded Run; pass it to --continue.
+func (c *Cmd) SessionID() string { return c.session }
 
 // Command prepares a provider run for the CLI.
 func Command(res harness.Resolution, opts harness.Options) (*Cmd, error) {

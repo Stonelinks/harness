@@ -1,6 +1,6 @@
 -- name: SessionDetails :one
 SELECT CAST(json_object(
-    'id', s.id, 'provider', s.provider, 'title', s.title, 'parent_session_id', s.parent_session_id,
+    'id', s.id, 'provider', s.provider, 'title', s.title, 'parent_session_id', s.parent_session_id, 'host', s.host,
     'children', json((SELECT json_group_array(id) FROM (
         SELECT id FROM sessions WHERE parent_session_id = s.id ORDER BY updated, id
     ) AS children)),
@@ -39,3 +39,8 @@ SELECT * FROM acp_resume WHERE session = ?;
 SELECT CAST(COALESCE((
     SELECT body FROM events WHERE session = ? AND role = 'user' ORDER BY seq LIMIT 1
 ), '') AS TEXT) AS body;
+
+-- name: NextSeqs :one
+SELECT
+    CAST((SELECT COALESCE(MAX(seq) + 1, 0) FROM events WHERE events.session = sqlc.arg(session)) AS INTEGER) AS event,
+    CAST((SELECT COALESCE(MAX(seq) + 1, 0) FROM trace_events WHERE trace_events.session = sqlc.arg(session) AND source = 'acp') AS INTEGER) AS trace;

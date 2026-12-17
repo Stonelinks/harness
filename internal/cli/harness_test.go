@@ -261,7 +261,7 @@ func TestHelperProcess(t *testing.T) {
 		_ = dec.Decode(&resp)
 		return resp.Result.Outcome.OptionID
 	}
-	model, mode := "", ""
+	model, mode, resumed := "", "", false
 	for {
 		var req struct {
 			ID     int             `json:"id"`
@@ -272,7 +272,16 @@ func TestHelperProcess(t *testing.T) {
 			os.Exit(0)
 		}
 		switch req.Method {
-		case "session/new":
+		case "session/new", "session/resume":
+			if req.Method == "session/resume" {
+				var p struct {
+					SessionID string `json:"sessionId"`
+				}
+				if _ = json.Unmarshal(req.Params, &p); p.SessionID != "s1" {
+					os.Exit(3)
+				}
+				resumed = true
+			}
 			send(map[string]any{"id": req.ID, "result": map[string]any{"sessionId": "s1", "configOptions": []object{
 				{"type": "select", "id": "m", "name": "Model", "category": "model", "currentValue": "m0", "options": []object{}},
 				{"type": "select", "id": "p", "name": "Mode", "category": "mode", "currentValue": "auto", "options": []object{}},
@@ -312,7 +321,7 @@ func TestHelperProcess(t *testing.T) {
 					return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody}, nil
 				})
 				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-				_, err := Delegate(ctx, "", harness.Resolution{Harness: "fake", Model: next}, ".", next, false, nil)
+				_, _, err := Delegate(ctx, "", "", harness.Resolution{Harness: "fake", Model: next}, ".", next, false, nil)
 				cancel()
 				if err != nil {
 					send(object{"id": req.ID, "error": object{"code": -32603, "message": err.Error()}})
@@ -328,6 +337,9 @@ func TestHelperProcess(t *testing.T) {
 			}
 			if mode != "" {
 				text += " mode=" + mode
+			}
+			if resumed {
+				text += " resumed=yes"
 			}
 			update := func(sid string, u object) {
 				send(object{"method": "session/update", "params": object{"sessionId": sid, "update": u}})

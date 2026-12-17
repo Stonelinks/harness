@@ -6,11 +6,13 @@ import { createInterface } from "node:readline";
 const lines = createInterface({ input: process.stdin });
 /** @param {object} msg */
 const send = (msg) => process.stdout.write(JSON.stringify(msg) + "\n");
+let resumed = false;
 for await (const line of lines) {
   const { id, method, params } = JSON.parse(line);
   if (id === undefined) continue;
   let result = {};
-  if (method === "session/new") {
+  if (method === "session/new" || method === "session/resume") {
+    resumed = method === "session/resume";
     result = {
       sessionId: "fixture",
       configOptions: [
@@ -37,7 +39,7 @@ for await (const line of lines) {
         sessionId: "fixture",
         update: {
           sessionUpdate: "agent_message_chunk",
-          content: { type: "text", text },
+          content: { type: "text", text: resumed ? "resumed " + text : text },
         },
       },
     });

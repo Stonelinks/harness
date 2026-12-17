@@ -15,8 +15,8 @@ import (
 	"golang.org/x/term"
 )
 
-func resume(id string, safe bool) error {
-	code, err := cli.Resume(id, safe)
+func resume(id, prompt string, safe bool) error {
+	code, err := cli.Resume(id, prompt, safe)
 	if err == nil && code != 0 {
 		return &exit{code: code}
 	}
@@ -67,7 +67,7 @@ func cmdHistory(args []string, out io.Writer) error {
 	if err != nil || id == "" {
 		return err
 	}
-	return resume(id, false)
+	return resume(id, "", false)
 }
 func pickHistory(fd int, out io.Writer, q string, rows []cli.Session) (string, error) {
 	state, err := term.MakeRaw(fd)

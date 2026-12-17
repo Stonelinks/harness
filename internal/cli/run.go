@@ -30,6 +30,7 @@ func Run(c *Cmd, tui bool) (code int, err error) {
 		fmt.Fprintln(os.Stderr, "harness: history:", err)
 		return runLocal(c, tui, nil, nil)
 	}
+	c.session = record.Id
 	defer func() { _ = db.Close() }()
 	defer func() { record.finishNative(db, code, err) }()
 	return runLocal(c, tui, &record, db)

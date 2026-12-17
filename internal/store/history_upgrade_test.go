@@ -55,7 +55,7 @@ INSERT INTO remotes VALUES ('host','["-o","ProxyCommand=ssh other wsl"]',42);`)
 		t.Fatalf("search: %v, %v", found, err)
 	}
 	session := &pb.Session{Id: "s"}
-	if err := q.GetSession(ctx, session); err != nil || session.Provider != "codex" || session.Dir != "/work" || session.Path != "/log" || session.Updated != 123 || session.ParentSessionId != nil {
+	if err := q.GetSession(ctx, session); err != nil || session.Provider != "codex" || session.Dir != "/work" || session.Path != "/log" || session.Updated != 123 || session.ParentSessionId != nil || session.Host != "" {
 		t.Fatalf("session: %+v, %v", session, err)
 	}
 	resume, err := q.GetACPResume(ctx, session.Id)

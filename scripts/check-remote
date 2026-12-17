@@ -151,6 +151,12 @@ for turn in legacy first second; do grep -qx "$turn" "$tmp/turn-$turn"; done
 # shellcheck disable=SC2016 # expanded on the remote
 test "$(remote_ssh 'sort "$HOME/.harness/home/executions"')" = "$(printf '%s\n' first legacy second)"
 test "$(pid)" != "$legacy_pid"
+# A follow-up needs only the session: it finds the machine and resumes there.
+session="$(sed -n 's/^harness: session //p' "$tmp/first.log")"
+test "$(harness delegate --continue "$session" third 2>"$tmp/third.log")" = "resumed third" || {
+    cat "$tmp/third.log" >&2
+    exit 1
+}
 harness remote stop "$dest"
 harness remote forget "$dest"
 grep -q "no remotes yet" <<<"$(harness remote list)"

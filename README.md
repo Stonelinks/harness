@@ -24,6 +24,7 @@ harness --safe codex medium "Explain the tests in this checkout."
 harness --safe --tui claude easy
 harness check --harness codex --tier easy
 harness check --tools --manifest ./tools.json --harness codex
+harness --continue SESSION_ID "Now fix the second finding too."
 harness history "tests"
 harness resume --safe SESSION_ID
 ```
@@ -42,7 +43,7 @@ harness remote list
 harness remote stop my-host
 ```
 
-For local delegation, run `harness serve` in a terminal and use `harness delegate` from another. Run `harness --help` for the full command list.
+For local delegation, run `harness serve` in a terminal and use `harness delegate` from another. Every run and delegation names its session on standard error. Pass it to `--continue` on either command with a new prompt to carry on that conversation with the same harness, model, directory and machine: `harness delegate --continue SESSION_ID "Also update the tests."`. Run `harness --help` for the full command list.
 
 The CLI stores session history, unredacted transcripts and remembered SSH destinations in `~/.local/share/harness/history.db`. Native resume uses the provider's original transcript and working directory. CLI memory delivery targets a local Hindsight service.
 

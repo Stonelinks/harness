@@ -67,8 +67,38 @@ func SessionDetails(id string) (json.RawMessage, error) {
 	return json.RawMessage(detail), err
 }
 
-// Resume starts the original provider's interactive session in its working directory.
-func Resume(id string, safe bool) (code int, err error) {
+// savedSession loads a recorded conversation to continue. safe can only
+// lower the permissions it was started with.
+func savedSession(ctx context.Context, queries *store.Queries, id string, safe bool) (*pb.Session, error) {
+	s := &pb.Session{Id: id}
+	err := queries.GetSession(ctx, s)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("unknown session %s", id)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if s.Native == "" {
+		return nil, fmt.Errorf("session %s has no provider conversation to continue", id)
+	}
+	s.Yolo = s.Yolo && !safe
+	s.Updated = time.Now().UnixMilli()
+	return s, nil
+}
+
+// SavedSession is the recorded conversation a delegation can continue.
+func SavedSession(id string, safe bool) (*pb.Session, error) {
+	db, err := historyDB()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = db.Close() }()
+	return savedSession(context.Background(), store.New(db), id, safe)
+}
+
+// Resume continues a conversation with its original provider in its working
+// directory: one-shot with a prompt, otherwise in the provider's TUI.
+func Resume(id, prompt string, safe bool) (code int, err error) {
 	db, err := historyDB()
 	if err != nil {
 		return 1, err
@@ -76,19 +106,17 @@ func Resume(id string, safe bool) (code int, err error) {
 	defer func() { _ = db.Close() }()
 	ctx := context.Background()
 	queries := store.New(db)
-	r := sessionLaunch{Session: &pb.Session{Id: id}, resumed: true}
-	err = queries.GetSession(ctx, r.Session)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 1, fmt.Errorf("unknown session %s", id)
-	}
+	session, err := savedSession(ctx, queries, id, safe)
 	if err != nil {
 		return 1, err
 	}
+	if session.Host != "" {
+		return 1, fmt.Errorf("session %s ran on %s: continue it with harness delegate --continue", id, session.Host)
+	}
+	r := sessionLaunch{Session: session, resumed: true}
 	if err := r.loadOffsets(ctx, queries); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return 1, err
 	}
-	r.Yolo = r.Yolo && !safe
-	r.Updated = time.Now().UnixMilli()
 	record := &r
 	r.invocation, err = startInvocation(db, r.Session, "resume", true)
 	if err != nil {
@@ -117,15 +145,19 @@ func Resume(id string, safe bool) (code int, err error) {
 		return 1, fmt.Errorf("session directory: %w", err)
 	}
 	flag := map[string]string{harness.Claude: "--resume", harness.Codex: "resume", harness.Kimi: "--session", harness.Antigravity: "--conversation"}[r.Provider]
-	opts := harness.Options{Dir: r.Dir, Yolo: r.Yolo, Extra: []string{flag, r.Native}}
+	opts := harness.Options{Dir: r.Dir, Yolo: r.Yolo, Extra: []string{flag, r.Native}, Prompt: prompt}
 	if r.Provider != harness.Antigravity {
 		opts.MCP = DelegateMCP(r.Yolo)
 	}
-	c, err := TUICommand(harness.Resolution{Harness: r.Provider, Model: r.Model, Effort: r.Effort}, opts)
+	build, tui := TUICommand, prompt == ""
+	if !tui {
+		build = Command
+	}
+	c, err := build(harness.Resolution{Harness: r.Provider, Model: r.Model, Effort: r.Effort}, opts)
 	if err != nil {
 		return 1, err
 	}
-	return runLocal(c, true, record, db)
+	return runLocal(c, tui, record, db)
 }
 
 // Freeze both offsets at the first ACP-to-native handoff. A later resume can

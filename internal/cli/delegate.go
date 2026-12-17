@@ -41,20 +41,36 @@ func dialDaemon(addr string) (*grpc.ClientConn, error) {
 		grpc.WithKeepaliveParams(keepalive.ClientParameters{Time: 15 * time.Second, Timeout: 15 * time.Second}))
 }
 
-// Delegate runs one turn through the named daemon, or HARNESS_GRPC_ADDR when
-// addr is empty. Records, permission decisions and streamed output belong to the caller.
-func Delegate(ctx context.Context, addr string, res harness.Resolution, dir, prompt string, yolo bool, observe func(*pb.Update)) (harness.ACPReply, error) {
+// Delegate runs one turn of a new conversation through the named daemon, or
+// HARNESS_GRPC_ADDR when addr is empty. host is the ssh destination that
+// daemon runs on, empty for this machine. Records, permission decisions and
+// streamed output belong to the caller. The returned ID names the
+// conversation for Continue.
+func Delegate(ctx context.Context, addr, host string, res harness.Resolution, dir, prompt string, yolo bool, observe func(*pb.Update)) (string, harness.ACPReply, error) {
 	start := newTurn(res, dir, prompt, yolo)
+	start.Session.Host = host
 	if parent, err := uuid.Parse(os.Getenv(sessionEnv)); err == nil && parent != uuid.Nil {
 		id := parent.String()
 		start.Session.ParentSessionId = &id
 	}
+	reply, err := delegateTurn(ctx, addr, start, false, observe)
+	return start.Session.Id, reply, err
+}
+
+// Continue runs another turn of a conversation from SavedSession, through the
+// daemon on the machine it lives on.
+func Continue(ctx context.Context, addr string, session *pb.Session, prompt string, observe func(*pb.Update)) (harness.ACPReply, error) {
+	return delegateTurn(ctx, addr, &pb.Start{Session: session, Prompt: prompt}, true, observe)
+}
+
+func delegateTurn(ctx context.Context, addr string, start *pb.Start, resumed bool, observe func(*pb.Update)) (harness.ACPReply, error) {
 	depth, err := strconv.ParseUint(cmp.Or(os.Getenv(delegateDepthEnv), "0"), 10, 32)
 	if err != nil {
 		return harness.ACPReply{}, fmt.Errorf("delegation depth: %w", err)
 	}
 	start.Depth = uint32(depth)
-	return recordTurn(ctx, start, observe, func(emit emitUpdate) (acp.StopReason, error) {
+	yolo := start.Session.Yolo
+	return recordTurn(ctx, start, resumed, observe, func(emit emitUpdate) (acp.StopReason, error) {
 		return remoteTurn(ctx, cmp.Or(addr, grpcAddr()), start, func(string) bool { return yolo }, emit)
 	})
 }
