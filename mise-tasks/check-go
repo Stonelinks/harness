@@ -12,6 +12,6 @@ if [[ -n $unformatted ]]; then
 fi
 packages=(./... ./internal/cli/testdata/hello-mcp)
 go vet "${packages[@]}" || status=1
-golangci-lint run "${packages[@]}" || status=1
+golangci-lint run --allow-serial-runners "${packages[@]}" || status=1
 govulncheck "${packages[@]}" || status=1
 exit "$status"
