@@ -32,7 +32,8 @@ const (
 func FromEnv() Config {
 	c := Config{History: filepath.Join(stateDir(), "history.db"), Bank: cmp.Or(os.Getenv(MemoryBankEnv), bankURL)}
 	if c.Bank == "off" {
-		c.Bank = ""
+		// A delegated turn still recalls: its memory is its caller's, not this machine's.
+		c.Bank, c.Recall = "", os.Getenv(recallTurnEnv) != ""
 		return c
 	}
 	c.Upload, c.Recall, c.Required = true, true, os.Getenv(MemoryOptionalEnv) == ""

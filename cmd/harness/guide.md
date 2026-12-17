@@ -6,6 +6,8 @@ Hand a task to another agent when it is self-contained: a search across a large 
 
 The other agent starts with nothing. It sees none of this conversation, so the prompt must carry the goal, the relevant paths, what is already known, and what a finished answer looks like. Ask for the result in the shape you need, because its final reply is all you get back.
 
+Its turn ends when it replies, and nothing wakes it afterwards. An agent that starts a long command in the background and replies "I will wait for it" has abandoned that work. For anything slow, tell it to wait in the foreground and reply only with the result. If a delegation does come back unfinished, continue its session and say so; do not start over.
+
 Delegations can nest three deep. An agent that was itself delegated to hands work on with `harness delegate` from its shell.
 
 ## Verify with a different agent

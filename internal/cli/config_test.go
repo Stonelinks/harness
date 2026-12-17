@@ -43,6 +43,11 @@ func TestFromEnv(t *testing.T) {
 	}
 	db := testHistoryDB(t)
 	off.backgroundUploads(db)()
+	t.Setenv(recallTurnEnv, "00000000-0000-4000-8000-000000000000")
+	if routed := FromEnv(); !routed.Recall || routed.Upload || routed.Required {
+		t.Fatalf("a delegated turn on a machine with memory off: %+v", routed)
+	}
+	t.Setenv(recallTurnEnv, "")
 	if _, err := Recall(t.Context(), "q"); err == nil {
 		t.Fatal("recalled with memory off")
 	}
