@@ -7,9 +7,8 @@ import (
 	"strings"
 )
 
-// ResolveCommand looks for an executable beside this executable first (where
-// the mock server is built), then on PATH. Agents start MCP servers without
-// the login shell's PATH, so the result is absolute when it can be.
+// ResolveCommand looks beside the running executable and then on PATH.
+// An absolute path also works when the agent starts a tool outside the login shell.
 func ResolveCommand(command string) string {
 	if strings.ContainsRune(command, filepath.Separator) {
 		return command

@@ -1,3 +1,4 @@
+// Package cli records agent runs and implements the CLI's local and remote commands.
 package cli
 
 import (

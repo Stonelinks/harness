@@ -2,17 +2,22 @@ package cli
 
 import "github.com/Stonelinks/harness"
 
+// Cmd pairs a provider command with its optional CLI history record.
 type Cmd struct {
 	*harness.Cmd
 	record *sessionLaunch
 }
 
+// Command prepares a provider run for the CLI.
 func Command(res harness.Resolution, opts harness.Options) (*Cmd, error) {
 	return command(res, opts, harness.Command)
 }
+
+// TUICommand prepares an interactive provider run for the CLI.
 func TUICommand(res harness.Resolution, opts harness.Options) (*Cmd, error) {
 	return command(res, opts, harness.TUICommand)
 }
+
 func command(res harness.Resolution, opts harness.Options, build func(harness.Resolution, harness.Options) (*harness.Cmd, error)) (*Cmd, error) {
 	c, err := build(res, opts)
 	if err != nil {

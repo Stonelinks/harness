@@ -11,6 +11,7 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 )
 
+// ACPPrompt runs a local turn and records it in CLI history.
 func ACPPrompt(ctx context.Context, req harness.ACPRequest) (harness.ACPReply, error) {
 	dir, err := filepath.Abs(req.Dir)
 	if err != nil {

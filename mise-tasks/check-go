@@ -10,7 +10,7 @@ if [[ -n $unformatted ]]; then
     echo "$unformatted" >&2
     status=1
 fi
-packages=(. ./cmd/... ./harness/... ./internal/... ./internal/cli/testdata/hello-mcp)
+packages=(./... ./internal/cli/testdata/hello-mcp)
 go vet "${packages[@]}" || status=1
 golangci-lint run "${packages[@]}" || status=1
 govulncheck "${packages[@]}" || status=1

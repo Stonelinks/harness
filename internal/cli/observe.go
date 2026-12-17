@@ -12,10 +12,8 @@ import (
 	"time"
 
 	"github.com/Stonelinks/harness"
-	_ "modernc.org/sqlite"
+	_ "modernc.org/sqlite" // Register the driver for Antigravity's conversation databases.
 )
-
-// reads Antigravity's conversation databases
 
 // Observation is what a CLI's own record says a run used.
 type Observation struct {
