@@ -4,17 +4,16 @@ Run Claude Code, Codex, Kimi, and Antigravity from one command, or drive them fr
 
 ## Build from source
 
-For now, the CLI is supported only from a source checkout. On Apple Silicon, Linux x86-64, or Linux ARM64 (including WSL), start with Git, Bash, curl, and CA certificates.
+For now, run harness from source. The checkout supports Apple Silicon, Linux x86-64 and Linux ARM64, including WSL.
 
 ```sh
 git clone https://github.com/Stonelinks/harness.git
 cd harness
 bin/bootstrap
-export PATH="$PWD/dist/bin:$PATH"
-harness tiers
+bin/harness tiers
 ```
 
-Bootstrap installs the locked Go and Bun toolchain and builds the CLI, ACP adapters, test MCP server, and SSH payloads. Install and sign in to the providers you use. To update, run `git pull --ff-only` and `bin/bootstrap` again. Add the checkout’s absolute `dist/bin` path to your shell profile to use it from any directory.
+Bootstrap verifies a pinned mise executable, installs the locked development tools and builds the CLI, ACP adapters and SSH payloads. Install and sign in to the providers you use. Run `source env.sh` to use the checkout’s commands in your shell, or add its absolute `dist/bin` path to your shell profile. To update, run `git pull --ff-only` and `bin/bootstrap` again.
 
 ## Use the CLI
 
@@ -24,13 +23,16 @@ harness resolve codex hard
 harness --safe codex medium "Explain the tests in this checkout."
 harness --safe --tui claude easy
 harness check --harness codex --tier easy
+harness check --tools --manifest ./tools.json --harness codex
 harness history "tests"
 harness resume --safe SESSION_ID
 ```
 
 Use `--safe` for the provider's normal permission and sandbox settings. The CLI's default run mode enables provider permission bypass and trusts the working directory. Claude's interactive mode can save that trust in its user configuration. The Go API exposes permission controls to its caller.
 
-For remote delegation, set up a machine accessible over SSH, then give the turn a working directory on that machine. Setup installs missing CLIs, starts a loopback daemon, and walks through provider sign-in. Kimi setup copies the local provider configuration to the isolated remote home. Use `--use-home` to run with the remote account's existing CLIs and logins. A delegation upgrades an outdated daemon after its active turns finish.
+Supply your own MCP servers and expected skills in the tool check manifest. For example, `{"servers":{"docs":{"url":"http://localhost:8000/mcp"}}}` checks an HTTP MCP server you run locally.
+
+For remote delegation, set up a machine accessible over SSH, then give the turn a working directory on that machine. Setup installs missing CLIs under `~/.harness`, starts a loopback daemon, and walks through provider sign-in. Kimi setup copies the local provider configuration to the isolated remote home. Use `--use-home` to run with the remote account's existing CLIs and logins. A delegation upgrades an outdated daemon after its active turns finish.
 
 ```sh
 harness remote setup my-host
@@ -42,7 +44,7 @@ harness remote stop my-host
 
 For local delegation, run `harness serve` in a terminal and use `harness delegate` from another. Run `harness --help` for the full command list.
 
-The CLI keeps session history, unredacted transcripts, and remembered SSH destinations in `~/.local/share/team2/harness/history.db`. Upgrading preserves existing sessions and the `~/.team2-harness` installation on each remote. Native resume uses the provider's original transcript and working directory. CLI memory delivery targets a local Hindsight service. The root Go package leaves history and memory delivery to the importing application.
+The CLI stores session history, unredacted transcripts and remembered SSH destinations in `~/.local/share/harness/history.db`. Native resume uses the provider's original transcript and working directory. CLI memory delivery targets a local Hindsight service.
 
 ## Use the Go module
 
@@ -79,8 +81,14 @@ func main() {
 }
 ```
 
-To match a CLI checkout, use its Git commit hash in place of `main`. Go records the resolved version in `go.mod`. Registry lookups work offline. To run an ACP turn, put the provider executable on PATH. Claude and Codex also use the adapters in the checkout’s `dist/bin` directory. The request accepts a context through `ACPPrompt`, an `OnUpdate` callback for streaming, an `Approve` callback for permission requests, and an optional transport. The reply includes the provider's session ID.
+To pin a build, pass its Git commit hash in place of `main`. Go records the resolved version in `go.mod`. Registry lookups work offline. To run a turn, put the provider executable on PATH. Claude and Codex also use the adapters in the checkout’s `dist/bin` directory. `ACPPrompt` streams updates through `OnUpdate` and returns the provider's session ID in `reply.Session`. Permission requests are denied by default. Set `Approve` to apply the calling application's policy.
+
+For applications that launch agents inside their own sandbox, import `github.com/Stonelinks/harness/acp`. Use `StartProcess` with the configured `*exec.Cmd`, connect its standard streams with `NewConn` and `Serve`, then call `Initialize` and `Open`. The returned session supports prompts, steering, cancellation, mode and model selection, and close. Pass a native session ID to `Open` to resume. The caller supplies the permission and notification handlers and decides when to save a native ID, retry a turn or start a new session. Both Go packages can run directly inside an application without starting a daemon or opening the CLI database.
 
 ## Development
 
-Run `go test -race ./...` for the offline suite. Run `scripts/generate --check` to verify the protobuf and SQLite bindings with protoc and sqlc installed. To exercise signed-in providers, put the checkout’s `dist/bin` and provider CLIs on PATH and run `scripts/check-live`. Run `scripts/check-remote dist/bin/harness` to verify provisioning and in-flight daemon upgrades in Docker.
+After `bin/bootstrap`, run `source env.sh` or enable direnv in the checkout. Setup installs the pinned Ponytail coding rules for contributors. Run `mise tasks` to list the available tasks.
+
+- `mise run check` runs setup, generated-code checks, linters, Go race tests, clean Linux bootstrap, SSH provisioning and upgrades, and signed-in provider tests. The full check needs Docker, tmux, network access and provider logins. The live tests spend provider turns.
+- `mise run test-go` runs the Go tests and test fixtures. `mise run generate --check` compares the committed protobuf and SQLite bindings against their sources.
+- `mise run test-live` checks sessions and delegation. `mise run check-tools` exercises model selection and a temporary MCP fixture across the providers. Fixture servers and skills are built or installed only for their tests.
