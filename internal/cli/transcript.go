@@ -267,6 +267,11 @@ func (r *sessionLaunch) capture(db *sql.DB, root string) error {
 	if err := r.save(db, path, events[r.skipNative:], raw); err != nil {
 		return err
 	}
+	if r.callback != nil {
+		if err := r.sendChanges(path, events, raw); err != nil {
+			return err
+		}
+	}
 	r.Path, r.readAt = path, modified
 	return nil
 }

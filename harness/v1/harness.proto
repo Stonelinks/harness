@@ -17,7 +17,7 @@ message Session {
   string path = 9;
   int64 updated = 10;
   optional string parent_session_id = 11;
-  string host = 12; // ssh destination of a delegation; empty for this machine
+  string host = 12; // SSH destination, empty for this machine
 }
 
 message Invocation {
@@ -43,6 +43,27 @@ message TraceEvent {
   int64 seq = 3;
   bytes payload = 4;
 }
+
+// One reverse SSH forward per invocation. Open must succeed before launch.
+service Native {
+  rpc Open(NativeStart) returns (NativeAck);
+  rpc Sync(NativeSnapshot) returns (NativeAck);
+}
+
+message NativeStart {
+  Session session = 1;
+  bool tui = 2;
+}
+
+message NativeSnapshot {
+  string session = 1;
+  string native = 2;
+  string path = 3;
+  repeated Event events = 4;
+  repeated TraceEvent traces = 5;
+}
+
+message NativeAck {}
 
 service Delegation {
   rpc Run(stream RunRequest) returns (stream RunResponse);

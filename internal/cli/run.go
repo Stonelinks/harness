@@ -21,11 +21,7 @@ func Run(c *Cmd, tui bool) (code int, err error) {
 	}
 	record := *c.record
 	record.Session = proto.CloneOf(c.record.Session)
-	kind := "run"
-	if tui {
-		kind = "tui"
-	}
-	db, err := record.open(c.Dir, kind)
+	db, err := record.open(c.Dir, record.nativeKind(tui))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "harness: history:", err)
 		return runLocal(c, tui, nil, nil)
@@ -34,6 +30,16 @@ func Run(c *Cmd, tui bool) (code int, err error) {
 	defer func() { _ = db.Close() }()
 	defer func() { record.finishNative(db, code, err) }()
 	return runLocal(c, tui, &record, db)
+}
+
+func (r *sessionLaunch) nativeKind(tui bool) string {
+	if r.resumed {
+		return "resume"
+	}
+	if tui {
+		return "tui"
+	}
+	return "run"
 }
 
 func (r *sessionLaunch) finishNative(db *sql.DB, code int, err error) {
@@ -60,8 +66,9 @@ func runLocal(c *Cmd, tui bool, record *sessionLaunch, db *sql.DB) (int, error) 
 	if c.record != nil {
 		obs.Prepare = func(cmd *exec.Cmd) {
 			cmd.Env = append(cmd.Environ(), sessionEnv+"="+obs.SessionID)
-			if record != nil && record.Provider == harness.Claude && !record.resumed {
-				cmd.Args = record.claudeArgs(cmd.Args)
+			if record != nil && record.presetClaudeID() {
+				record.Native = record.Id
+				cmd.Args = append([]string{cmd.Args[0], "--session-id", record.Native}, cmd.Args[1:]...)
 			}
 		}
 	}

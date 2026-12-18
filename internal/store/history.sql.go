@@ -56,6 +56,17 @@ func (q *Queries) GetACPResume(ctx context.Context, session string) (AcpResume, 
 	return i, err
 }
 
+const isNative = `-- name: IsNative :one
+SELECT EXISTS(SELECT 1 FROM invocations WHERE session = ? AND kind IN ('run', 'tui', 'resume'))
+`
+
+func (q *Queries) IsNative(ctx context.Context, session string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, isNative, session)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const nextSeqs = `-- name: NextSeqs :one
 SELECT
     CAST((SELECT COALESCE(MAX(seq) + 1, 0) FROM events WHERE events.session = ?1) AS INTEGER) AS event,
@@ -75,9 +86,9 @@ func (q *Queries) NextSeqs(ctx context.Context, session string) (NextSeqsRow, er
 }
 
 const searchSessions = `-- name: SearchSessions :many
-SELECT id, provider, dir AS directory, title, updated, excerpt AS "match"
+SELECT id, provider, host, dir AS directory, title, updated, excerpt AS "match"
 FROM (
-    SELECT s.id, s.provider, s.dir, s.title, s.updated, CAST(COALESCE((
+    SELECT s.id, s.provider, s.host, s.dir, s.title, s.updated, CAST(COALESCE((
         SELECT substr(body, max(1, instr(lower(body), lower(?1)) - 30), 140)
         FROM events
         WHERE session = s.id AND ?1 <> '' AND instr(lower(body), lower(?1)) > 0
@@ -85,13 +96,14 @@ FROM (
     ), '') AS TEXT) AS excerpt
     FROM sessions AS s
 ) AS history
-WHERE instr(lower(title || ' ' || dir || ' ' || provider), lower(?1)) > 0 OR excerpt <> ''
+WHERE instr(lower(title || ' ' || dir || ' ' || provider || ' ' || host), lower(?1)) > 0 OR excerpt <> ''
 ORDER BY updated DESC, id
 `
 
 type SearchSessionsRow struct {
 	ID        string `json:"id"`
 	Provider  string `json:"provider"`
+	Host      string `json:"host"`
 	Directory string `json:"directory"`
 	Title     string `json:"title"`
 	Updated   int64  `json:"updated"`
@@ -110,6 +122,7 @@ func (q *Queries) SearchSessions(ctx context.Context, term string) ([]SearchSess
 		if err := rows.Scan(
 			&i.ID,
 			&i.Provider,
+			&i.Host,
 			&i.Directory,
 			&i.Title,
 			&i.Updated,

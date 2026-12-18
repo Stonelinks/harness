@@ -24,6 +24,9 @@ type sessionLaunch struct {
 	extra      []string
 	readAt     time.Time
 	resumed    bool
+	callback   pb.NativeClient
+	sent       nativePrefix
+	captureErr error
 	// An ACP prefix can have different message boundaries from the native file.
 	skipNative, firstSeq int64
 }
@@ -81,7 +84,14 @@ func savedSession(ctx context.Context, queries *store.Queries, id string, safe b
 		return nil, err
 	}
 	if s.Native == "" {
-		return nil, fmt.Errorf("session %s has no provider conversation to continue", id)
+		// A disconnected helper may have bound the provider ID only on the destination.
+		native, err := queries.IsNative(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if s.Host == "" || native == 0 {
+			return nil, fmt.Errorf("session %s has no provider conversation to continue", id)
+		}
 	}
 	s.Yolo = s.Yolo && !safe
 	s.Updated = time.Now().UnixMilli()
@@ -140,10 +150,14 @@ func Resume(id, prompt string, safe bool) (code int, err error) {
 			record = nil
 		}
 	}
-	if _, err = os.Stat(r.Path); err != nil {
+	return r.resumeNative(prompt, record, db)
+}
+
+func (r *sessionLaunch) resumeNative(prompt string, record *sessionLaunch, db *sql.DB) (int, error) {
+	if _, err := os.Stat(r.Path); err != nil {
 		return 1, fmt.Errorf("native conversation: %w", err)
 	}
-	if _, err = os.Stat(r.Dir); err != nil {
+	if _, err := os.Stat(r.Dir); err != nil {
 		return 1, fmt.Errorf("session directory: %w", err)
 	}
 	flag := map[string]string{harness.Claude: "--resume", harness.Codex: "resume", harness.Kimi: "--session", harness.Antigravity: "--conversation"}[r.Provider]
@@ -239,7 +253,9 @@ func finishInvocation(db *sql.DB, id int64, outcome string, code *int64) {
 func (r *sessionLaunch) follow(db *sql.DB, root string, process *os.Process, started time.Time) func() {
 	stop := make(chan struct{})
 	done := make(chan struct{})
-	finishUpload := FromEnv().backgroundUploads(db)
+	config := FromEnv()
+	config.Upload = config.Upload && r.callback == nil
+	finishUpload := config.backgroundUploads(db)
 	go func() {
 		defer close(done)
 		delay := 200 * time.Millisecond
@@ -249,6 +265,12 @@ func (r *sessionLaunch) follow(db *sql.DB, root string, process *os.Process, sta
 				// Wait may have reaped the child while we were reading its descriptors.
 				if id != "" && process.Signal(syscall.Signal(0)) == nil {
 					r.Native = id
+					if r.callback != nil {
+						// Preserve ownership even if the connection drops before the first write.
+						if err := store.New(db).SetSessionNativeID(context.Background(), r.Session); err != nil {
+							fmt.Fprintln(os.Stderr, "harness: history:", err)
+						}
+					}
 				}
 			}
 			_ = r.capture(db, root) // transient reads retry while the provider is writing
@@ -263,6 +285,7 @@ func (r *sessionLaunch) follow(db *sql.DB, root string, process *os.Process, sta
 				// The process has exited. Only use an identity established while it ran.
 				r.readAt = time.Time{}
 				if err := r.capture(db, root); err != nil {
+					r.captureErr = err
 					fmt.Fprintln(os.Stderr, "harness: history:", err)
 				} else if r.Path == "" {
 					fmt.Fprintln(os.Stderr, "harness: native conversation record unavailable for", r.Id)

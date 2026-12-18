@@ -51,17 +51,19 @@ func providerHome(provider string, env []string) string {
 	return override
 }
 
-func (r *sessionLaunch) claudeArgs(argv []string) []string {
+func (r *sessionLaunch) presetClaudeID() bool {
+	if r.Provider != harness.Claude || r.resumed {
+		return false
+	}
 	// Leave explicit session selection to Claude, including its resume picker.
 	for _, arg := range r.extra {
 		key, _, _ := strings.Cut(arg, "=")
 		switch key {
 		case "--session-id", "--resume", "-r", "--continue", "-c", "--fork-session", "--from-pr", "--teleport", "--no-session-persistence":
-			return argv
+			return false
 		}
 	}
-	r.Native = r.Id
-	return append([]string{argv[0], "--session-id", r.Native}, argv[1:]...)
+	return true
 }
 
 func validNativeID(provider, id string) bool {

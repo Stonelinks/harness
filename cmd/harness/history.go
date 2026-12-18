@@ -32,8 +32,18 @@ func continueSession(id, prompt string, safe, viaDelegate bool, stdout, stderr i
 		return delegateOut(target{session: session}, "", "", prompt, session.Yolo, stdout, stderr)
 	}
 	if session.Host != "" {
+		native, err := cli.IsNative(id)
+		if err != nil {
+			return err
+		}
+		if native {
+			f := execFlags{on: session.Host, yolo: session.Yolo}
+			if prompt != "" {
+				f.rest = []string{prompt}
+			}
+			return nativeSSH(f, session, prompt == "", stdout, stderr)
+		}
 		if prompt == "" {
-			// shortcut: remote native resume lands in milestone 6.
 			return fmt.Errorf("session %s ran on %s: continue it there with a prompt: harness --continue %s \"prompt\"", id, session.Host, id)
 		}
 		return delegateOut(target{session: session}, "", "", prompt, session.Yolo, stdout, stderr)
@@ -63,8 +73,15 @@ func printable(s string) string {
 		return r
 	}, s)
 }
+func historyLocation(s cli.Session) string {
+	if s.Host != "" {
+		return s.Host + " " + s.Directory
+	}
+	return s.Directory
+}
+
 func historyRow(s cli.Session) string {
-	line := fmt.Sprintf("%s  %s  %-11s  %s  %s", s.ID, time.UnixMilli(s.Updated).Local().Format("Jan 02 15:04"), s.Provider, s.Title, s.Directory)
+	line := fmt.Sprintf("%s  %s  %-11s  %s  %s", s.ID, time.UnixMilli(s.Updated).Local().Format("Jan 02 15:04"), s.Provider, s.Title, historyLocation(s))
 	if s.Match != "" {
 		line += "  · " + s.Match
 	}
@@ -130,7 +147,7 @@ func pickHistory(fd int, out io.Writer, q string, rows []cli.Session) (string, e
 		if len(rows) == 0 {
 			sayf(out, "No matching sessions.")
 		} else {
-			sayf(out, "\r\n%s\r\n%s", printable(rows[pos].Directory), printable(rows[pos].Match))
+			sayf(out, "\r\n%s\r\n%s", printable(historyLocation(rows[pos])), printable(rows[pos].Match))
 		}
 		key, _, err := reader.ReadRune()
 		if errors.Is(err, io.EOF) {

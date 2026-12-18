@@ -432,10 +432,10 @@ func cmdRun(args []string, stdout, stderr io.Writer) error {
 	if f.on != "" {
 		return runRemote(f, stdout, stderr)
 	}
-	return runHere(f, false, stdout, stderr)
+	return runHere(f, "", "", stdout, stderr)
 }
 
-func runHere(f execFlags, remote bool, stdout, stderr io.Writer) error {
+func runHere(f execFlags, id, path string, stdout, stderr io.Writer) error {
 	dir, err := resolveLocalDir(f.dir)
 	if err != nil {
 		return err
@@ -449,7 +449,7 @@ func runHere(f execFlags, remote bool, stdout, stderr io.Writer) error {
 		return err
 	}
 	tui := f.tui || t.prompt == ""
-	if remote && tui != term.IsTerminal(int(os.Stdin.Fd())) {
+	if id != "" && tui != term.IsTerminal(int(os.Stdin.Fd())) {
 		return usageErr("remote provider selection disagrees with SSH terminal mode")
 	}
 	if err := prepare(context.Background()); err != nil {
@@ -505,8 +505,13 @@ func runHere(f execFlags, remote bool, stdout, stderr io.Writer) error {
 	for _, note := range c.Notes {
 		sayln(stderr, "harness:", note)
 	}
-	code, err := cli.Run(c, tui)
-	saySession(stderr, c.SessionID())
+	var code int
+	if id != "" {
+		code, err = cli.RunNativeCallback(c, tui, id, path)
+	} else {
+		code, err = cli.Run(c, tui)
+		saySession(stderr, c.SessionID())
+	}
 	if err != nil {
 		return err
 	}

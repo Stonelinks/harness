@@ -12,10 +12,13 @@ SELECT CAST(json_object(
     ) AS transcript))
 ) AS TEXT) AS detail FROM sessions AS s WHERE s.id = ?;
 
+-- name: IsNative :one
+SELECT EXISTS(SELECT 1 FROM invocations WHERE session = ? AND kind IN ('run', 'tui', 'resume'));
+
 -- name: SearchSessions :many
-SELECT id, provider, dir AS directory, title, updated, excerpt AS "match"
+SELECT id, provider, host, dir AS directory, title, updated, excerpt AS "match"
 FROM (
-    SELECT s.id, s.provider, s.dir, s.title, s.updated, CAST(COALESCE((
+    SELECT s.id, s.provider, s.host, s.dir, s.title, s.updated, CAST(COALESCE((
         SELECT substr(body, max(1, instr(lower(body), lower(sqlc.arg(term))) - 30), 140)
         FROM events
         WHERE session = s.id AND sqlc.arg(term) <> '' AND instr(lower(body), lower(sqlc.arg(term))) > 0
@@ -23,7 +26,7 @@ FROM (
     ), '') AS TEXT) AS excerpt
     FROM sessions AS s
 ) AS history
-WHERE instr(lower(title || ' ' || dir || ' ' || provider), lower(sqlc.arg(term))) > 0 OR excerpt <> ''
+WHERE instr(lower(title || ' ' || dir || ' ' || provider || ' ' || host), lower(sqlc.arg(term))) > 0 OR excerpt <> ''
 ORDER BY updated DESC, id;
 
 -- name: AttachACPResume :exec

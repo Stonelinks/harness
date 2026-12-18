@@ -28,8 +28,8 @@ const (
 	// keeps running on this machine.
 	GRPCAddrEnv = "HARNESS_GRPC_ADDR"
 	sessionEnv  = "HARNESS_SESSION_ID"
-	// recallTurnEnv names the delegated turn this process runs in. Its memory
-	// is the caller's, reached through the daemon at HARNESS_GRPC_ADDR.
+	// A turn ID recalls through the daemon. A native helper appends @/socket
+	// so a nested delegation replaces the whole route with its own turn ID.
 	recallTurnEnv    = "HARNESS_RECALL_TURN"
 	delegateDepthEnv = "HARNESS_DELEGATE_DEPTH"
 	maxDelegateDepth = 3
@@ -155,6 +155,9 @@ func ToolsMCP(yolo bool) map[string]harness.Server {
 		if value := os.Getenv(name); value != "" {
 			env[name] = value
 		}
+	}
+	if strings.Contains(env[recallTurnEnv], "@") {
+		env[MemoryBankEnv] = "off"
 	}
 	// The delegate tool starts this machine's daemon itself. One named by the
 	// environment is someone else's to run, and is offered only while it serves.

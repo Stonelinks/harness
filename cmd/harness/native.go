@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Stonelinks/harness"
+	pb "github.com/Stonelinks/harness/harness/v1"
 	"github.com/Stonelinks/harness/internal/cli"
 	"github.com/Stonelinks/harness/internal/sshremote"
 	"golang.org/x/term"
@@ -65,19 +67,35 @@ func runRemote(f execFlags, stdout, stderr io.Writer) error {
 		to := target{on: f.on, dir: f.dir, sshArgs: cli.SavedSSHArgs(f.on)}
 		return delegateOut(to, t.harness, t.pin, t.prompt, f.yolo, stdout, stderr)
 	}
+	return nativeSSH(f, nil, tui, stdout, stderr)
+}
+
+func nativeSSH(f execFlags, saved *pb.Session, tui bool, stdout, stderr io.Writer) error {
 	if err := prepare(context.Background()); err != nil {
 		return err
 	}
-	sshFlags := nativeSSHFlags(tui)
-	helperArgs := nativeHelperArgs(f)
-	target := sshremote.Target{Host: f.on, Args: cli.SavedSSHArgs(f.on), Out: stderr}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	cmd, err := target.Helper(ctx, helperArgs, sshFlags...)
+	id, path, flags, finish, err := cli.NativeCallback(f.on, saved, f.yolo)
 	if err != nil {
 		return err
 	}
+	sshFlags := append(nativeSSHFlags(tui), flags...)
+	args := nativeHelperArgs(f)
+	helperArgs := []string{args[0], id, path}
+	if saved != nil {
+		helperArgs = append(helperArgs, "--continue", id)
+	}
+	helperArgs = append(helperArgs, args[1:]...)
+	target := sshremote.Target{Host: f.on, Args: cli.SavedSSHArgs(f.on), Out: stderr}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	ctx = sshremote.WithCallback(ctx, sshremote.Callback{Path: path})
+	cmd, err := target.Helper(ctx, helperArgs, sshFlags...)
+	if err != nil {
+		return finish(1, err)
+	}
+	saySession(stderr, id)
 	code, err := runSSH(cmd, tui, os.Stdin, stdout, stderr)
+	err = finish(code, err)
 	if err != nil {
 		return err
 	}
@@ -111,11 +129,16 @@ func runSSH(cmd *exec.Cmd, tui bool, stdin io.Reader, stdout, stderr io.Writer) 
 
 // cmdNative runs inside the SSH session, in the provisioned home.
 func cmdNative(args []string, stdout, stderr io.Writer) error {
-	f, err := parseExecFlags(args)
+	if len(args) < 2 {
+		return errors.New("missing native callback")
+	}
+	id, path := args[0], args[1]
+	defer sshremote.RemoveCallback(path)
+	f, err := parseExecFlags(args[2:])
 	if err != nil {
 		return err
 	}
-	if f.on != "" || f.continueID != "" {
+	if f.on != "" || (f.continueID != "" && (f.continueID != id || f.dir != "" || len(f.rest) > 1 || f.hasExtra || f.tui)) {
 		return usageErr(runUsage)
 	}
 	if err := os.Setenv(cli.MemoryBankEnv, "off"); err != nil {
@@ -123,7 +146,23 @@ func cmdNative(args []string, stdout, stderr io.Writer) error {
 	}
 	cli.UseProvisionedDaemon()
 	watchDisconnect()
-	return runHere(f, true, stdout, stderr)
+	if err := cli.UseNativeRecall(id, path); err != nil {
+		return err
+	}
+	if f.continueID != "" {
+		syncSkill()
+		ensureDaemon(stderr)
+		var prompt string
+		if len(f.rest) > 0 {
+			prompt = f.rest[0]
+		}
+		code, err := cli.ResumeNativeCallback(&pb.Session{Id: id, Yolo: f.yolo}, prompt, path)
+		if err == nil && code != 0 {
+			return &exit{code: code}
+		}
+		return err
+	}
+	return runHere(f, id, path, stdout, stderr)
 }
 
 // OpenSSH owns the terminal. For a one-shot command its stdin stays open

@@ -164,7 +164,7 @@ func TestRunRemoteCustomAgentRoutesToDelegate(t *testing.T) {
 // and verifies the provider child is terminated rather than orphaned.
 func TestOneShotDisconnectKillsProvider(t *testing.T) {
 	if os.Getenv("HARNESS_TEST_NATIVE_HELPER") == "1" {
-		err := cmdNative([]string{"claude", "easy", "wait"}, os.Stdout, os.Stderr)
+		err := cmdNative([]string{os.Getenv("TEST_ID"), os.Getenv("TEST_PATH"), "claude", "easy", "wait"}, os.Stdout, os.Stderr)
 		var e *exit
 		if errors.As(err, &e) {
 			os.Exit(e.code)
@@ -180,6 +180,15 @@ func TestOneShotDisconnectKillsProvider(t *testing.T) {
 	if err := os.MkdirAll(binDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("HOME", home)
+	t.Setenv(cli.MemoryBankEnv, "off")
+	id, remote, flags, finish, err := cli.NativeCallback("box", nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = finish(1, nil) }()
+	t.Setenv("TEST_ID", id)
+	t.Setenv("TEST_PATH", strings.TrimPrefix(flags[len(flags)-1], remote+":"))
 	pidFile := filepath.Join(home, "provider.pid")
 	claude := "#!/bin/sh\nsleep 30 & echo $! > " + strconv.Quote(pidFile) + "\nwait\n"
 	if err := os.WriteFile(filepath.Join(binDir, "claude"), []byte(claude), 0o700); err != nil { //nolint:gosec // test script

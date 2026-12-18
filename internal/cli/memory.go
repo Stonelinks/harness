@@ -83,12 +83,17 @@ func (c Config) Search(ctx context.Context, query string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	if turn := os.Getenv(recallTurnEnv); turn != "" {
-		conn, err := dialDaemon(grpcAddr())
+		id, path, native := strings.Cut(turn, "@")
+		addr := grpcAddr()
+		if native {
+			addr = "unix:" + path
+		}
+		conn, err := dialDaemon(addr)
 		if err != nil {
 			return "", err
 		}
 		defer func() { _ = conn.Close() }()
-		reply, err := pb.NewDelegationClient(conn).Recall(ctx, &pb.RecallRequest{Session: turn, Query: query})
+		reply, err := pb.NewDelegationClient(conn).Recall(ctx, &pb.RecallRequest{Session: id, Query: query})
 		return reply.GetText(), err
 	}
 	if !c.Recall {
