@@ -13,7 +13,15 @@ bin/bootstrap
 bin/harness tiers
 ```
 
-Bootstrap verifies a pinned mise executable, installs the locked development tools and builds the CLI, ACP adapters and SSH payloads. Install and sign in to the providers you use. Run `source env.sh` to use the checkout’s commands in your shell, or add its absolute `dist/bin` path to your shell profile. To update, run `git pull --ff-only` and `bin/bootstrap` again.
+Bootstrap verifies a pinned mise executable, installs the locked development tools and builds the CLI, ACP adapters and SSH payloads. Install and sign in to the providers you use. Run `source env.sh` to use the checkout’s commands in your shell, or add its absolute `dist/bin` path to your shell profile.
+
+### Updating
+
+Run `harness update --check` for a fresh check or `harness update` to fast-forward and rebuild the CLI, adapters and SSH payloads. For a build that predates this command, run `git pull --ff-only` and `bin/bootstrap` once from a clean main checkout.
+
+The updater uses the checkout that supplied the executable, even when you run it from another project. It requires a clean `main`, stops for Git operations in progress and refuses to overwrite ignored files or discard local commits. If the build fails after a fast-forward, the checkout stays at the new commit and the previous binary stays active. Run `harness update` again to retry.
+
+In a terminal, a clean source build on `main` checks its embedded commit against `origin/main` at most once every five minutes and prints the update command on stderr. Offline checks fail quietly. Set `HARNESS_NO_UPDATE_CHECK=1` to opt out. The Go library, CI, pinned detached checkouts, MCP server and daemon skip automatic checks.
 
 ## Use the CLI
 

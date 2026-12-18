@@ -37,7 +37,7 @@ func TestGuide(t *testing.T) {
 	}
 
 	// The hand-written part may name only commands and tools that exist.
-	commands := append([]string{"history", "resume", "tiers", "resolve", "run", "serve", "delegate", "remote", "check", "mcp", "skill"}, harness.Embedded().IDs()...)
+	commands := append([]string{"history", "resume", "tiers", "resolve", "run", "serve", "delegate", "remote", "check", "mcp", "skill", "update"}, harness.Embedded().IDs()...)
 	for _, m := range regexp.MustCompile("`harness ([a-z-]+)").FindAllStringSubmatch(guidePatterns, -1) {
 		if !slices.Contains(commands, m[1]) {
 			t.Errorf("guide.md names `harness %s`, which is not a command", m[1])

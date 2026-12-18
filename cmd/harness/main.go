@@ -27,6 +27,7 @@ import (
 const usage = `harness - one command for every agent CLI, at one tier ladder (easy/medium/hard/max).
 
   harness --version                                print the installed version
+  harness update [--check]                      fast-forward a clean main checkout and rebuild, or only check for an update
   harness history [query]                        search sessions by host, directory or text and select one to resume
   harness history --session <id>                 show delegation links, invocations, and the transcript as JSON
   harness resume [--safe] <id>                     reopen a native conversation on its original machine
@@ -119,6 +120,9 @@ func usageErr(format string, args ...any) error {
 }
 
 func main() {
+	if term.IsTerminal(int(os.Stderr.Fd())) {
+		notifyUpdate(os.Args[1:], os.Stderr)
+	}
 	err := run(os.Args[1:], os.Stdout, os.Stderr)
 	var e *exit
 	switch {
@@ -140,6 +144,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 			return cmdNative(args[1:], stdout, stderr)
 		case "_acp":
 			return cmdACP(args[1:], os.Stdin, stdout)
+		case "update":
+			return cmdUpdate(args[1:], stdout, stderr)
 		case "--version":
 			version := "(devel)"
 			if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {

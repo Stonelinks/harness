@@ -21,7 +21,7 @@ _.path = ["dist/tools", "dist/bin"]
 
 [tasks.setup]
 description = "Install locked development tools, fetch Go modules and build the checkout"
-run = ["mise install --locked", "bun install --frozen-lockfile --ignore-scripts", "go mod download", "mise run build"]
+run = ["mise install --locked", "bun install --frozen-lockfile --ignore-scripts", "go mod download", "mise run ${HARNESS_FORCE_BUILD:+--force} build"]
 
 [tasks.generate]
 description = "Regenerate Go bindings for protobuf and SQL queries (pass --check to compare)"
