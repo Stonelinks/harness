@@ -51,7 +51,7 @@ func TestTiersAndResolve(t *testing.T) {
 	if err := run([]string{"tiers"}, &out, &errOut); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"(embedded)", "harness", "gpt-6.2-astra high", "Kimi K3.1 Pro low (=easy)"} {
+	for _, want := range []string{"(embedded)", "harness", "gpt-6.3-astra high", "Kimi K3.1 Pro low (=easy)"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("tiers lacks %q:\n%s", want, out.String())
 		}

@@ -81,7 +81,7 @@ func TestResolve(t *testing.T) {
 	}{
 		{"claude", "easy", Resolution{"claude", "easy", "claude-haiku-5-5", ""}, ""},
 		{"claude", "fable", Resolution{"claude", "max", "claude-fable-5-2", ""}, ""},
-		{"codex", "opus", Resolution{"codex", "hard", "gpt-6.2-astra", "high"}, ""},
+		{"codex", "opus", Resolution{"codex", "hard", "gpt-6.3-astra", "high"}, ""},
 		{"codex", "gpt-6-luna", Resolution{"codex", "", "gpt-6-luna", ""}, ""},
 		{"kimi", "medium", Resolution{"kimi", "medium", "", "low"}, ""},
 		{"agy", "max", Resolution{"antigravity", "max", "gemini-4-neon-xhigh", ""}, ""},

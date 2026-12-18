@@ -1,5 +1,5 @@
 {
-  "_revision": "ab4dd0b07cdf",
+  "_revision": "d52805c317f7",
   "harnesses": [
     {
       "id": "claude",
@@ -91,6 +91,18 @@
             "xhigh",
             "max"
           ]
+        },
+        {
+          "id": "gpt-6.3-astra",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra",
+            "persistent"
+          ]
         }
       ],
       "tiers": {
@@ -103,11 +115,11 @@
           "effort": "medium"
         },
         "hard": {
-          "model": "gpt-6.2-astra",
+          "model": "gpt-6.3-astra",
           "effort": "high"
         },
         "max": {
-          "model": "gpt-6.2-astra",
+          "model": "gpt-6.3-astra",
           "effort": "max"
         }
       }
