@@ -21,6 +21,7 @@ import (
 	pb "github.com/Stonelinks/harness/harness/v1"
 	"github.com/Stonelinks/harness/internal/cli"
 	"github.com/Stonelinks/harness/internal/sshremote"
+	"golang.org/x/term"
 )
 
 const usage = `harness - one command for every agent CLI, at one tier ladder (easy/medium/hard/max).
@@ -132,6 +133,8 @@ func main() {
 func run(args []string, stdout, stderr io.Writer) error {
 	if len(args) > 0 {
 		switch args[0] {
+		case "_native":
+			return cmdNative(args[1:], stdout, stderr)
 		case "_acp":
 			return cmdACP(args[1:], os.Stdin, stdout)
 		case "--version":
@@ -427,9 +430,12 @@ func cmdRun(args []string, stdout, stderr io.Writer) error {
 		return continueSession(f.continueID, prompt, !f.yolo, false, stdout, stderr)
 	}
 	if f.on != "" {
-		// shortcut: native remote execution lands in milestone 5.
-		return &exit{code: 1, msg: fmt.Sprintf("native remote runs on %s are not supported yet; use harness delegate --on %s", f.on, f.on)}
+		return runRemote(f, stdout, stderr)
 	}
+	return runHere(f, false, stdout, stderr)
+}
+
+func runHere(f execFlags, remote bool, stdout, stderr io.Writer) error {
 	dir, err := resolveLocalDir(f.dir)
 	if err != nil {
 		return err
@@ -443,6 +449,9 @@ func cmdRun(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	tui := f.tui || t.prompt == ""
+	if remote && tui != term.IsTerminal(int(os.Stdin.Fd())) {
+		return usageErr("remote provider selection disagrees with SSH terminal mode")
+	}
 	if err := prepare(context.Background()); err != nil {
 		return err
 	}

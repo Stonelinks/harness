@@ -505,3 +505,11 @@ func (r Remote) Setup(ctx context.Context, reg *harness.Registry, ids []string, 
 	}
 	return nil
 }
+
+// UseProvisionedDaemon lets a native helper delegate to the existing remote
+// daemon. If it is down, the normal local launch path starts one on demand.
+func UseProvisionedDaemon() {
+	if daemonServing(sshremote.DaemonAddr) {
+		_ = os.Setenv(GRPCAddrEnv, sshremote.DaemonAddr)
+	}
+}
