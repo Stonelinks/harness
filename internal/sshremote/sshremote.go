@@ -60,9 +60,10 @@ func Validate(dest string) error {
 
 // Target is a machine reached through OpenSSH.
 type Target struct {
-	Host string
-	Args []string
-	Out  io.Writer // provisioning progress and diagnostics, silent when nil
+	Host         string
+	Args         []string
+	Out          io.Writer // provisioning progress and diagnostics, silent when nil
+	BeforeHelper string    // trusted setup script run in the remote environment
 }
 
 // DaemonAddr is the remote daemon's loopback address.
@@ -105,6 +106,7 @@ func (t Target) Helper(ctx context.Context, args []string, flags ...string) (*ex
 	}
 	// Another client can upgrade the host between provisioning and Start.
 	var script strings.Builder
+	script.WriteString(t.BeforeHelper)
 	script.WriteString(Locked(`[ "$(cat "$R/harness.sha256")" = ` + Quote(sum) + ` ] || { echo "remote harness build changed" >&2; exit 1; };`))
 	script.WriteString(`exec "$B"`)
 	for _, arg := range args {

@@ -85,11 +85,11 @@ func nativeSSH(f execFlags, saved *pb.Session, tui bool, stdout, stderr io.Write
 		helperArgs = append(helperArgs, "--continue", id)
 	}
 	helperArgs = append(helperArgs, args[1:]...)
-	target := sshremote.Target{Host: f.on, Args: cli.SavedSSHArgs(f.on), Out: stderr}
+	target := cli.Remote{Dest: f.on, SSHArgs: cli.SavedSSHArgs(f.on), Out: stderr}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	ctx = sshremote.WithCallback(ctx, sshremote.Callback{Path: path})
-	cmd, err := target.Helper(ctx, helperArgs, sshFlags...)
+	cmd, err := target.NativeCommand(ctx, helperArgs, sshFlags)
 	if err != nil {
 		return finish(1, err)
 	}
@@ -144,8 +144,9 @@ func cmdNative(args []string, stdout, stderr io.Writer) error {
 	if err := os.Setenv(cli.MemoryBankEnv, "off"); err != nil {
 		return err
 	}
-	cli.UseProvisionedDaemon()
-	watchDisconnect()
+	if err := watchDisconnect(path); err != nil {
+		return err
+	}
 	if err := cli.UseNativeRecall(id, path); err != nil {
 		return err
 	}
@@ -167,18 +168,28 @@ func cmdNative(args []string, stdout, stderr io.Writer) error {
 
 // OpenSSH owns the terminal. For a one-shot command its stdin stays open
 // solely as a liveness signal. The helper exits immediately after the run.
-func watchDisconnect() {
+func watchDisconnect(path string) error {
+	tty := term.IsTerminal(int(os.Stdin.Fd()))
+	// A non-interactive shell can leave us in its own process group.
+	// Isolate the helper and all provider descendants before launching.
+	if !tty && syscall.Getpgrp() != os.Getpid() {
+		if err := syscall.Setpgid(0, 0); err != nil {
+			return err
+		}
+	}
 	lost := make(chan os.Signal, 1)
 	signal.Notify(lost, syscall.SIGHUP)
-	if !term.IsTerminal(int(os.Stdin.Fd())) {
+	if !tty {
 		go func() { _, _ = io.Copy(io.Discard, os.Stdin); lost <- syscall.SIGHUP }()
 	}
 	go func() {
 		<-lost
+		sshremote.RemoveCallback(path)
 		pid := os.Getpid()
 		if syscall.Getpgrp() == pid {
-			pid = -pid // OpenSSH gives the remote command its own process group.
+			pid = -pid
 		}
 		_ = syscall.Kill(pid, syscall.SIGTERM)
 	}()
+	return nil
 }

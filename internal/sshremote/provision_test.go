@@ -2,6 +2,7 @@ package sshremote
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"os"
 	"path/filepath"
@@ -96,8 +97,12 @@ printf '%s\n' "$HOME" "$PWD" "$@"
 		t.Error("ran the wrong build")
 	}
 	write("tar", "#!/bin/sh\nexit 1\n")
-	if _, err := target.Helper(t.Context(), nil); err == nil {
+	socket := "/tmp/harness-" + rand.Text() + "/callback.sock"
+	if _, err := target.Helper(WithCallback(t.Context(), Callback{Path: socket}), nil); err == nil {
 		t.Error("ignored failed upload")
+	}
+	if _, err := os.Stat(filepath.Dir(socket)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("callback directory survived failed upload: %v", err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()

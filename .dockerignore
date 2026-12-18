@@ -13,6 +13,8 @@
 !*.go
 !acp/
 !acp/**
+!history/
+!history/**
 !cmd/
 !cmd/**
 !internal/

@@ -48,7 +48,8 @@ func TestCallbackRecallsOnlyItsTurn(t *testing.T) {
 }
 
 func TestRemoteTurnNeedsAbsoluteDir(t *testing.T) {
-	for _, via := range []harness.Transport{harness.SSH{Host: "box"}, &harness.SSH{Host: "box"}} {
+	type wrapper struct{ harness.SSH }
+	for _, via := range []harness.Transport{wrapper{harness.SSH{Host: "box"}}, harness.SSH{Host: "box"}, &harness.SSH{Host: "box"}} {
 		if _, _, err := (Config{}).ACPPrompt(t.Context(), harness.ACPRequest{Via: via, Harness: "codex", Dir: "project"}); err == nil || !strings.Contains(err.Error(), "absolute") {
 			t.Errorf("%T: %v", via, err)
 		}

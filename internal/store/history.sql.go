@@ -67,6 +67,32 @@ func (q *Queries) IsNative(ctx context.Context, session string) (int64, error) {
 	return column_1, err
 }
 
+const nativeTruncated = `-- name: NativeTruncated :one
+SELECT CAST(
+    EXISTS(SELECT 1 FROM events WHERE events.session = ?1 AND events.seq >= ?2)
+    OR EXISTS(SELECT 1 FROM trace_events WHERE trace_events.session = ?1 AND source = ?3 AND trace_events.seq > ?4)
+    AS INTEGER) AS truncated
+`
+
+type NativeTruncatedParams struct {
+	Session    string `json:"session"`
+	EventCount int64  `json:"event_count"`
+	Source     string `json:"source"`
+	LastTrace  int64  `json:"last_trace"`
+}
+
+func (q *Queries) NativeTruncated(ctx context.Context, arg NativeTruncatedParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, nativeTruncated,
+		arg.Session,
+		arg.EventCount,
+		arg.Source,
+		arg.LastTrace,
+	)
+	var truncated int64
+	err := row.Scan(&truncated)
+	return truncated, err
+}
+
 const nextSeqs = `-- name: NextSeqs :one
 SELECT
     CAST((SELECT COALESCE(MAX(seq) + 1, 0) FROM events WHERE events.session = ?1) AS INTEGER) AS event,

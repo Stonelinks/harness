@@ -114,6 +114,9 @@ func remoteTurn(ctx context.Context, addr string, start *pb.Start, approve func(
 			answer := &pb.RecallAnswer{Id: v.Recall.Id}
 			if answer.Text, err = Recall(ctx, v.Recall.Query); err != nil {
 				failure := err.Error()
+				if start.Session.Host != "" {
+					failure = "caller recall unavailable"
+				}
 				answer.Error = &failure
 			}
 			if err := stream.Send(&pb.RunRequest{Value: &pb.RunRequest_Recalled{Recalled: answer}}); err != nil && !errors.Is(err, io.EOF) {

@@ -99,6 +99,16 @@ echo '{"type":"user","message":{"role":"user","content":"'"$text"'"}}' >> "$CLAU
 			t.Fatalf("uploads: %s", uploaded)
 		}
 	}
+	// A partial rewrite must never splice an old tail onto a new prefix.
+	write(t, saved.Path, `{"type":"user","message":{"role":"user","content":"replacement"}}`)
+	_, socket, finish = nativeForward(t, saved, saved.Yolo)
+	code, err = ResumeNativeCallback(saved, "third", socket)
+	if err = finish(code, err); err == nil || !strings.Contains(err.Error(), "shorter") {
+		t.Fatalf("accepted truncated transcript: %v", err)
+	}
+	if got := sessionDetail(t, id).Transcript; len(got) != 3 || got[0].Body != "first" {
+		t.Fatalf("rewrote history: %v", got)
+	}
 }
 
 func TestNativeCallbackDisconnect(t *testing.T) {

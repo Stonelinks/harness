@@ -72,7 +72,7 @@ func openACPSession(ctx context.Context, opts ACPSessionOptions, observer *ACPOb
 	if s, ok := opts.Via.(*SSH); ok && s == nil {
 		return nil, errors.New("nil SSH transport")
 	}
-	if remote(opts.Via) && !filepath.IsAbs(opts.Dir) {
+	if _, remote := opts.Via.(interface{ SSHHost() string }); remote && !filepath.IsAbs(opts.Dir) {
 		return nil, fmt.Errorf("a remote session needs an absolute directory, not %q", opts.Dir)
 	}
 	opts.Dir, err = filepath.Abs(opts.Dir)

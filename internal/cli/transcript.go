@@ -284,6 +284,23 @@ func (r *sessionLaunch) save(db *sql.DB, path string, events transcript, raw []*
 	}
 	defer func() { _ = tx.Rollback() }()
 	queries := store.New(tx)
+	if r.callback != nil {
+		// A provider can truncate a file while rewriting it. Retry the next
+		// read without changing either copy of the last complete transcript.
+		last := int64(-1)
+		if len(raw) != 0 {
+			last = raw[len(raw)-1].Seq
+		}
+		short, err := queries.NativeTruncated(ctx, store.NativeTruncatedParams{
+			Session: r.Id, EventCount: int64(len(events)), Source: path, LastTrace: last,
+		})
+		if err != nil {
+			return err
+		}
+		if short != 0 {
+			return errors.New("native transcript shorter than the last recorded snapshot")
+		}
+	}
 	changed := path != r.Path
 	if changed {
 		if err := queries.SetSessionTranscript(ctx, &pb.Session{Id: r.Id, Native: r.Native, Path: path}); err != nil {

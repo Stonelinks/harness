@@ -126,6 +126,15 @@ func delegate(ctx context.Context, to target, harnessID, pin, prompt string, yol
 		}
 	}
 	if session != nil {
+		if session.Host != "" {
+			native, err := cli.IsNative(session.Id)
+			if err != nil {
+				return "", err
+			}
+			if native {
+				return "", fmt.Errorf("use harness --continue %s to continue this native session", session.Id)
+			}
+		}
 		to.on, to.sshArgs, harnessID = session.Host, cli.SavedSSHArgs(session.Host), session.Provider
 	} else {
 		reg, _, err := harness.Load(harness.LoadOptions{})
@@ -249,7 +258,7 @@ func installMCP(stderr io.Writer) error {
 // cmdMCP is a stdio MCP server for the agent CLIs. Its tools are recall and,
 // unless --no-delegate says no daemon takes turns, delegate.
 func cmdMCP(args []string, in io.Reader, out io.Writer) error {
-	yolo, delegates := !slices.Contains(args, "--safe"), !slices.Contains(args, "--no-delegate")
+	yolo, delegates := os.Getenv(cli.SafeMCPEnv) != "1" && !slices.Contains(args, "--safe"), !slices.Contains(args, "--no-delegate")
 	r := bufio.NewReaderSize(in, 1<<20)
 	enc := json.NewEncoder(out)
 	for {

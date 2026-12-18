@@ -41,14 +41,18 @@ func (c Config) ACPPrompt(ctx context.Context, req harness.ACPRequest) (string, 
 }
 
 func (c Config) acpPrompt(ctx context.Context, req harness.ACPRequest, recall bool) (string, harness.ACPReply, error) {
-	host, remote := sshHost(req.Via)
-	if remote {
+	var host string
+	if ssh, remote := req.Via.(interface{ SSHHost() string }); remote {
+		if s, ok := req.Via.(*harness.SSH); ok && s == nil {
+			return "", harness.ACPReply{}, errors.New("nil SSH transport")
+		}
+		host = ssh.SSHHost()
 		if err := sshremote.Validate(host); err != nil {
 			return "", harness.ACPReply{}, err
 		}
-	}
-	if host != "" && !filepath.IsAbs(req.Dir) {
-		return "", harness.ACPReply{}, fmt.Errorf("a remote session needs an absolute directory, got %q", req.Dir)
+		if !filepath.IsAbs(req.Dir) {
+			return "", harness.ACPReply{}, fmt.Errorf("a remote session needs an absolute directory, got %q", req.Dir)
+		}
 	}
 	dir, err := filepath.Abs(req.Dir)
 	if err != nil {
@@ -85,20 +89,6 @@ func (c Config) acpPrompt(ctx context.Context, req harness.ACPRequest, recall bo
 		return driveACP(ctx, start, req, emit)
 	})
 	return start.Session.Id, reply, err
-}
-
-// sshHost is the machine via runs agents on, empty for this one.
-func sshHost(via harness.Transport) (string, bool) {
-	switch v := via.(type) {
-	case harness.SSH:
-		return v.Host, true
-	case *harness.SSH:
-		if v == nil {
-			return "", true
-		}
-		return v.Host, true
-	}
-	return "", false
 }
 
 // AgentTurn runs one turn of a registry agent over ACP in this process,

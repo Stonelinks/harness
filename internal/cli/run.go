@@ -11,6 +11,9 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+// SafeMCPEnv applies to providers that only support a persistently installed MCP server.
+const SafeMCPEnv = "HARNESS_SAFE_MCP"
+
 // Run runs the command on this process's terminal, waits for it, cleans up
 // and returns its exit code. tui says the CLI's own TUI owns the terminal:
 // Ctrl-C is then left to it. A one-shot run gets no stdin unless stdin is a
@@ -66,6 +69,9 @@ func runLocal(c *Cmd, tui bool, record *sessionLaunch, db *sql.DB) (int, error) 
 	if c.record != nil {
 		obs.Prepare = func(cmd *exec.Cmd) {
 			cmd.Env = append(cmd.Environ(), sessionEnv+"="+obs.SessionID)
+			if !c.record.Yolo && c.record.Provider == harness.Antigravity {
+				cmd.Env = append(cmd.Env, SafeMCPEnv+"=1")
+			}
 			if record != nil && record.presetClaudeID() {
 				record.Native = record.Id
 				cmd.Args = append([]string{cmd.Args[0], "--session-id", record.Native}, cmd.Args[1:]...)

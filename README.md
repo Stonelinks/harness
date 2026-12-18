@@ -33,17 +33,25 @@ Use `--safe` for the provider's normal permission and sandbox settings. The CLI'
 
 Supply your own MCP servers and expected skills in the tool check manifest. For example, `{"servers":{"docs":{"url":"http://localhost:8000/mcp"}}}` checks an HTTP MCP server you run locally.
 
-For remote delegation, set up a machine accessible over SSH, then give the turn a working directory on that machine. Setup installs missing CLIs under `~/.harness`, starts a loopback daemon, and walks through provider sign-in. Kimi setup copies the local provider configuration to the isolated remote home. Use `--use-home` to run with the remote account's existing CLIs and logins. A delegation upgrades an outdated daemon after its active turns finish.
+To work on another machine, set it up once over SSH. Setup installs missing CLIs under `~/.harness`, starts a loopback daemon, walks through provider sign-in, and saves the SSH flags given after `--`, so later commands need only the destination. Kimi setup copies the local provider configuration to the isolated remote home. Use `--use-home` to run with the remote account's existing CLIs and logins. A delegation upgrades an outdated daemon after its active turns finish.
 
 ```sh
 harness remote setup my-host
 harness remote status my-host
+harness --on my-host codex hard
+harness --on my-host --dir project codex hard "Fix the tests."
 harness delegate --safe --on my-host --dir /srv/project codex easy "Summarize the repository."
 harness remote list
 harness remote stop my-host
 ```
 
-Local delegation needs no setup: runs, resumes and delegations start one background daemon for this machine and replace it when the build changes, after its running turns finish. `harness serve status` and `harness serve stop` report and end it. Every run and delegation names its session on standard error. Pass it to `--continue` on either command with a new prompt to carry on that conversation with the same harness, model, directory and machine: `harness delegate --continue SESSION_ID "Also update the tests."`. Run `harness --help` for the full command list.
+`--on` runs the provider’s CLI on that machine. Without a prompt, it opens a terminal that follows resizes and passes Ctrl-C. With a prompt, it runs once and returns the provider’s exit code. Use `--tui` to open the terminal with a first prompt. Relative paths in `--dir` start at the current directory locally and at the remote home over SSH. Arguments after `--` go to the provider for a run and to SSH for a remote delegation or setup.
+
+Use `harness history my-host` to find a session by destination. Both `harness resume SESSION_ID` and `harness --continue SESSION_ID "Next task"` reconnect automatically. You can lower permissions with `--safe`. A continuation cannot change the saved host or directory. Remote delegations use ACP and need a prompt.
+
+The provider keeps its transcript on the destination. The caller imports updates into its own history and answers recall requests through a Unix socket forwarded for that session. The remote SSH server must allow stream-local forwarding. The caller’s daemon and bank URL stay private. After a disconnect, continuing the session recovers missed entries from the remote transcript.
+
+Local delegation needs no setup: runs, resumes and delegations start one background daemon for this machine and replace it when the build changes, after its running turns finish. `harness serve status` and `harness serve stop` report and end it. Every run and delegation names its session on standard error. Use `harness --continue SESSION_ID "Also update the tests."` for any session. For a delegation, you can also use `harness delegate --continue SESSION_ID "Also update the tests."`. Run `harness --help` for the full command list.
 
 The CLI stores session history, unredacted transcripts and remembered SSH destinations in `~/.local/share/harness/history.db`. Native resume uses the provider's original transcript and working directory. The CLI delivers every harness's conversations to one bank in a local Hindsight service, and gives each agent a `recall` tool that searches it, so a harness can use what another one learned. Agents learn what harness offers from a guide it generates from its own help text, tier table and tool list: `harness skill` prints it, every run keeps it installed as the `harness` skill of each agent CLI, and the same server gives it to agents as a `guide` tool. A delegated agent recalls from the memory of the machine that delegated, wherever it runs. Antigravity takes per-run tools only when delegated to, so run `harness mcp install` once to save the harness tools in its own configuration. Runs, resumes and delegations refuse to start while Hindsight is unreachable; set `HARNESS_MEMORY_OPTIONAL=1` to start anyway. `HARNESS_MEMORY_BANK` names another bank by URL, or is `off` for no upload, no recall tool and no check.
 
@@ -109,6 +117,19 @@ if err != nil {
     return err
 }
 fmt.Println(turn.Text)
+```
+
+To run on a machine set up with `harness remote setup`, pass `harness.SSH` as `Via`, in either call. `Dir` must be an absolute path on that machine. The connection brings the remote harness up to date from the payloads built beside the running executable, beside a `harness` on PATH, or under `HARNESS_REMOTE_PAYLOADS`, and resolves the provider's adapter there. `Args` holds extra SSH flags and `Out` receives provisioning progress and remote diagnostics. Cancelling the context or closing the session ends the remote agent. `ResumeID` works as it does locally, and `history.Config` records the host.
+
+```go
+reply, err := harness.ACPPrompt(ctx, harness.ACPRequest{
+    Via:     harness.SSH{Host: "my-host", Args: []string{"-p", "2222"}, Out: os.Stderr},
+    Dir:     "/srv/project",
+    Harness: choice.Harness,
+    Model:   choice.Model,
+    Effort:  choice.Effort,
+    Prompt:  "Fix the tests.",
+})
 ```
 
 For applications that launch agents inside their own sandbox, import `github.com/Stonelinks/harness/acp`. Use `StartProcess` with the configured `*exec.Cmd`, connect its standard streams with `NewConn` and `Serve`, then call `Initialize` and `Open`. The returned session supports prompts, steering, cancellation, mode and model selection, and close. Pass a native session ID to `Open` to resume. The caller supplies the permission and notification handlers and decides when to save a native ID, retry a turn or start a new session. Both Go packages can run directly inside an application without starting a daemon or opening the CLI database.

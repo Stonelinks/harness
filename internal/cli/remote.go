@@ -260,11 +260,23 @@ func (r Remote) running(ctx context.Context) bool {
 	return err == nil && strings.Contains(status, "running")
 }
 
+func (r Remote) daemonScript() string {
+	restart := `if ! cmp -s "$R/serve.sha256" "$R/harness.sha256"; then ` + sshremote.StopDaemon(r.Force) + `fi; `
+	return sshremote.Locked(restart + daemonEnsure)
+}
+
+// NativeCommand starts the provisioned daemon under its deployment lock,
+// so the provider can delegate even after remote stop or an upgrade.
+func (r Remote) NativeCommand(ctx context.Context, args, flags []string) (*exec.Cmd, error) {
+	target := r.target()
+	target.BeforeHelper = r.daemonScript() + `export HARNESS_GRPC_ADDR="$A"; `
+	return target.Helper(ctx, args, flags...)
+}
+
 // restartDaemon makes way for the uploaded build when the daemon runs an older
 // one, and leaves a daemon running.
 func (r Remote) restartDaemon(ctx context.Context) error {
-	restart := `if ! cmp -s "$R/serve.sha256" "$R/harness.sha256"; then ` + sshremote.StopDaemon(r.Force) + `fi; `
-	if err := r.ssh(ctx, sshremote.Locked(restart+daemonEnsure), nil, io.Discard); err != nil {
+	if err := r.ssh(ctx, r.daemonScript(), nil, io.Discard); err != nil {
 		return fmt.Errorf("start the daemon on %s: %w", r.name(), err)
 	}
 	return nil
@@ -504,12 +516,4 @@ func (r Remote) Setup(ctx context.Context, reg *harness.Registry, ids []string, 
 		return ErrRemoteIncomplete
 	}
 	return nil
-}
-
-// UseProvisionedDaemon lets a native helper delegate to the existing remote
-// daemon. If it is down, the normal local launch path starts one on demand.
-func UseProvisionedDaemon() {
-	if daemonServing(sshremote.DaemonAddr) {
-		_ = os.Setenv(GRPCAddrEnv, sshremote.DaemonAddr)
-	}
 }

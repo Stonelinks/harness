@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // platform names the harness build for a remote's `uname -sm`.
@@ -92,14 +93,15 @@ func Locked(script string) string {
 }
 
 // Upload installs the matching payload if needed and returns its checksum.
-func (t Target) Upload(ctx context.Context, force bool) (string, error) {
+func (t Target) Upload(ctx context.Context, force bool) (checksum string, err error) {
 	if t.Out == nil {
 		t.Out = io.Discard
 	}
 	script := `uname -sm; if [ -x "$B" ]; then cat "$R/harness.sha256" 2>/dev/null || true; fi`
 	// sshd binds the reverse forward before the helper starts. Reserve a
 	// private directory for it even on systems that ignore socket modes.
-	if path := CallbackFrom(ctx).Path; path != "" {
+	path := CallbackFrom(ctx).Path
+	if path != "" {
 		if !callbackPath.MatchString(path) {
 			return "", errors.New("invalid callback path")
 		}
@@ -113,6 +115,18 @@ func (t Target) Upload(ctx context.Context, force bool) (string, error) {
 	out, err := probe.Output()
 	if err != nil {
 		return "", fmt.Errorf("ssh %s: %w", t.Host, err)
+	}
+	if path != "" {
+		// The helper only takes ownership after a successful upload.
+		defer func() {
+			if err != nil {
+				cleanup, cancel := context.WithTimeout(ctx, 5*time.Second)
+				defer cancel()
+				if cmd, e := t.Shell(cleanup, "rmdir "+Quote(filepath.Dir(path)), "-T"); e == nil {
+					_ = cmd.Run()
+				}
+			}
+		}()
 	}
 	uname, have, _ := strings.Cut(string(out), "\n")
 	dir, want, err := Build(uname)

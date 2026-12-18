@@ -34,7 +34,7 @@ payloads="$(cd -P "$(dirname "$binary")/.." && pwd)/remote"
 cd "$(dirname "$0")/.."
 tmp="$(mktemp -d)"
 name="harness-check-remote-$$"
-trap 'docker rm -f "$name" >/dev/null 2>&1; rm -rf "$tmp"' EXIT
+trap 'tmux -S "$tmp/tmux.sock" kill-server 2>/dev/null || true; docker rm -f "$name" >/dev/null 2>&1; rm -rf "$tmp"' EXIT
 ssh-keygen -q -t ed25519 -N '' -f "$tmp/key"
 docker build -q -t harness-check-remote internal/cli/testdata/remote
 docker run -d --name "$name" -p 127.0.0.1::22 -v "$tmp/key.pub:/keys/authorized_keys:ro" harness-check-remote >/dev/null
@@ -159,6 +159,138 @@ test "$(harness delegate --continue "$session" third 2>"$tmp/third.log")" = "res
     cat "$tmp/third.log" >&2
     exit 1
 }
+# The Go module reaches the same machine through harness.SSH.
+HARNESS_CHECK_SSH="$dest" HARNESS_CHECK_SSH_ARGS="${flags[*]}" HARNESS_REMOTE_PAYLOADS="$payloads" \
+    go test -count=1 -run '^TestSSHTransport$' ./history
+
+# Native runs reach the same machine. The fake Claude CLI prints how it was
+# launched, then keeps its transcript where harness looks for Claude's.
+# shellcheck disable=SC2016 # expanded on the remote
+remote_ssh 'cat >"$HOME/.harness/home/native-provider.js"; mkdir -p "$HOME/.harness/home/proj"' <internal/cli/testdata/remote/native-provider.js
+# shellcheck disable=SC2016 # the wrapper runs in the remote isolated home
+remote_ssh 'cat >"$HOME/.harness/bin/claude"; chmod +x "$HOME/.harness/bin/claude"' <<'WRAPPER'
+#!/bin/sh
+exec bun-run "$HOME/native-provider.js" "$@"
+WRAPPER
+id_in() { sed -n 's/^session //p' "$1" | head -1; }
+# said <session> <text>: how often the recorded transcript holds that message.
+said() { grep -c "\"body\": \"$2\"" <<<"$(harness history --session "$1")" || true; }
+# shellcheck disable=SC2016 # expanded on the remote
+runs() { remote_ssh 'wc -l <"$HOME/.harness/home/native-runs"'; }
+
+# A one-shot run takes its directory relative to the remote home, forwards
+# provider arguments intact and exits with the provider's code.
+code=0
+harness --on "$dest" --dir proj claude easy "exit 3" -- "two words" >"$tmp/oneshot" 2>"$tmp/oneshot.log" || code=$?
+test "$code" = 3 || {
+    cat "$tmp/oneshot" "$tmp/oneshot.log" >&2
+    exit 1
+}
+grep -qx "cwd /home/dev/.harness/home/proj" "$tmp/oneshot"
+grep -q '"two words"' "$tmp/oneshot"
+grep -qx "yolo yes" "$tmp/oneshot"
+grep -qx "said exit 3" "$tmp/oneshot"
+oneshot="$(id_in "$tmp/oneshot")"
+test "$(said "$oneshot" "exit 3")" = 1
+# History names the machine and finds the session by it.
+grep -q '"host": ".*127.0.0.1' <<<"$(harness history --session "$oneshot")"
+grep -q "^$oneshot .*127.0.0.1" <<<"$(harness history 127.0.0.1)"
+
+# --safe holds across continuation, and only lowers a yolo session.
+harness --safe --on "$dest" claude easy "safe start" >"$tmp/safe" 2>&1
+grep -qx "yolo no" "$tmp/safe"
+safe="$(id_in "$tmp/safe")"
+harness --continue "$safe" "still safe" >"$tmp/safe-again" 2>&1
+harness --continue "$safe" --safe "safe again" >>"$tmp/safe-again" 2>&1
+harness --continue "$oneshot" --safe "lowered" >>"$tmp/safe-again" 2>&1
+test "$(grep -c "^yolo no$" "$tmp/safe-again")" = 3
+grep -qx "resumed lowered" "$tmp/safe-again"
+
+# Two native runs and a delegation share the machine at once, each in its own session.
+harness --on "$dest" claude easy "wait a" >"$tmp/native-a" 2>&1 &
+native_a=$!
+harness --on "$dest" claude easy "wait b" >"$tmp/native-b" 2>&1 &
+native_b=$!
+# shellcheck disable=SC2016 # expanded on the remote
+until_remote 'test -e "$HOME/.harness/home/started-a" && test -e "$HOME/.harness/home/started-b"'
+test "$(harness delegate --on "$dest" antigravity easy concurrent 2>"$tmp/concurrent.log")" = concurrent
+# shellcheck disable=SC2016 # expanded on the remote
+remote_ssh 'touch "$HOME/.harness/home/release-a" "$HOME/.harness/home/release-b"'
+for job in "$native_a" "$native_b"; do
+    wait "$job" || {
+        cat "$tmp/native-a" "$tmp/native-b" >&2
+        exit 1
+    }
+done
+a="$(id_in "$tmp/native-a")"
+b="$(id_in "$tmp/native-b")"
+test "$a" != "$b"
+test "$(said "$a" "said wait a")$(said "$a" "said wait b")$(said "$b" "said wait b")" = 101
+
+# Interactive runs get a terminal: it follows resizes and passes Ctrl-C to the provider.
+mux() { tmux -f /dev/null -S "$tmp/tmux.sock" "$@"; }
+screen() { mux capture-pane -p -J -S - -t "$1"; }
+until_screen() {
+    for _ in $(seq 180); do
+        if grep -q "$2" <<<"$(screen "$1")"; then return; fi
+        sleep 0.5
+    done
+    screen "$1" >&2
+    return 1
+}
+pane() { mux new-window -dP -F '#{pane_id}' -t fixture: -e HOME="$tmp/home" "$binary" "$@"; }
+exited() { until_screen "$1" "^Pane is dead" && mux display-message -p -t "$1" '#{pane_dead_status}'; }
+mux new-session -d -s fixture -x 100 -y 30 sleep 900
+mux set-option -gw remain-on-exit on
+tty="$(pane --on "$dest" claude easy)"
+mux resize-window -t "$tty" -x 100 -y 30
+until_screen "$tty" "^size 30 100"
+grep -q "^tty yes" <<<"$(screen "$tty")"
+mux resize-window -t "$tty" -x 90 -y 25
+until_screen "$tty" "^size 25 90"
+mux send-keys -t "$tty" C-c
+until_screen "$tty" "interrupted"
+mux send-keys -t "$tty" "hello tty" Enter
+until_screen "$tty" "^said hello tty"
+mux send-keys -t "$tty" "exit 4" Enter
+test "$(exited "$tty")" = 4
+tty_id="$(sed -n 's/^session //p' <<<"$(screen "$tty")" | head -1)"
+test "$(said "$tty_id" "hello tty")" = 1
+
+# Continuation cannot move a session to another machine or directory.
+before="$(runs)"
+if harness --continue "$tty_id" --on "$dest" moved >/dev/null 2>&1 ||
+    harness --continue "$tty_id" --dir proj moved >/dev/null 2>&1 ||
+    harness delegate --continue "$tty_id" moved >/dev/null 2>&1 ||
+    harness resume --on "$dest" "$tty_id" </dev/null >/dev/null 2>&1; then
+    echo "continuation accepted a new destination or transport" >&2
+    exit 1
+fi
+test "$(runs)" = "$before"
+# Resume finds the machine from the session and imports nothing twice.
+again="$(pane resume "$tty_id")"
+until_screen "$again" "\"--resume\",\"$tty_id\""
+mux send-keys -t "$again" "again" Enter
+until_screen "$again" "^resumed again"
+mux send-keys -t "$again" "exit 0" Enter
+test "$(exited "$again")" = 0
+test "$(said "$tty_id" "hello tty")$(said "$tty_id" "resumed again")" = 11
+
+# Dropping the connection ends the remote provider; --continue recovers the
+# transcript, each message once.
+drop="$(pane --on "$dest" claude easy)"
+until_screen "$drop" "^size "
+mux send-keys -t "$drop" "before drop" Enter
+until_screen "$drop" "^said before drop"
+pkill -P "$(mux display-message -p -t "$drop" '#{pane_pid}')" -x ssh
+drop_status="$(exited "$drop")"
+test "$drop_status" -gt 0
+until_remote '! grep -qs "native-provide[r]" /proc/[0-9]*/cmdline'
+drop_id="$(sed -n 's/^session //p' <<<"$(screen "$drop")" | head -1)"
+harness --continue "$drop_id" "after drop" >"$tmp/recover" 2>&1
+grep -qx "resumed after drop" "$tmp/recover"
+test "$(said "$drop_id" "before drop")$(said "$drop_id" "said before drop")$(said "$drop_id" "resumed after drop")" = 111
+
 harness remote stop "$dest"
 harness remote forget "$dest"
 grep -q "no remotes yet" <<<"$(harness remote list)"
@@ -171,7 +303,7 @@ ssh "${flags[@]}" "$dest" '
     for stray in .local .claude .codex .kimi-code .gemini; do
         test ! -e "$HOME/$stray" || { echo "setup wrote ~/$stray outside ~/.harness" >&2; exit 1; }
     done'
-# The remote holds exactly the payload this build ships, plus the test's agy wrapper.
+# The remote holds exactly the payload this build ships, plus the test's wrappers.
 case "$(remote_ssh 'uname -m')" in
     aarch64 | arm64) platform=linux-arm64 ;;
     x86_64) platform=linux-amd64 ;;
@@ -183,6 +315,7 @@ esac
 want="$(cd "$payloads/$platform" && {
     find bin lib \( -type f -o -type l \)
     echo bin/agy
+    echo bin/claude
 } | LC_ALL=C sort)"
 # shellcheck disable=SC2016 # expanded on the remote
 have="$(remote_ssh 'cd "$HOME/.harness" && find bin lib \( -type f -o -type l \) | LC_ALL=C sort')"

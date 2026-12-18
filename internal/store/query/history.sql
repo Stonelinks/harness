@@ -15,6 +15,12 @@ SELECT CAST(json_object(
 -- name: IsNative :one
 SELECT EXISTS(SELECT 1 FROM invocations WHERE session = ? AND kind IN ('run', 'tui', 'resume'));
 
+-- name: NativeTruncated :one
+SELECT CAST(
+    EXISTS(SELECT 1 FROM events WHERE events.session = sqlc.arg(session) AND events.seq >= sqlc.arg(event_count))
+    OR EXISTS(SELECT 1 FROM trace_events WHERE trace_events.session = sqlc.arg(session) AND source = sqlc.arg(source) AND trace_events.seq > sqlc.arg(last_trace))
+    AS INTEGER) AS truncated;
+
 -- name: SearchSessions :many
 SELECT id, provider, host, dir AS directory, title, updated, excerpt AS "match"
 FROM (

@@ -40,11 +40,5 @@ func (s SSH) Connect(ctx context.Context, harnessID string) (io.ReadWriteCloser,
 	return startConn(ctx, cmd, stderr)
 }
 
-// remote reports whether via runs agents on another machine.
-func remote(via Transport) bool {
-	switch via.(type) {
-	case SSH, *SSH:
-		return true
-	}
-	return false
-}
+// SSHHost identifies the destination even when another transport embeds SSH.
+func (s SSH) SSHHost() string { return s.Host }

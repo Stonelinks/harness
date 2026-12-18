@@ -36,7 +36,7 @@ description = "Lint the bootstrap and SSH test images"
 run = "hadolint Dockerfile internal/cli/testdata/remote/Dockerfile"
 
 [tasks.check-remote]
-description = "Provision a disposable SSH host and verify in-flight turns drain on upgrade"
+description = "Provision a disposable SSH host and verify upgrades, native and delegated runs, resume, history and the Go SSH transport"
 depends = ["build"]
 run = "scripts/check-remote dist/bin/harness"
 

@@ -190,13 +190,12 @@ func TestOneShotDisconnectKillsProvider(t *testing.T) {
 	t.Setenv("TEST_ID", id)
 	t.Setenv("TEST_PATH", strings.TrimPrefix(flags[len(flags)-1], remote+":"))
 	pidFile := filepath.Join(home, "provider.pid")
-	claude := "#!/bin/sh\nsleep 30 & echo $! > " + strconv.Quote(pidFile) + "\nwait\n"
+	claude := "#!/bin/sh\ntrap 'wait; exit 143' TERM\nsleep 30 & echo $! > " + strconv.Quote(pidFile) + "\nwait\n"
 	if err := os.WriteFile(filepath.Join(binDir, "claude"), []byte(claude), 0o700); err != nil { //nolint:gosec // test script
 		t.Fatal(err)
 	}
 
 	cmd := exec.Command(os.Args[0], "-test.run=^TestOneShotDisconnectKillsProvider$") //nolint:gosec // re-execing test binary
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Env = append(os.Environ(),
 		"HARNESS_TEST_NATIVE_HELPER=1",
 		"HOME="+home,
@@ -245,7 +244,7 @@ func TestOneShotDisconnectKillsProvider(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		_ = cmd.Process.Kill()
 		_ = syscall.Kill(pid, syscall.SIGKILL)
-		t.Fatalf("helper hung after stdin EOF:\n%s", out.String())
+		t.Fatal("helper hung after stdin EOF")
 	}
 
 	// Provider must be terminated, not orphaned.

@@ -27,21 +27,24 @@ import (
 const usage = `harness - one command for every agent CLI, at one tier ladder (easy/medium/hard/max).
 
   harness --version                                print the installed version
-  harness history [query]                        search recorded sessions and select one to resume
+  harness history [query]                        search sessions by host, directory or text and select one to resume
   harness history --session <id>                 show delegation links, invocations, and the transcript as JSON
-  harness resume [--safe] <id>                     reopen a conversation in its original TUI
+  harness resume [--safe] <id>                     reopen a native conversation on its original machine
   harness tiers [--refresh]                      table of every harness x tier, with the registry revision;
                                                  --refresh fetches the published registry through gh api
   harness resolve <harness> <tier|model>         model + effort + the local command line it maps to
-  harness [run] [--safe] [--tui] [harness] [tier|model] ["prompt"]   run the local CLI at that tier (extra CLI args after --)
+  harness [run] [--on <ssh-destination>] [--dir <path>] [--safe] [--tui] [harness] [tier|model] ["prompt"] [-- provider args]
+                                                 run the native CLI locally or over SSH with the flags saved by remote setup.
+                                                 Relative directories start at the current directory locally or the remote home.
                                                  harness: default a random installed one; tier: default hard;
                                                  no prompt (or --tui) opens the CLI's own TUI, a prompt runs it one-shot;
                                                  yolo by default: every permission prompt and sandbox skipped (each CLI's
                                                  own bypass flag); --safe keeps them (--yolo still accepted, a no-op).
-                                                 Each run ends by naming its session on stderr
+                                                 Each run names its session on stderr
   harness [run] --continue <session> [--safe] ["prompt"]
-                                                 send another prompt to that session's conversation, with the harness, model
-                                                 and directory it started with; no prompt reopens it in the TUI, as resume does
+                                                 continue with the saved machine, provider, model, directory and permissions.
+                                                 --safe can reduce permissions. Omit the prompt to reopen a native TUI.
+                                                 Remote delegations continue over ACP and require a prompt.
   harness serve status                           the daemon delegations run through on this machine. Runs, resumes and
                                                  delegations start it, and replace one from another build once the turns
                                                  it is running finish
@@ -310,20 +313,22 @@ const runUsage = `usage: harness [run] [--on <ssh-destination>] [--dir <path>] [
 
 func parseExecFlags(args []string) (execFlags, error) {
 	out := execFlags{yolo: true}
-	if i := slices.Index(args, "--"); i >= 0 {
-		out.hasExtra = true
-		args, out.extra = args[:i], args[i+1:]
-	}
 	values := map[string]*string{"--on": &out.on, "--dir": &out.dir, "--continue": &out.continueID}
 	seenYolo := false
-	for i := 0; i < len(args); i++ {
-		a := args[i]
+	for len(args) > 0 {
+		a := args[0]
+		args = args[1:]
+		if a == "--" {
+			out.hasExtra = true
+			out.extra = args
+			break
+		}
 		if dst := values[a]; dst != nil {
-			i++
-			if *dst != "" || i >= len(args) || args[i] == "" || strings.HasPrefix(args[i], "-") {
+			if *dst != "" || len(args) == 0 || args[0] == "" || strings.HasPrefix(args[0], "-") {
 				return out, usageErr("%s needs one value", a)
 			}
-			*dst = args[i]
+			*dst = args[0]
+			args = args[1:]
 			continue
 		}
 		switch a {

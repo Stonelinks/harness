@@ -384,6 +384,10 @@ func TestDelegatedRecall(t *testing.T) {
 	if err != nil || !strings.HasPrefix(reply.Text, `model=recalled="" err=`) || !strings.Contains(reply.Text, "Bad Gateway") {
 		t.Fatalf("failed delegated recall: %+v, %v", reply, err)
 	}
+	_, reply, err = Delegate(t.Context(), d.addr, "box", harness.Resolution{Harness: "fake", Model: "recall"}, t.TempDir(), "go", true, nil)
+	if err != nil || !strings.Contains(reply.Text, "caller recall unavailable") || strings.Contains(reply.Text, "Bad Gateway") {
+		t.Fatalf("remote recall exposed bank error: %+v, %v", reply, err)
+	}
 	// Outside a running turn there is no caller to ask.
 	t.Setenv(GRPCAddrEnv, d.addr)
 	t.Setenv(recallTurnEnv, "00000000-0000-4000-8000-000000000000")

@@ -35,7 +35,7 @@ Start a new session when the task is unrelated, or when you want a view that is 
 
 ## Run on another machine
 
-Work that needs another machine's files, hardware, network position or spare capacity can be delegated there. `harness remote list` shows the machines that are ready. Name the machine and a working directory on it; paths in your prompt must be that machine's paths.
+Work that needs another machine's files, hardware, network position or spare capacity can be delegated there. `harness remote list` shows the machines that are ready. Name the machine and a working directory on it; paths in your prompt must be that machine's paths. A person can also open an agent there in its own interface, or give it one prompt. A resumed or continued session goes back to the machine it ran on, whichever way it started.
 
 ## Recall before you start
 
