@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -18,6 +20,7 @@ import (
 	"github.com/Stonelinks/harness"
 	pb "github.com/Stonelinks/harness/harness/v1"
 	"github.com/Stonelinks/harness/internal/cli"
+	"github.com/Stonelinks/harness/internal/sshremote"
 )
 
 const usage = `harness - one command for every agent CLI, at one tier ladder (easy/medium/hard/max).
@@ -142,14 +145,11 @@ func run(args []string, stdout, stderr io.Writer) error {
 		case "history":
 			return cmdHistory(args[1:], stdout)
 		case "resume":
-			safe := len(args) > 1 && args[1] == "--safe"
-			if safe {
-				args = args[1:]
+			id, safe, err := parseResume(args[1:])
+			if err != nil {
+				return err
 			}
-			if len(args) != 2 {
-				return usageErr("usage: harness resume [--safe] <id>")
-			}
-			return resume(args[1], "", safe)
+			return continueSession(id, "", safe, false, stdout, stderr)
 		case "tiers":
 			return cmdTiers(args[1:], stdout)
 		case "resolve":
@@ -174,7 +174,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 		}
 	}
 	// Anything else is a run: `harness` alone opens a random harness's TUI at hard.
-	return cmdRun(args, stderr)
+	return cmdRun(args, stdout, stderr)
 }
 
 func cmdTiers(args []string, stdout io.Writer) error {
@@ -280,38 +280,76 @@ func cmdResolve(args []string, stdout io.Writer) error {
 	}{res.Harness, orNull(res.Tier), orNull(res.Model), orNull(res.Effort), command, orNull(src.Revision), src.Origin})
 }
 
-// runArgs is a parsed `harness run` command line.
-type runArgs struct {
-	harness string // empty: pick one
-	pin     string // tier or model; empty: hard
-	prompt  string
-	yolo    bool
-	tui     bool
-	extra   []string
+// execFlags are the options shared by run, delegate and resume, parsed in one
+// pass with positionals and trailing "--" arguments left for each verb.
+type execFlags struct {
+	on         string
+	dir        string
+	continueID string
+	yolo       bool
+	tui        bool
+	rest       []string
+	extra      []string
+	hasExtra   bool
 }
 
-const runUsage = `usage: harness [run] [--safe] [--tui] [harness] [tier|model] ["prompt"] [-- extra CLI args]
+// runTarget is the positional [harness] [tier|model] [prompt] of a run or delegation.
+type runTarget struct {
+	harness string // empty: pick one
+	pin     string // tier or model; default hard
+	prompt  string
+}
+
+const runUsage = `usage: harness [run] [--on <ssh-destination>] [--dir <path>] [--safe] [--tui] [harness] [tier|model] ["prompt"] [-- extra CLI args]
        harness [run] --continue <session> [--safe] ["prompt"]`
 
-// parseRun reads [harness] [tier|model] [prompt], each optional. A model id
-// with no harness names its harness.
-func parseRun(reg *harness.Registry, args []string) (runArgs, error) {
-	out := runArgs{yolo: true}
+func parseExecFlags(args []string) (execFlags, error) {
+	out := execFlags{yolo: true}
 	if i := slices.Index(args, "--"); i >= 0 {
+		out.hasExtra = true
 		args, out.extra = args[:i], args[i+1:]
 	}
-	var rest []string
-	for _, a := range args {
+	values := map[string]*string{"--on": &out.on, "--dir": &out.dir, "--continue": &out.continueID}
+	seenYolo := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if dst := values[a]; dst != nil {
+			i++
+			if *dst != "" || i >= len(args) || args[i] == "" || strings.HasPrefix(args[i], "-") {
+				return out, usageErr("%s needs one value", a)
+			}
+			*dst = args[i]
+			continue
+		}
 		switch a {
 		case "--safe":
 			out.yolo = false
+		case "--yolo":
+			seenYolo = true
 		case "--tui":
 			out.tui = true
-		case "--yolo":
 		default:
-			rest = append(rest, a)
+			if strings.HasPrefix(a, "--") && !strings.ContainsAny(a, " \t\n") {
+				return out, usageErr("unknown flag %s", a)
+			}
+			out.rest = append(out.rest, a)
 		}
 	}
+	if out.on != "" {
+		if err := sshremote.Validate(out.on); err != nil {
+			return out, usageErr("%v", err)
+		}
+	}
+	if !out.yolo && seenYolo {
+		return out, usageErr("--safe and --yolo cannot be used together")
+	}
+	return out, nil
+}
+
+// parsePositionals reads [harness] [tier|model] [prompt], each optional. A
+// model id with no harness names its harness.
+func parsePositionals(reg *harness.Registry, rest []string) (runTarget, error) {
+	var out runTarget
 	if len(rest) > 0 && (slices.Contains(reg.IDs(), harness.CanonicalID(rest[0])) || reg.Agent(rest[0]) != nil) {
 		out.harness, rest = harness.CanonicalID(rest[0]), rest[1:]
 	}
@@ -333,53 +371,96 @@ func parseRun(reg *harness.Registry, args []string) (runArgs, error) {
 	if len(rest) == 1 {
 		out.prompt = rest[0]
 	}
-	out.tui = out.tui || out.prompt == ""
 	if out.pin == "" {
 		out.pin = "hard"
 	}
 	return out, nil
 }
 
-func cmdRun(args []string, stderr io.Writer) error {
+func parseResume(args []string) (id string, safe bool, err error) {
+	f, err := parseExecFlags(args)
+	if err != nil {
+		return "", false, err
+	}
+	if f.on != "" || f.dir != "" || f.continueID != "" || f.tui || f.hasExtra || len(f.rest) != 1 || f.rest[0] == "" {
+		return "", false, usageErr("usage: harness resume [--safe] <id>")
+	}
+	return f.rest[0], !f.yolo, nil
+}
+
+func resolveLocalDir(dir string) (string, error) {
+	if dir == "" {
+		return "", nil
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Stat(abs)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("%s is not a directory", dir)
+	}
+	return abs, nil
+}
+
+func cmdRun(args []string, stdout, stderr io.Writer) error {
+	f, err := parseExecFlags(args)
+	if err != nil {
+		return err
+	}
+	if f.continueID != "" {
+		if f.on != "" || f.dir != "" || f.hasExtra || len(f.rest) > 1 {
+			return usageErr(runUsage)
+		}
+		prompt := ""
+		if len(f.rest) == 1 {
+			prompt = f.rest[0]
+		}
+		if f.tui && prompt != "" {
+			return usageErr(runUsage)
+		}
+		return continueSession(f.continueID, prompt, !f.yolo, false, stdout, stderr)
+	}
+	if f.on != "" {
+		// shortcut: native remote execution lands in milestone 5.
+		return &exit{code: 1, msg: fmt.Sprintf("native remote runs on %s are not supported yet; use harness delegate --on %s", f.on, f.on)}
+	}
+	dir, err := resolveLocalDir(f.dir)
+	if err != nil {
+		return err
+	}
 	reg, _, err := harness.Load(harness.LoadOptions{})
 	if err != nil {
 		return err
 	}
-	id, args, err := takeFlag(args, "--continue")
+	t, err := parsePositionals(reg, f.rest)
 	if err != nil {
 		return err
 	}
-	if id != "" {
-		a, ok := continueArgs(args)
-		if !ok || (a.tui && a.prompt != "") {
-			return usageErr(runUsage)
-		}
-		return resume(id, a.prompt, !a.yolo)
-	}
+	tui := f.tui || t.prompt == ""
 	if err := prepare(context.Background()); err != nil {
 		return err
 	}
 	ensureDaemon(stderr)
-	a, err := parseRun(reg, args)
-	if err != nil {
-		return err
-	}
-	if a.harness == "" {
-		if a.harness, err = (harness.RandomPicker{}).Pick(reg.InstalledIDs()); err != nil {
+	if t.harness == "" {
+		if t.harness, err = (harness.RandomPicker{}).Pick(reg.InstalledIDs()); err != nil {
 			return err
 		}
 	}
-	res, err := reg.Resolve(a.harness, a.pin)
+	res, err := reg.Resolve(t.harness, t.pin)
 	if err != nil {
 		return err
 	}
 	if reg.Agent(res.Harness) != nil {
-		if a.tui {
+		if tui {
 			return usageErr("%s is an agent with no TUI: give it a prompt", res.Harness)
 		}
-		return agentTurn(nil, res, a.prompt, a.yolo, stderr)
+		return agentTurn(nil, res, dir, t.prompt, f.yolo, stdout, stderr)
 	}
-	note := fmt.Sprintf("harness: %s %s -> ", res.Harness, a.pin)
+	note := fmt.Sprintf("harness: %s %s -> ", res.Harness, t.pin)
 	if res.Model == "" {
 		note += "(fixed model)"
 	} else {
@@ -388,22 +469,22 @@ func cmdRun(args []string, stderr io.Writer) error {
 	if res.Effort != "" {
 		note += " effort " + res.Effort
 	}
-	if a.tui {
+	if tui {
 		note += " (tui)"
 	}
-	if a.yolo {
+	if f.yolo {
 		note += " (yolo)"
 	}
 	sayln(stderr, note)
 
-	opts := harness.Options{Prompt: a.prompt, Extra: a.extra, Yolo: a.yolo}
+	opts := harness.Options{Dir: dir, Prompt: t.prompt, Extra: f.extra, Yolo: f.yolo}
 	if res.Harness != harness.Antigravity { // agy takes per-run MCP servers only over ACP
-		opts.MCP = cli.ToolsMCP(a.yolo)
+		opts.MCP = cli.ToolsMCP(f.yolo)
 	} else if !recallInstalled() {
 		sayln(stderr, "harness: antigravity has no harness tools here; run: harness mcp install")
 	}
 	build := cli.Command
-	if a.tui {
+	if tui {
 		build = cli.TUICommand
 	}
 	c, err := build(res, opts)
@@ -413,7 +494,7 @@ func cmdRun(args []string, stderr io.Writer) error {
 	for _, note := range c.Notes {
 		sayln(stderr, "harness:", note)
 	}
-	code, err := cli.Run(c, a.tui)
+	code, err := cli.Run(c, tui)
 	saySession(stderr, c.SessionID())
 	if err != nil {
 		return err
@@ -425,15 +506,15 @@ func cmdRun(args []string, stderr io.Writer) error {
 }
 
 // agentTurn prints one turn of a registry agent, new or continued.
-func agentTurn(session *pb.Session, res harness.Resolution, prompt string, yolo bool, stderr io.Writer) error {
+func agentTurn(session *pb.Session, res harness.Resolution, dir, prompt string, yolo bool, stdout, stderr io.Writer) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	id, _, err := cli.AgentTurn(ctx, session, res, ".", prompt, yolo, func(u *pb.Update) {
+	id, _, err := cli.AgentTurn(ctx, session, res, cmp.Or(dir, "."), prompt, yolo, func(u *pb.Update) {
 		if u.Append != nil {
-			sayf(os.Stdout, "%s", u.Append.Body)
+			sayf(stdout, "%s", u.Append.Body)
 		}
 	})
-	sayln(os.Stdout)
+	sayln(stdout)
 	saySession(stderr, id)
 	if err != nil {
 		return &exit{code: 1, msg: err.Error()}

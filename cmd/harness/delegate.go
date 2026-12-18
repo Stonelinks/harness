@@ -17,7 +17,6 @@ import (
 	"github.com/Stonelinks/harness"
 	pb "github.com/Stonelinks/harness/harness/v1"
 	"github.com/Stonelinks/harness/internal/cli"
-	"github.com/Stonelinks/harness/internal/sshremote"
 )
 
 const serveUsage = `usage: harness serve status
@@ -95,45 +94,6 @@ func cmdServe(args []string, stdout, stderr io.Writer) error {
 const delegateUsage = `usage: harness delegate [--on <ssh-destination>] [--dir <path>] [--safe] <harness> [tier|model] "prompt" [-- ssh flags]
        harness delegate --continue <session> [--safe] "prompt"`
 
-// takeFlag removes --name and its value from the arguments before "--". The
-// value must be there, non-empty and not another flag, and --name given once.
-func takeFlag(args []string, name string) (value string, rest []string, err error) {
-	flags := args
-	if end := slices.Index(args, "--"); end >= 0 {
-		flags = args[:end]
-	}
-	i := slices.Index(flags, name)
-	if i < 0 {
-		return "", args, nil
-	}
-	if i+1 >= len(flags) || flags[i+1] == "" || strings.HasPrefix(flags[i+1], "-") || slices.Contains(flags[i+2:], name) {
-		return "", args, usageErr("%s needs one value", name)
-	}
-	return args[i+1], slices.Delete(slices.Clone(args), i, i+2), nil
-}
-
-// continueArgs reads what may accompany --continue: a prompt and --safe.
-// The saved session supplies the harness, model and directory.
-func continueArgs(args []string) (a runArgs, ok bool) {
-	a.yolo = true
-	var rest []string
-	for _, arg := range args {
-		switch arg {
-		case "--safe":
-			a.yolo = false
-		case "--tui":
-			a.tui = true
-		case "--yolo":
-		default:
-			rest = append(rest, arg)
-		}
-	}
-	if len(rest) == 1 {
-		a.prompt = rest[0]
-	}
-	return a, len(rest) <= 1 && !slices.Contains(args, "--")
-}
-
 func saySession(stderr io.Writer, id string) {
 	if id != "" {
 		sayf(stderr, "harness: session %s\n", id)
@@ -143,26 +103,29 @@ func saySession(stderr io.Writer, id string) {
 // target is where a delegation runs: the `harness serve` on this machine, or
 // with on set the daemon of that remote.
 type target struct {
-	continueID string   // a saved session to continue where it ran; the rest is then unused
-	on         string   // an ssh destination
-	dir        string   // the agent's working directory there; empty means here's, or the remote's home
-	sshArgs    []string // extra ssh flags
+	session    *pb.Session // preloaded saved session to continue; when set, continueID is unused
+	continueID string      // a saved session to continue where it ran; the rest is then unused
+	on         string      // an ssh destination
+	dir        string      // the agent's working directory there; empty means here's, or the remote's home
+	sshArgs    []string    // extra ssh flags
 }
 
 // delegate runs prompt on another harness through `harness serve`, sending
 // the reply to out as it arrives and tool calls to progress. It returns the
 // session ID that continues the conversation.
 func delegate(ctx context.Context, to target, harnessID, pin, prompt string, yolo bool, out, progress io.Writer) (string, error) {
-	var session *pb.Session
+	session := to.session
 	var res harness.Resolution
 	err := prepare(ctx)
 	if err != nil {
 		return "", err
 	}
-	if to.continueID != "" {
+	if session == nil && to.continueID != "" {
 		if session, err = cli.SavedSession(to.continueID, !yolo); err != nil {
 			return "", err
 		}
+	}
+	if session != nil {
 		to.on, to.sshArgs, harnessID = session.Host, cli.SavedSSHArgs(session.Host), session.Provider
 	} else {
 		reg, _, err := harness.Load(harness.LoadOptions{})
@@ -202,45 +165,40 @@ func delegate(ctx context.Context, to target, harnessID, pin, prompt string, yol
 }
 
 func cmdDelegate(args []string, stdout, stderr io.Writer) error {
+	f, err := parseExecFlags(args)
+	if err != nil {
+		return err
+	}
+	if f.tui {
+		return usageErr(delegateUsage)
+	}
+	if f.continueID != "" {
+		if f.on != "" || f.dir != "" || f.hasExtra || len(f.rest) != 1 || f.rest[0] == "" {
+			return usageErr(delegateUsage)
+		}
+		return continueSession(f.continueID, f.rest[0], !f.yolo, true, stdout, stderr)
+	}
+	if f.hasExtra && f.on == "" {
+		return usageErr(delegateUsage)
+	}
+	if f.on == "" {
+		if f.dir, err = resolveLocalDir(f.dir); err != nil {
+			return err
+		}
+	}
 	reg, _, err := harness.Load(harness.LoadOptions{})
 	if err != nil {
 		return err
 	}
-	var to target
-	values := map[string]*string{"--on": &to.on, "--dir": &to.dir, "--continue": &to.continueID}
-	for _, name := range args {
-		if name == "--" {
-			break
-		}
-		into := values[name]
-		if into == nil {
-			continue
-		}
-		if *into, args, err = takeFlag(args, name); err != nil {
-			return usageErr(delegateUsage)
-		}
+	t, err := parsePositionals(reg, f.rest)
+	if err != nil || t.harness == "" || t.prompt == "" {
+		return usageErr(delegateUsage)
 	}
-	if to.on != "" {
-		if err := sshremote.Validate(to.on); err != nil {
-			return usageErr("%v", err)
-		}
+	to := target{on: f.on, dir: f.dir, sshArgs: f.extra}
+	if to.on != "" && !f.hasExtra {
+		to.sshArgs = cli.SavedSSHArgs(to.on)
 	}
-	var a runArgs
-	if to.continueID != "" {
-		var ok bool
-		if a, ok = continueArgs(args); !ok || a.prompt == "" || a.tui || to.on != "" || to.dir != "" {
-			return usageErr(delegateUsage)
-		}
-	} else {
-		a, err = parseRun(reg, args)
-		if err != nil || a.harness == "" || a.prompt == "" || (len(a.extra) > 0 && to.on == "") || slices.Contains(args, "--tui") {
-			return usageErr(delegateUsage)
-		}
-		if to.sshArgs = a.extra; to.on != "" && to.sshArgs == nil {
-			to.sshArgs = cli.SavedSSHArgs(to.on)
-		}
-	}
-	return delegateOut(to, a.harness, a.pin, a.prompt, a.yolo, stdout, stderr)
+	return delegateOut(to, t.harness, t.pin, t.prompt, f.yolo, stdout, stderr)
 }
 
 // delegateOut runs delegate for the command line: the reply to stdout, the

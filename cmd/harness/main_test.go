@@ -13,34 +13,54 @@ import (
 
 func TestParseRun(t *testing.T) {
 	reg := harness.Embedded()
-	tuiYolo := runArgs{pin: "hard", yolo: true, tui: true}
-	with := func(base runArgs, edit func(*runArgs)) runArgs { edit(&base); return base }
-	cases := []struct {
+	for _, tc := range []struct {
 		args []string
-		want runArgs
+		want runTarget
 	}{
-		{nil, tuiYolo},
-		{[]string{"codex"}, with(tuiYolo, func(a *runArgs) { a.harness = "codex" })},
-		{[]string{"claude", "max"}, with(tuiYolo, func(a *runArgs) { a.harness, a.pin = "claude", "max" })},
-		{[]string{"agy", "fable"}, with(tuiYolo, func(a *runArgs) { a.harness, a.pin = "antigravity", "fable" })},
-		{[]string{"easy", "fix the lint"}, runArgs{pin: "easy", prompt: "fix the lint", yolo: true}},
-		{[]string{"gpt-6-luna", "hi"}, runArgs{harness: "codex", pin: "gpt-6-luna", prompt: "hi", yolo: true}},
-		{[]string{"--safe", "kimi"}, with(tuiYolo, func(a *runArgs) { a.harness, a.yolo = "kimi", false })},
-		{[]string{"--yolo", "--tui", "claude", "hi"}, runArgs{harness: "claude", pin: "hard", prompt: "hi", yolo: true, tui: true}},
-		{[]string{"codex", "hard", "go", "--", "--sandbox", "read-only"},
-			runArgs{harness: "codex", pin: "hard", prompt: "go", yolo: true, extra: []string{"--sandbox", "read-only"}}},
-		// A model of another harness is not a pin for this one: it is the prompt.
-		{[]string{"claude", "gpt-6-luna"}, runArgs{harness: "claude", pin: "hard", prompt: "gpt-6-luna", yolo: true}},
-	}
-	for _, c := range cases {
-		got, err := parseRun(reg, c.args)
-		if err != nil || !reflect.DeepEqual(got, c.want) {
-			t.Errorf("parseRun(%q) = %+v, %v\nwant %+v", c.args, got, err, c.want)
+		{nil, runTarget{pin: "hard"}},
+		{[]string{"codex"}, runTarget{"codex", "hard", ""}},
+		{[]string{"claude", "max"}, runTarget{"claude", "max", ""}},
+		{[]string{"agy", "fable"}, runTarget{"antigravity", "fable", ""}},
+		{[]string{"easy", "fix the lint"}, runTarget{"", "easy", "fix the lint"}},
+		{[]string{"gpt-6-luna", "hi"}, runTarget{"codex", "gpt-6-luna", "hi"}},
+		{[]string{"claude", "gpt-6-luna"}, runTarget{"claude", "hard", "gpt-6-luna"}},
+	} {
+		if got, err := parsePositionals(reg, tc.args); err != nil || got != tc.want {
+			t.Errorf("parsePositionals(%q) = %+v, %v, want %+v", tc.args, got, err, tc.want)
 		}
 	}
 	var e *exit
-	if _, err := parseRun(reg, []string{"two", "prompts"}); !errors.As(err, &e) || e.code != 2 {
-		t.Errorf("two prompts: want a usage error, got %v", err)
+	if _, err := parsePositionals(reg, []string{"two", "prompts"}); !errors.As(err, &e) || e.code != 2 {
+		t.Errorf("two prompts: %v", err)
+	}
+}
+
+func TestExecutionFlags(t *testing.T) {
+	for _, args := range [][]string{
+		{"--on", "box", "--dir", "proj", "--safe", "codex", "hard", "--verbose is broken", "--", "--on", "-v"},
+		{"codex", "--safe", "hard", "--dir", "proj", "--verbose is broken", "--on", "box", "--", "--on", "-v"},
+	} {
+		f, err := parseExecFlags(args)
+		want := execFlags{on: "box", dir: "proj", rest: []string{"codex", "hard", "--verbose is broken"}, hasExtra: true, extra: []string{"--on", "-v"}}
+		if err != nil || !reflect.DeepEqual(f, want) {
+			t.Errorf("flags %q = %+v, %v", args, f, err)
+		}
+	}
+	if f, err := parseExecFlags([]string{"--yolo", "--tui", "claude", "hi"}); err != nil || !f.yolo || !f.tui {
+		t.Errorf("flags = %+v, %v", f, err)
+	}
+	if id, safe, err := parseResume([]string{"id", "--safe"}); err != nil || !safe || id != "id" {
+		t.Errorf("resume = %q, %t, %v", id, safe, err)
+	}
+	for _, args := range [][]string{{"--safe", "--yolo"}, {"--bogus"}, {"--on", "-bad"}, {"--dir", ""}, {"--continue", "id", "--on", "box"}, {"resume", "--dir", "x", "id"}, {"delegate", "--continue", "id", ""}} {
+		var e *exit
+		var out bytes.Buffer
+		if err := run(args, &out, &out); !errors.As(err, &e) || e.code != 2 {
+			t.Errorf("%q: %v", args, err)
+		}
+	}
+	if _, err := resolveLocalDir(filepath.Join(t.TempDir(), "missing")); err == nil {
+		t.Fatal("accepted missing directory")
 	}
 }
 
