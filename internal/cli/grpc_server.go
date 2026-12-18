@@ -100,10 +100,7 @@ func serve(ctx context.Context, drain <-chan struct{}, listen string, local harn
 	}
 	watches, endWatches := context.WithCancel(context.Background())
 	defer endWatches()
-	server := grpc.NewServer(grpc.WaitForHandlers(true),
-		grpc.MaxRecvMsgSize(maxRecordSize), grpc.MaxSendMsgSize(maxRecordSize),
-		grpc.KeepaliveParams(keepalive.ServerParameters{Time: 15 * time.Second, Timeout: 15 * time.Second}),
-		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{MinTime: 10 * time.Second}))
+	server := newServer()
 	healthpb.RegisterHealthServer(server, &daemonHealth{Server: d.health, closing: watches})
 	pb.RegisterDelegationServer(server, d)
 	done := make(chan error, 1)
@@ -314,4 +311,11 @@ func (d *daemon) Run(stream pb.Delegation_RunServer) error {
 		return err
 	}
 	return send(&pb.RunResponse{Value: &pb.RunResponse_StopReason{StopReason: string(stop)}})
+}
+
+func newServer() *grpc.Server {
+	return grpc.NewServer(grpc.WaitForHandlers(true),
+		grpc.MaxRecvMsgSize(maxRecordSize), grpc.MaxSendMsgSize(maxRecordSize),
+		grpc.KeepaliveParams(keepalive.ServerParameters{Time: 15 * time.Second, Timeout: 15 * time.Second}),
+		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{MinTime: 10 * time.Second}))
 }

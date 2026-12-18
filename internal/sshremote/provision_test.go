@@ -55,7 +55,7 @@ func TestHelper(t *testing.T) {
 	write("ssh", `#!/bin/sh
 [ "$1" = -p ] && [ "$2" = 2222 ] || exit 2
 shift 2
-if [ "$1" = -tt ]; then shift; fi
+if [ "$1" = -tt ] || [ "$1" = -T ]; then shift; fi
 [ "$1" = box ] && [ "$#" = 2 ] || exit 3
 exec sh -c "$2"
 `)

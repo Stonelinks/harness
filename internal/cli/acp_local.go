@@ -11,16 +11,17 @@ import (
 
 	"github.com/Stonelinks/harness"
 	pb "github.com/Stonelinks/harness/harness/v1"
+	"github.com/Stonelinks/harness/internal/sshremote"
 	acp "github.com/coder/acp-go-sdk"
 )
 
-// ACPPrompt runs a local turn and records it in CLI history.
+// ACPPrompt runs an ACP turn and records it in CLI history.
 func ACPPrompt(ctx context.Context, req harness.ACPRequest) (harness.ACPReply, error) {
 	_, reply, err := FromEnv().ACPPrompt(ctx, req)
 	return reply, err
 }
 
-// Prompt runs a local turn as the configuration says: checked against the
+// Prompt runs an ACP turn as the configuration says: checked against the
 // bank, recorded, uploaded, and with the recall tool. It returns the turn's
 // history ID, which names nothing when history is off.
 func (c Config) Prompt(ctx context.Context, req harness.ACPRequest) (string, harness.ACPReply, error) {
@@ -30,8 +31,49 @@ func (c Config) Prompt(ctx context.Context, req harness.ACPRequest) (string, har
 	if err := c.RequireMemory(ctx); err != nil {
 		return "", harness.ACPReply{}, err
 	}
-	if _, own := req.MCP["harness"]; c.Recall && !own {
-		server, err := c.RecallServer()
+	_, own := req.MCP["harness"]
+	return c.acpPrompt(ctx, req, c.Recall && !own)
+}
+
+// ACPPrompt runs an ACP turn, recorded and uploaded as configured.
+func (c Config) ACPPrompt(ctx context.Context, req harness.ACPRequest) (string, harness.ACPReply, error) {
+	return c.acpPrompt(ctx, req, false)
+}
+
+func (c Config) acpPrompt(ctx context.Context, req harness.ACPRequest, recall bool) (string, harness.ACPReply, error) {
+	host, remote := sshHost(req.Via)
+	if remote {
+		if err := sshremote.Validate(host); err != nil {
+			return "", harness.ACPReply{}, err
+		}
+	}
+	if host != "" && !filepath.IsAbs(req.Dir) {
+		return "", harness.ACPReply{}, fmt.Errorf("a remote session needs an absolute directory, got %q", req.Dir)
+	}
+	dir, err := filepath.Abs(req.Dir)
+	if err != nil {
+		return "", harness.ACPReply{}, err
+	}
+	start := newTurn(harness.Resolution{Harness: req.Harness, Model: req.Model, Effort: req.Effort}, dir, req.Prompt, false)
+	start.Session.Host = host
+	if recall {
+		server := harness.Server{}
+		if host == "" {
+			server, err = c.RecallServer()
+		} else {
+			// The remote recall tool reaches this process's search through
+			// a reverse forward, never the bank itself.
+			var path string
+			var flags []string
+			var done func()
+			path, flags, done, err = openCallback(start.Session.Id, c.Search, nil)
+			if err == nil {
+				defer done()
+				ctx = sshremote.WithCallback(ctx, sshremote.Callback{Path: path, Flags: flags})
+				server = harness.Server{Command: "harness", Args: []string{"mcp", "--no-delegate"},
+					Env: map[string]string{GRPCAddrEnv: "unix:" + path, recallTurnEnv: start.Session.Id, MemoryBankEnv: "off"}}
+			}
+		}
 		if err != nil {
 			return "", harness.ACPReply{}, err
 		}
@@ -39,20 +81,24 @@ func (c Config) Prompt(ctx context.Context, req harness.ACPRequest) (string, har
 		maps.Copy(servers, req.MCP)
 		req.MCP = servers
 	}
-	return c.ACPPrompt(ctx, req)
-}
-
-// ACPPrompt runs a local turn, recorded and uploaded as configured.
-func (c Config) ACPPrompt(ctx context.Context, req harness.ACPRequest) (string, harness.ACPReply, error) {
-	dir, err := filepath.Abs(req.Dir)
-	if err != nil {
-		return "", harness.ACPReply{}, err
-	}
-	start := newTurn(harness.Resolution{Harness: req.Harness, Model: req.Model, Effort: req.Effort}, dir, req.Prompt, false)
 	reply, err := c.recordTurn(ctx, start, false, nil, func(emit emitUpdate) (acp.StopReason, error) {
 		return driveACP(ctx, start, req, emit)
 	})
 	return start.Session.Id, reply, err
+}
+
+// sshHost is the machine via runs agents on, empty for this one.
+func sshHost(via harness.Transport) (string, bool) {
+	switch v := via.(type) {
+	case harness.SSH:
+		return v.Host, true
+	case *harness.SSH:
+		if v == nil {
+			return "", true
+		}
+		return v.Host, true
+	}
+	return "", false
 }
 
 // AgentTurn runs one turn of a registry agent over ACP in this process,

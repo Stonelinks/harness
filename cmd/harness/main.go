@@ -132,6 +132,8 @@ func main() {
 func run(args []string, stdout, stderr io.Writer) error {
 	if len(args) > 0 {
 		switch args[0] {
+		case "_acp":
+			return cmdACP(args[1:], os.Stdin, stdout)
 		case "--version":
 			version := "(devel)"
 			if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {

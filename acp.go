@@ -99,6 +99,11 @@ func (l Local) Connect(ctx context.Context, harnessID string) (io.ReadWriteClose
 	if id, ok := ctx.Value(sessionContextKey{}).(string); ok {
 		cmd.Env = append(cmd.Environ(), sessionEnv+"="+id)
 	}
+	return startConn(ctx, cmd, io.Discard)
+}
+
+// startConn runs cmd as an ACP connection. Closing it ends and reaps cmd's group.
+func startConn(ctx context.Context, cmd *exec.Cmd, stderr io.Writer) (io.ReadWriteCloser, error) {
 	p, err := wire.StartProcess(cmd)
 	if err != nil {
 		return nil, err
@@ -107,7 +112,7 @@ func (l Local) Connect(ctx context.Context, harnessID string) (io.ReadWriteClose
 	force := make(chan struct{})
 	c := &localConn{stdout: p.Stdout, Writer: p.Stdin, exited: exited}
 	go func() {
-		_, _ = io.Copy(io.Discard, p.Stderr)
+		_, _ = io.Copy(stderr, p.Stderr)
 		close(stderrDone)
 	}()
 	go func() {

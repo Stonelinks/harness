@@ -96,7 +96,16 @@ func (t Target) Upload(ctx context.Context, force bool) (string, error) {
 	if t.Out == nil {
 		t.Out = io.Discard
 	}
-	probe, err := t.Shell(ctx, `uname -sm; if [ -x "$B" ]; then cat "$R/harness.sha256" 2>/dev/null || true; fi`)
+	script := `uname -sm; if [ -x "$B" ]; then cat "$R/harness.sha256" 2>/dev/null || true; fi`
+	// sshd binds the reverse forward before the helper starts. Reserve a
+	// private directory for it even on systems that ignore socket modes.
+	if path := CallbackFrom(ctx).Path; path != "" {
+		if !callbackPath.MatchString(path) {
+			return "", errors.New("invalid callback path")
+		}
+		script += "; mkdir -m 700 " + Quote(filepath.Dir(path))
+	}
+	probe, err := t.Shell(ctx, script, "-T")
 	if err != nil {
 		return "", err
 	}
@@ -122,11 +131,11 @@ func (t Target) Upload(ctx context.Context, force bool) (string, error) {
 	_, _ = fmt.Fprintf(t.Out, "harness\tuploading (%s)\n", filepath.Base(dir))
 	// Stage the archive first. Recheck under the lock: another caller may
 	// already have installed it. Drain before replacing active agents' scripts.
-	script := `d=$(mktemp -d "$R/new.XXXXXX") || exit 1; trap 'rm -rf "$d"' EXIT; trap 'exit 1' HUP INT TERM; ` +
+	script = `d=$(mktemp -d "$R/new.XXXXXX") || exit 1; trap 'rm -rf "$d"' EXIT; trap 'exit 1' HUP INT TERM; ` +
 		`tar -xzf - -C "$d" || exit 1; ` + Locked(
 		`if [ -x "$B" ] && cmp -s "$d/sha256" "$R/harness.sha256"; then exit 0; fi; `+StopDaemon(force)+
 			`echo updating >"$R/harness.sha256" && rm -rf "$R/lib" && mv "$d/lib" "$R/lib" && mv -f "$d"/bin/* "$R/bin/" && mv "$d/sha256" "$R/harness.sha256";`)
-	cmd, err := t.Shell(ctx, script)
+	cmd, err := t.Shell(ctx, script, "-T")
 	if err != nil {
 		return "", err
 	}
