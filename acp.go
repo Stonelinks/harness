@@ -26,9 +26,10 @@ type Transport interface {
 
 // Local runs the harness's ACP server as a child of this process.
 type Local struct {
-	Argv []string // replaces the harness's own ACP command
-	Env  []string // nil means this process's environment
-	Dir  string   // the child's working directory; empty means the current one
+	Argv    []string // replaces the harness's own ACP command
+	Env     []string // nil means this process's environment
+	Dir     string   // the child's working directory; empty means the current one
+	Runtime string   // optional harness build dir (dist, dist/<id>, or dist/bin) for bundled adapters and Kimi
 }
 
 // acpAdapters serve ACP for the CLIs that have no ACP server of their own. Each
@@ -46,11 +47,22 @@ var acpModes = map[string]string{Claude: "default"}
 // ACPCommand is the command line of a harness's ACP server, and what to add to
 // its environment.
 func ACPCommand(harnessID string) (argv, env []string, err error) {
+	return acpCommand(harnessID, "")
+}
+
+func acpCommand(harnessID, runtime string) (argv, env []string, err error) {
 	id := CanonicalID(harnessID)
 	switch id {
 	case Antigravity:
 		return []string{"agy", "acp"}, nil, nil
 	case Kimi:
+		if runtime != "" {
+			bin, err := resolveInRuntime(runtime, "kimi")
+			if err != nil {
+				return nil, nil, fmt.Errorf("%s: %w", id, err)
+			}
+			return []string{bin, "acp"}, nil, nil
+		}
 		return []string{kimiBin(), "acp"}, nil, nil
 	}
 	adapter, ok := acpAdapters[id]
@@ -64,7 +76,12 @@ func ACPCommand(harnessID string) (argv, env []string, err error) {
 		}
 		return nil, nil, fmt.Errorf("%s has no ACP server here yet", harnessID)
 	}
-	bin, err := exec.LookPath(ResolveCommand(adapter.bin))
+	var bin string
+	if runtime != "" {
+		bin, err = resolveInRuntime(runtime, adapter.bin)
+	} else {
+		bin, err = exec.LookPath(ResolveCommand(adapter.bin))
+	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s: missing ACP adapter %s: %w", id, adapter.bin, err)
 	}
@@ -81,7 +98,7 @@ func (l Local) Connect(ctx context.Context, harnessID string) (io.ReadWriteClose
 	var env []string
 	if argv == nil {
 		var err error
-		if argv, env, err = ACPCommand(harnessID); err != nil {
+		if argv, env, err = acpCommand(harnessID, l.Runtime); err != nil {
 			return nil, err
 		}
 	}

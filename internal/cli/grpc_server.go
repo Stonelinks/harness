@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -74,6 +75,9 @@ func serve(ctx context.Context, drain <-chan struct{}, listen string, local harn
 	if path, ok := strings.CutPrefix(listen, "unix:"); ok {
 		// The caller holds the daemon lock, so a socket left here is a dead daemon's.
 		network, at = "unix", path
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			return err
+		}
 		_ = os.Remove(path)
 	}
 	l, err := net.Listen(network, at)

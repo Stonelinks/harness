@@ -41,7 +41,7 @@ Use `--safe` for the provider's normal permission and sandbox settings. The CLI'
 
 Supply your own MCP servers and expected skills in the tool check manifest. For example, `{"servers":{"docs":{"url":"http://localhost:8000/mcp"}}}` checks an HTTP MCP server you run locally.
 
-To work on another machine, set it up once over SSH. Setup installs missing CLIs under `~/.harness`, starts a loopback daemon, walks through provider sign-in, and saves the SSH flags given after `--`, so later commands need only the destination. Kimi setup copies the local provider configuration to the isolated remote home. Use `--use-home` to run with the remote account's existing CLIs and logins. A delegation upgrades an outdated daemon after its active turns finish.
+To work on another machine, set it up once over SSH. Setup uploads content-addressed payloads under `~/.harness/builds/<sha256>`, keeps each caller's daemon Unix socket (`serve.sock`), PID and isolated home under `~/.harness/clients/<client-id>`, walks through provider sign-in, and saves the SSH flags given after `--`, so later commands need only the destination. Multiple users on the same remote host — and multiple callers SSHing as the same remote user (such as `root`) — stay isolated from each other and share identical builds read-only. Kimi setup copies the local provider configuration to the isolated remote home. Use `--use-home` to run with the remote account's existing CLIs and logins. Existing remotes with `~/.harness/use-home` or `~/.harness/home` keep working seamlessly and drain any legacy daemon on first upgrade. A delegation upgrades an outdated daemon after its active turns finish.
 
 ```sh
 harness remote setup my-host
@@ -108,7 +108,7 @@ func main() {
 }
 ```
 
-To pin a build, pass its Git commit hash in place of `main`. Go records the resolved version in `go.mod`. Registry lookups work offline. To run a turn, put the provider executable on PATH. Claude and Codex also use the adapters in the checkout’s `dist/bin` directory. `ACPPrompt` streams updates through `OnUpdate` and returns the provider's session ID in `reply.Session`. Permission requests are denied by default. Set `Approve` to apply the calling application's policy.
+To pin a build, pass its Git commit hash in place of `main`. Go records the resolved version in `go.mod`. Registry lookups work offline. To run a turn, put the provider executable on PATH. Claude, Codex and Kimi also use the adapters built in `dist/`. To bundle a pinned `harness` build inside an application without placing `harness` on PATH (where it would shadow a user's standalone CLI), either place or symlink the built `dist/` tree at `<exe-dir>/.harness` (not on PATH), or pass its path via `Runtime` on `harness.Local`, `harness.SSH`, `harness.Options` and `history.Config` (using an app-owned variable rather than exporting `HARNESS_*` into the user's shell). `ACPPrompt` streams updates through `OnUpdate` and returns the provider's session ID in `reply.Session`. Permission requests are denied by default. Set `Approve` to apply the calling application's policy.
 
 Use `OpenACPSession` when a conversation spans multiple turns. The context passed to it controls the session lifetime. Keep the returned session for follow-up prompts, or pass its `ID` as `ResumeID` in a later call using the same provider and working directory.
 
@@ -127,7 +127,7 @@ if err != nil {
 fmt.Println(turn.Text)
 ```
 
-To run on a machine set up with `harness remote setup`, pass `harness.SSH` as `Via`, in either call. `Dir` must be an absolute path on that machine. The connection brings the remote harness up to date from the payloads built beside the running executable, beside a `harness` on PATH, or under `HARNESS_REMOTE_PAYLOADS`, and resolves the provider's adapter there. `Args` holds extra SSH flags and `Out` receives provisioning progress and remote diagnostics. Cancelling the context or closing the session ends the remote agent. `ResumeID` works as it does locally, and `history.Config` records the host.
+To run on a machine set up with `harness remote setup`, pass `harness.SSH` as `Via`, in either call. `Dir` must be an absolute path on that machine. The connection uploads its versioned payload under `~/.harness/builds/<sha256>` on the remote — never stopping or replacing the CLI's daemon or another version's build — using `SSH.Runtime`, a private `<exe-dir>/.harness` bundle, payloads built beside the executable, `HARNESS_REMOTE_PAYLOADS`, or a `harness` on PATH. `Args` holds extra SSH flags, `Client` optionally names a remote client ID under `~/.harness/clients/` to reuse logins from (defaulting to the local CLI's `client-id` when present), and `Out` receives provisioning progress and remote diagnostics. Cancelling the context or closing the session ends the remote agent. `ResumeID` works as it does locally, and `history.Config` records the host. Old builds under `~/.harness/builds/` are immutable and may be pruned manually when unused.
 
 ```go
 reply, err := harness.ACPPrompt(ctx, harness.ACPRequest{
@@ -157,7 +157,7 @@ cfg := history.Config{
 session, reply, err := cfg.Prompt(ctx, harness.ACPRequest{Harness: choice.Harness, Model: choice.Model, Dir: workdir, Prompt: prompt})
 ```
 
-`Prompt` takes the same request as `harness.ACPPrompt` and also returns the turn's ID in the history file. `Recall` searches the bank directly and `Check` reports a configuration that cannot work or a required bank that does not answer. The recall tool is served by the harness CLI, which must be installed beside the application. This package brings in SQLite; the other two do not.
+`Prompt` takes the same request as `harness.ACPPrompt` and also returns the turn's ID in the history file. `Recall` searches the bank directly and `Check` reports a configuration that cannot work or a required bank that does not answer. Explicit `history.Config` banks ignore any enclosing CLI delegation environment (`HARNESS_RECALL_TURN`). The recall tool is served by the `harness` binary from `Config.Runtime`, a private `<exe-dir>/.harness` bundle, or PATH. This package brings in SQLite; the other two do not.
 
 ## Development
 

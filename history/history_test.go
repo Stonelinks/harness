@@ -1,6 +1,11 @@
 package history
 
 import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -30,5 +35,73 @@ func TestCheckConfiguration(t *testing.T) {
 	}
 	if _, err := (Config{}).Recall(t.Context(), "q"); err == nil || !strings.Contains(err.Error(), "not configured") {
 		t.Errorf("recall with no memory: %v", err)
+	}
+}
+
+// An explicit library Config must ignore an enclosing CLI delegation's
+// HARNESS_RECALL_TURN and resolve its recall helper from Config.Runtime.
+func TestRecallIsolatedFromCLIEnvAndUsesRuntime(t *testing.T) {
+	t.Setenv("HARNESS_RECALL_TURN", "enclosing-cli-turn")
+	t.Setenv("HARNESS_GRPC_ADDR", "127.0.0.1:1")
+
+	hits := 0
+	bank := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		switch r.URL.Path {
+		case "/app/stats":
+			w.WriteHeader(http.StatusOK)
+		case "/app/memories/recall":
+			_, _ = io.WriteString(w, `{"results":[{"text":"app-memory"}]}`)
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer bank.Close()
+
+	runtimeDir := t.TempDir()
+	binDir := filepath.Join(runtimeDir, "bin")
+	if err := os.MkdirAll(binDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	helper := filepath.Join(binDir, "harness")
+	if err := os.WriteFile(helper, []byte("#!/bin/sh\n"), 0o700); err != nil { //nolint:gosec // test fixture
+		t.Fatal(err)
+	}
+	// Empty PATH proves Runtime is used rather than PATH's CLI.
+	t.Setenv("PATH", "")
+
+	cfg := Config{
+		Runtime: runtimeDir,
+		Memory:  Memory{Bank: bank.URL + "/app", Recall: true, Required: true},
+	}
+	if err := cfg.Check(t.Context()); err != nil {
+		t.Fatalf("Check with HARNESS_RECALL_TURN set: %v", err)
+	}
+	got, err := cfg.Recall(t.Context(), "anything")
+	if err != nil || !strings.Contains(got, "app-memory") {
+		t.Fatalf("Recall with HARNESS_RECALL_TURN set: %q, %v", got, err)
+	}
+	if hits != 2 {
+		t.Fatalf("expected 2 direct hits to app bank, got %d", hits)
+	}
+	server, err := cfg.internal().RecallServer()
+	if err != nil {
+		t.Fatalf("RecallServer: %v", err)
+	}
+	wantHelper, err := filepath.EvalSymlinks(helper)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if server.Command != wantHelper {
+		t.Fatalf("RecallServer command = %q, want %q", server.Command, wantHelper)
+	}
+	if server.Env["HARNESS_MEMORY_BANK"] != bank.URL+"/app" || server.Env["HARNESS_RECALL_TURN"] != "off" {
+		t.Fatalf("RecallServer env = %v", server.Env)
+	}
+	// Missing helper in an explicit Runtime errors rather than falling back.
+	bad := Config{Runtime: t.TempDir(), Memory: Memory{Bank: bank.URL + "/app", Recall: true}}
+	if _, err := bad.internal().RecallServer(); err == nil {
+		t.Fatal("RecallServer with empty Runtime succeeded")
 	}
 }

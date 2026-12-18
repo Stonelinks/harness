@@ -10,11 +10,13 @@ import (
 // Config says what a turn keeps and shares. The zero value records nothing
 // and never contacts a memory service.
 type Config struct {
-	History  string // SQLite history file; empty records nothing
-	Bank     string // Hindsight bank URL; empty means no memory
-	Upload   bool   // deliver recorded turns to the bank
-	Recall   bool   // give agents the recall tool, and answer Recall
-	Required bool   // an unreachable bank fails a turn before it starts
+	History    string // SQLite history file; empty records nothing
+	Runtime    string // optional harness build dir for the recall helper, adapters and remote payloads
+	Bank       string // Hindsight bank URL; empty means no memory
+	RecallTurn string // active delegated turn route; set only by FromEnv for CLI subprocesses
+	Upload     bool   // deliver recorded turns to the bank
+	Recall     bool   // give agents the recall tool, and answer Recall
+	Required   bool   // an unreachable bank fails a turn before it starts
 }
 
 const (
@@ -30,10 +32,14 @@ const (
 // FromEnv is the CLI's configuration: history beside its other state, and the
 // local bank with everything on, unless the environment says otherwise.
 func FromEnv() Config {
-	c := Config{History: filepath.Join(stateDir(), "history.db"), Bank: cmp.Or(os.Getenv(MemoryBankEnv), bankURL)}
+	turn := os.Getenv(recallTurnEnv)
+	if turn == "off" {
+		turn = ""
+	}
+	c := Config{History: filepath.Join(stateDir(), "history.db"), Bank: cmp.Or(os.Getenv(MemoryBankEnv), bankURL), RecallTurn: turn}
 	if c.Bank == "off" {
 		// A delegated turn still recalls: its memory is its caller's, not this machine's.
-		c.Bank, c.Recall = "", os.Getenv(recallTurnEnv) != ""
+		c.Bank, c.Recall = "", c.RecallTurn != ""
 		return c
 	}
 	c.Upload, c.Recall, c.Required = true, true, os.Getenv(MemoryOptionalEnv) == ""

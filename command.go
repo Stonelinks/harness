@@ -31,6 +31,9 @@ type Options struct {
 	// Probe restricts a one-shot run to what `check` needs: machine-readable
 	// output and only the probe's shell commands allowed.
 	Probe bool
+	// Runtime is an optional harness build dir (dist, dist/<id>, or dist/bin)
+	// used to resolve bundled tools such as Kimi without placing them on PATH.
+	Runtime string
 	// MCP servers offered to this run only; no user config is changed.
 	MCP map[string]Server
 }
@@ -285,7 +288,14 @@ func build(res Resolution, opts Options, tui, dry bool) (*Cmd, error) {
 			// not seen. Trust is for this run only; nothing is remembered.
 			c.Env = append(c.Env, kimiTrustEnv)
 		}
-		argv = append([]string{kimiBin()}, extra...)
+		kimi := kimiBin()
+		if opts.Runtime != "" {
+			var err error
+			if kimi, err = resolveInRuntime(opts.Runtime, "kimi"); err != nil {
+				return nil, err
+			}
+		}
+		argv = append([]string{kimi}, extra...)
 		if tui && prompt != "" {
 			prompt = strings.ReplaceAll(prompt, "\r\n", "\n")
 			if controlChars.MatchString(prompt) {

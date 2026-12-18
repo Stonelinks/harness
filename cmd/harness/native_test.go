@@ -154,8 +154,8 @@ func TestRunRemoteCustomAgentRoutesToDelegate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(logged), "_native") || !strings.Contains(string(logged), "-L") {
-		t.Fatalf("custom agent did not route through daemon tunnel:\n%s", logged)
+	if strings.Contains(string(logged), "_native") || !strings.Contains(string(logged), "serve.lock") {
+		t.Fatalf("custom agent did not route through daemon handshake:\n%s", logged)
 	}
 }
 

@@ -406,23 +406,32 @@ func TestLocalDaemonAddress(t *testing.T) {
 	mockBank(t, func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
 	})
-	// A home too deep for a socket path gets one under /tmp, the same each time.
+	// A home too deep for a socket path gets one under a private /tmp dir, the same each time.
 	addr := localAddr()
 	path := strings.TrimPrefix(addr, "unix:")
-	if len(filepath.Join(home, ".local", "share", "harness", "serve.sock")) > 100 && (filepath.Dir(path) != "/tmp" || addr != localAddr()) {
+	if len(filepath.Join(home, ".local", "share", "harness", "serve.sock")) > 100 && (filepath.Dir(filepath.Dir(path)) != "/tmp" || addr != localAddr()) {
 		t.Fatalf("socket for a deep home: %s", addr)
 	}
 	if len(path) > 100 || !strings.HasPrefix(addr, "unix:") {
 		t.Fatalf("local address %s", addr)
 	}
+	t.Cleanup(func() {
+		if filepath.Dir(filepath.Dir(path)) == "/tmp" {
+			_ = os.RemoveAll(filepath.Dir(path))
+		} else {
+			_ = os.Remove(path)
+		}
+	})
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Remove(path) })
 	write(t, path, "left by a daemon that died")
 	d := testDaemonOn(t, addr)
 	if d.addr != addr {
 		t.Fatalf("daemon address %s, want %s", d.addr, addr)
+	}
+	if info, err := os.Stat(filepath.Dir(path)); err != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("socket dir is not private to its user: %v, %v", info, err)
 	}
 	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("socket is not private to its user: %v, %v", info, err)

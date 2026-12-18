@@ -11,6 +11,7 @@ import (
 
 	"github.com/Stonelinks/harness"
 	pb "github.com/Stonelinks/harness/harness/v1"
+	"github.com/Stonelinks/harness/internal/bundle"
 	"github.com/Stonelinks/harness/internal/sshremote"
 	acp "github.com/coder/acp-go-sdk"
 )
@@ -57,6 +58,28 @@ func (c Config) acpPrompt(ctx context.Context, req harness.ACPRequest, recall bo
 	dir, err := filepath.Abs(req.Dir)
 	if err != nil {
 		return "", harness.ACPReply{}, err
+	}
+	if c.Runtime != "" {
+		switch via := req.Via.(type) {
+		case nil:
+			req.Via = harness.Local{Dir: dir, Runtime: c.Runtime}
+		case harness.Local:
+			if via.Runtime == "" {
+				via.Runtime = c.Runtime
+				req.Via = via
+			}
+		case harness.SSH:
+			if via.Runtime == "" {
+				via.Runtime = c.Runtime
+				req.Via = via
+			}
+		case *harness.SSH:
+			if via.Runtime == "" {
+				copySSH := *via
+				copySSH.Runtime = c.Runtime
+				req.Via = &copySSH
+			}
+		}
 	}
 	start := newTurn(harness.Resolution{Harness: req.Harness, Model: req.Model, Effort: req.Effort}, dir, req.Prompt, false)
 	start.Session.Host = host
@@ -111,16 +134,26 @@ func AgentTurn(ctx context.Context, session *pb.Session, res harness.Resolution,
 }
 
 // RecallServer is the MCP server that gives an agent the recall tool over this
-// configuration's bank: the installed harness CLI, which serves it.
+// configuration's bank: the installed harness CLI, or the one in Config.Runtime.
 func (c Config) RecallServer() (harness.Server, error) {
 	if err := c.Validate(); err != nil {
 		return harness.Server{}, err
 	}
-	bin, err := exec.LookPath(harness.ResolveCommand("harness"))
+	var bin string
+	var err error
+	if c.Runtime != "" {
+		binDir := bundle.Bin(c.Runtime)
+		if binDir == "" {
+			return harness.Server{}, fmt.Errorf("harness runtime %q has no bin directory", c.Runtime)
+		}
+		bin, err = exec.LookPath(filepath.Join(binDir, "harness"))
+	} else {
+		bin, err = exec.LookPath(harness.ResolveCommand("harness"))
+	}
 	if err != nil {
 		return harness.Server{}, fmt.Errorf("the recall tool is served by the harness CLI: %w", err)
 	}
-	return harness.Server{Command: bin, Args: []string{"mcp", "--no-delegate"}, Env: map[string]string{MemoryBankEnv: c.Bank}}, nil
+	return harness.Server{Command: bin, Args: []string{"mcp", "--no-delegate"}, Env: map[string]string{MemoryBankEnv: c.Bank, recallTurnEnv: "off"}}, nil
 }
 
 func acpOutcome(stop acp.StopReason, err, ctxErr error) string {

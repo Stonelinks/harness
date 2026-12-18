@@ -10,9 +10,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
+
+	"github.com/Stonelinks/harness/internal/bundle"
 )
+
+var checksumRe = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,128}$`)
 
 // platform names the harness build for a remote's `uname -sm`.
 func platform(uname string) (string, error) {
@@ -27,11 +32,25 @@ func platform(uname string) (string, error) {
 	return "", fmt.Errorf("no harness build for a %q remote (Linux arm64 and x86_64, and macOS arm64, only)", strings.TrimSpace(uname))
 }
 
-// Build locates the payload and checksum for a remote's uname -sm.
+// Build locates the payload and checksum for a remote's uname -sm using the
+// default search order.
 func Build(uname string) (dir, sum string, err error) {
+	return BuildFrom("", uname)
+}
+
+// BuildFrom locates the payload and checksum for a remote's uname -sm. When
+// runtime is non-empty, only that harness build directory is searched.
+func BuildFrom(runtime, uname string) (dir, sum string, err error) {
 	name, err := platform(uname)
 	if err != nil {
 		return "", "", err
+	}
+	if runtime != "" {
+		root := bundle.Remote(runtime)
+		if root == "" {
+			return "", "", fmt.Errorf("harness runtime %q has no remote payloads directory", runtime)
+		}
+		return payload(filepath.Join(root, name))
 	}
 	if root := os.Getenv("HARNESS_REMOTE_PAYLOADS"); root != "" {
 		return payload(filepath.Join(root, name))
@@ -41,7 +60,14 @@ func Build(uname string) (dir, sum string, err error) {
 		return "", "", err
 	}
 	dir, sum, err = bundled(self, name)
-	// Go applications may use the installed CLI's payloads.
+	if errors.Is(err, os.ErrNotExist) {
+		if root := bundle.Remote(bundle.BesideExecutable()); root != "" {
+			if pdir, psum, perr := payload(filepath.Join(root, name)); perr == nil {
+				return pdir, psum, nil
+			}
+		}
+	}
+	// Go applications with no private bundle may use the installed CLI's payloads.
 	if filepath.Base(self) != "harness" && errors.Is(err, os.ErrNotExist) {
 		if bin, lookupErr := exec.LookPath("harness"); lookupErr == nil {
 			return bundled(bin, name)
@@ -64,18 +90,24 @@ func payload(dir string) (string, string, error) {
 		return "", "", fmt.Errorf("%w (install the matching remote payload or set HARNESS_REMOTE_PAYLOADS)", err)
 	}
 	sum := strings.TrimSpace(string(data))
-	if sum == "" {
-		return "", "", fmt.Errorf("empty harness checksum in %s", dir)
+	if sum == "" || sum == "." || sum == ".." || !checksumRe.MatchString(sum) {
+		return "", "", fmt.Errorf("invalid harness checksum %q in %s", sum, dir)
 	}
 	return dir, sum, nil
 }
 
-// DaemonPID sets $pid to the running daemon's, or to nothing. A bare Linux
-// may lack ps, and macOS has no /proc.
+// DaemonPID sets $pid to the running daemon's under $R, or to nothing. A bare
+// Linux may lack ps, and macOS has no /proc.
 const DaemonPID = `pid=$(cat "$R/serve.pid" 2>/dev/null); ` +
 	`if [ -z "$pid" ] || ! { ps -p "$pid" -o command= || tr '\0' ' ' <"/proc/$pid/cmdline"; } 2>/dev/null | grep -q 'harness serve'; then pid=; fi; `
 
-// StopDaemon drains the daemon before replacement unless forced.
+// LegacyDaemonPID sets $lpid to a pre-migration daemon running directly under
+// $BASE (before per-client isolation), or to nothing.
+const LegacyDaemonPID = `lpid=; if [ -n "${BASE:-}" ] && [ "$R" != "$BASE" ]; then ` +
+	`lpid=$(cat "$BASE/serve.pid" 2>/dev/null); ` +
+	`if [ -z "$lpid" ] || ! { ps -p "$lpid" -o command= || tr '\0' ' ' <"/proc/$lpid/cmdline"; } 2>/dev/null | grep -q 'harness serve'; then lpid=; fi; fi; `
+
+// StopDaemon drains the daemon under $R before replacement unless forced.
 func StopDaemon(force bool) string {
 	signal := "TERM"
 	if force {
@@ -85,19 +117,38 @@ func StopDaemon(force bool) string {
 		`while [ -n "$pid" ]; do sleep 0.2; ` + DaemonPID + `done; fi; rm -f "$R/serve.pid"; `
 }
 
+// StopLegacyDaemon drains a pre-migration daemon under $BASE once, when
+// migrating an existing single-caller remote into $BASE/clients/<client-id>.
+func StopLegacyDaemon(force bool) string {
+	signal := "TERM"
+	if force {
+		signal = "INT"
+	}
+	return LegacyDaemonPID + `if [ -n "$lpid" ]; then (R="$BASE"; ` + Locked(
+		DaemonPID+`if [ -n "$pid" ]; then kill -`+signal+` "$pid"; echo "daemon: stopping" >&2; `+
+			`while [ -n "$pid" ]; do sleep 0.2; `+DaemonPID+`done; fi; rm -f "$R/serve.pid";`) + `); fi; `
+}
+
 // Locked serializes deployment, PID changes and readiness across SSH callers. The
 // subshell owns fd 9. Neither the daemon nor the forward inherits the lock.
 func Locked(script string) string {
-	return `(exec 9<>"$R/serve.lock" || exit 1; if command -v flock >/dev/null; then flock -x 9; ` +
+	return lockedOn(`"$R/serve.lock"`, script)
+}
+
+func lockedOn(lockPath, script string) string {
+	return `(exec 9<>` + lockPath + ` || exit 1; if command -v flock >/dev/null; then flock -x 9; ` +
 		`else /usr/bin/perl -e 'flock(STDIN, 2) or die $!' <&9; fi || exit 1; ` + script + ` ) || exit $?; `
 }
 
-// Upload installs the matching payload if needed and returns its checksum.
+// Upload installs the matching payload under ~/.harness/builds/<sha256> if
+// needed and, for non-isolated CLI targets, activates it for this client.
 func (t Target) Upload(ctx context.Context, force bool) (checksum string, err error) {
 	if t.Out == nil {
 		t.Out = io.Discard
 	}
-	script := `uname -sm; if [ -x "$B" ]; then cat "$R/harness.sha256" 2>/dev/null || true; fi`
+	script := `uname -sm; printf 'active\t%s\n' "$(cat "$R/harness.sha256" 2>/dev/null || true)"; ` +
+		LegacyDaemonPID + `if [ -n "$lpid" ]; then printf 'legacy\t%s\n' "$lpid"; fi; ` +
+		`for f in "$BASE"/builds/*/sha256; do if [ -f "$f" ] && [ -x "$(dirname "$f")/bin/harness" ]; then printf 'build\t%s\n' "$(cat "$f")"; fi; done`
 	// sshd binds the reverse forward before the helper starts. Reserve a
 	// private directory for it even on systems that ignore socket modes.
 	path := CallbackFrom(ctx).Path
@@ -128,12 +179,50 @@ func (t Target) Upload(ctx context.Context, force bool) (checksum string, err er
 			}
 		}()
 	}
-	uname, have, _ := strings.Cut(string(out), "\n")
-	dir, want, err := Build(uname)
+	lines := strings.Split(strings.TrimRight(string(out), "\n"), "\n")
+	uname := lines[0]
+	var active string
+	var hasLegacy bool
+	installed := map[string]bool{}
+	for _, line := range lines[1:] {
+		kind, val, ok := strings.Cut(line, "\t")
+		if !ok {
+			continue
+		}
+		switch kind {
+		case "active":
+			active = strings.TrimSpace(val)
+		case "legacy":
+			hasLegacy = val != ""
+		case "build":
+			installed[strings.TrimSpace(val)] = true
+		}
+	}
+	dir, want, err := BuildFrom(t.Runtime, uname)
 	if err != nil {
 		return "", err
 	}
-	if strings.TrimSpace(have) == want {
+	haveBuild := installed[want]
+	activate := ""
+	if !t.Isolated {
+		activate = StopLegacyDaemon(force) + Locked(
+			`if [ "$(cat "$R/harness.sha256" 2>/dev/null)" = `+Quote(want)+` ]; then exit 0; fi; `+
+				StopDaemon(force)+`printf '%s\n' `+Quote(want)+` >"$R/harness.sha256";`)
+	}
+	if haveBuild && (t.Isolated || (active == want && !hasLegacy)) {
+		_, _ = fmt.Fprintf(t.Out, "harness\tup to date (%s)\n", filepath.Base(dir))
+		return want, nil
+	}
+	if haveBuild {
+		// Another caller already uploaded this exact build; only activate it for this client.
+		cmd, err := t.Shell(ctx, activate, "-T")
+		if err != nil {
+			return "", err
+		}
+		cmd.Stdout, cmd.Stderr = t.Out, t.Out
+		if err := cmd.Run(); err != nil {
+			return "", fmt.Errorf("activate on %s: %w", t.Host, err)
+		}
 		_, _ = fmt.Fprintf(t.Out, "harness\tup to date (%s)\n", filepath.Base(dir))
 		return want, nil
 	}
@@ -143,13 +232,14 @@ func (t Target) Upload(ctx context.Context, force bool) (checksum string, err er
 	}
 	defer func() { _ = root.Close() }()
 	_, _ = fmt.Fprintf(t.Out, "harness\tuploading (%s)\n", filepath.Base(dir))
-	// Stage the archive first. Recheck under the lock: another caller may
-	// already have installed it. Drain before replacing active agents' scripts.
-	script = `d=$(mktemp -d "$R/new.XXXXXX") || exit 1; trap 'rm -rf "$d"' EXIT; trap 'exit 1' HUP INT TERM; ` +
-		`tar -xzf - -C "$d" || exit 1; ` + Locked(
-		`if [ -x "$B" ] && cmp -s "$d/sha256" "$R/harness.sha256"; then exit 0; fi; `+StopDaemon(force)+
-			`echo updating >"$R/harness.sha256" && rm -rf "$R/lib" && mv "$d/lib" "$R/lib" && mv -f "$d"/bin/* "$R/bin/" && mv "$d/sha256" "$R/harness.sha256";`)
-	cmd, err := t.Shell(ctx, script, "-T")
+	// Stage the archive into an immutable content-addressed build directory.
+	// Concurrent callers on other builds are unaffected.
+	buildDir := `"$BASE/builds/` + want + `"`
+	installBuild := `d=$(mktemp -d "$BASE/builds/.new.XXXXXX") || exit 1; trap 'rm -rf "$d"' EXIT; trap 'exit 1' HUP INT TERM; ` +
+		`tar -xzf - -C "$d" || exit 1; ` + lockedOn(`"$BASE/builds/.lock"`,
+		`if [ -x `+buildDir+`/bin/harness ] && cmp -s "$d/sha256" `+buildDir+`/sha256; then exit 0; fi; `+
+			`rm -rf `+buildDir+` && mv "$d" `+buildDir+`;`)
+	cmd, err := t.Shell(ctx, installBuild+activate, "-T")
 	if err != nil {
 		return "", err
 	}

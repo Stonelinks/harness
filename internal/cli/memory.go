@@ -53,7 +53,7 @@ func RequireMemory(ctx context.Context) error { return FromEnv().RequireMemory(c
 // turn starts without the memory it saves to and recalls from. A delegated
 // turn relies on its caller's check.
 func (c Config) RequireMemory(ctx context.Context) error {
-	if !c.Required || os.Getenv(recallTurnEnv) != "" {
+	if !c.Required || c.RecallTurn != "" {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
@@ -82,7 +82,7 @@ func Recall(ctx context.Context, query string) (string, error) { return FromEnv(
 func (c Config) Search(ctx context.Context, query string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	if turn := os.Getenv(recallTurnEnv); turn != "" {
+	if turn := c.RecallTurn; turn != "" {
 		id, path, native := strings.Cut(turn, "@")
 		addr := grpcAddr()
 		if native {

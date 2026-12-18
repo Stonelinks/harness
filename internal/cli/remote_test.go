@@ -120,3 +120,86 @@ func TestBundledAssets(t *testing.T) {
 		t.Fatalf("bundle lookup: %v\n%s", err, out)
 	}
 }
+
+// An application with a private <exe-dir>/.harness bundle resolves adapters,
+// payloads, and recall helpers without putting harness on PATH, and beats any
+// conflicting CLI on PATH. Explicit Local.Runtime isolates strictly to that dir.
+func TestPrivateBundleAndRuntime(t *testing.T) {
+	if os.Getenv("HARNESS_TEST_PRIVATE_BUNDLE") == "1" {
+		wantBin := os.Getenv("HARNESS_TEST_WANT_BIN")
+		if got := harness.ResolveCommand("codex-acp"); got != filepath.Join(wantBin, "codex-acp") {
+			t.Fatalf("ResolveCommand(codex-acp) = %q, want %q", got, filepath.Join(wantBin, "codex-acp"))
+		}
+		if got := harness.ResolveCommand("harness"); got != filepath.Join(wantBin, "harness") {
+			t.Fatalf("ResolveCommand(harness) = %q, want %q", got, filepath.Join(wantBin, "harness"))
+		}
+		if _, sum, err := sshremote.Build("Linux arm64"); err != nil || sum != "private" {
+			t.Fatalf("sshremote.Build = %q, %v; want private", sum, err)
+		}
+		return
+	}
+
+	root := t.TempDir()
+	// Conflicting CLI on PATH must never shadow the private bundle.
+	pathCLI := filepath.Join(root, "path-cli")
+	write(t, filepath.Join(pathCLI, "bin", "harness"), "#!/bin/sh\n")
+	write(t, filepath.Join(pathCLI, "bin", "codex-acp"), "#!/bin/sh\n")
+	write(t, filepath.Join(pathCLI, "bin", "codex"), "#!/bin/sh\n")
+	write(t, filepath.Join(pathCLI, "remote", "linux-arm64", "sha256"), "path-cli\n")
+
+	// Private bundle laid out like scripts/build dist/ (with dist/bin -> <id>/bin).
+	dist := filepath.Join(root, "private-dist")
+	release := filepath.Join(dist, "darwin-arm64-priv")
+	privBin := filepath.Join(release, "bin")
+	for _, name := range []string{"harness", "codex-acp", "kimi"} {
+		write(t, filepath.Join(privBin, name), "#!/bin/sh\n")
+	}
+	write(t, filepath.Join(release, "remote", "linux-arm64", "sha256"), "private\n")
+	if err := os.Symlink(filepath.Join("darwin-arm64-priv", "bin"), filepath.Join(dist, "bin")); err != nil {
+		t.Fatal(err)
+	}
+
+	// App binary lives in appDir (which would be on PATH) alongside appDir/.harness (not on PATH).
+	appDir := filepath.Join(root, "app-bin")
+	if err := os.MkdirAll(appDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	appExe := filepath.Join(appDir, "myapp")
+	if err := os.Link(self, appExe); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dist, filepath.Join(appDir, ".harness")); err != nil {
+		t.Fatal(err)
+	}
+
+	resolvedPrivBin, err := filepath.EvalSymlinks(privBin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(appExe, "-test.run=^TestPrivateBundleAndRuntime$") //nolint:gosec // test executable link
+	cmd.Env = append(os.Environ(),
+		"PATH="+filepath.Join(pathCLI, "bin"),
+		"HARNESS_REMOTE_PAYLOADS=",
+		"HARNESS_TEST_PRIVATE_BUNDLE=1",
+		"HARNESS_TEST_WANT_BIN="+resolvedPrivBin,
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("private bundle lookup failed: %v\n%s", err, out)
+	}
+
+	// Explicit Local.Runtime rejects a missing adapter instead of falling back to PATH.
+	t.Setenv("PATH", filepath.Join(pathCLI, "bin"))
+	emptyRuntime := t.TempDir()
+	if _, err := (harness.Local{Runtime: emptyRuntime}).Connect(t.Context(), harness.Codex); err == nil {
+		t.Fatal("Local{Runtime: empty} fell back to PATH adapter")
+	}
+	// Explicit Options.Runtime uses bundled kimi strictly.
+	c, err := harness.Command(harness.Resolution{Harness: harness.Kimi}, harness.Options{Prompt: "hi", Runtime: dist})
+	if err != nil || c.Argv[0] != filepath.Join(resolvedPrivBin, "kimi") {
+		t.Fatalf("Command with Runtime: argv=%v, err=%v", c, err)
+	}
+}

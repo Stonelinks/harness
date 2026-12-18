@@ -30,6 +30,7 @@ func updateFixture(t *testing.T) (installation, installation) {
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(dir, "cache"))
 	up := installation{root: filepath.Join(dir, "upstream")}
 	local := installation{root: filepath.Join(dir, "client")}
 	if err := os.MkdirAll(filepath.Join(up.root, "bin"), 0o700); err != nil {
@@ -182,6 +183,9 @@ func TestUpdateNotice(t *testing.T) {
 	first := out.String()
 	if !strings.Contains(first, up.revision[:12]) || !strings.Contains(first, "harness update") {
 		t.Fatalf("notice: %q", first)
+	}
+	if _, err := os.Stat(filepath.Join(local.root, "dist", ".update-"+local.revision)); !os.IsNotExist(err) {
+		t.Fatalf("update cache should not live in shared checkout dist/: %v", err)
 	}
 	local.mustGit(t, "remote", "remove", "origin")
 	out.Reset()

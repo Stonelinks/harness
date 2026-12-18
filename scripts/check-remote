@@ -38,22 +38,28 @@ trap 'tmux -S "$tmp/tmux.sock" kill-server 2>/dev/null || true; docker rm -f "$n
 ssh-keygen -q -t ed25519 -N '' -f "$tmp/key"
 docker build -q -t harness-check-remote internal/cli/testdata/remote
 docker run -d --name "$name" -p 127.0.0.1::22 -v "$tmp/key.pub:/keys/authorized_keys:ro" harness-check-remote >/dev/null
-dest="ssh://dev@$(docker port "$name" 22)"
+port="$(docker port "$name" 22)"
+dest="ssh://dev@$port"
+dest2="ssh://dev2@$port"
 flags=(-i "$tmp/key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR)
+# shellcheck disable=SC2029 # each caller passes a single remote shell program
+remote_ssh() { ssh "${flags[@]}" "$dest" "$1"; }
 for _ in $(seq 40); do
     ssh "${flags[@]}" "$dest" true 2>/dev/null && break
     sleep 0.5
 done
 
 # The list of remotes this run makes stays out of the real home.
-mkdir "$tmp/home"
+mkdir "$tmp/home" "$tmp/home2"
 harness() { HOME="$tmp/home" "$binary" "$@"; }
+harness2() { HOME="$tmp/home2" "$binary" "$@"; }
 
 # Nothing is signed in, so a setup that stops before the logins reports the gap.
 if harness remote setup --no-login "$dest" -- "${flags[@]}"; then
     echo "setup called a remote with no logins complete" >&2
     exit 1
 fi
+cid="$(cat "$tmp/home/.local/share/harness/client-id")"
 status="$(harness remote status "$dest" -- "${flags[@]}" || true)"
 echo "$status"
 for id in claude codex kimi antigravity; do
@@ -69,24 +75,45 @@ if grep -Eq "installing|uploading" <<<"$again"; then
     echo "a second setup repeated work" >&2
     exit 1
 fi
-# Setup left one daemon running, and the second setup kept it.
-pid() { ssh "${flags[@]}" "$dest" 'cat "$HOME/.harness/serve.pid"'; }
+# Setup left one per-caller daemon running on a Unix socket, and the second setup kept it.
+pid() { remote_ssh "cat \"\$HOME/.harness/clients/$cid/serve.pid\""; }
 daemon() { harness remote status "$dest" -- "${flags[@]}" 2>/dev/null | grep '^daemon' || true; }
 first="$(pid)"
 grep -q "running (pid $first)" <<<"$(daemon)"
+remote_ssh "test -S \"\$HOME/.harness/clients/$cid/serve.sock\""
 harness remote setup --no-login "$dest" -- "${flags[@]}" >/dev/null 2>&1 || true
 test "$(pid)" = "$first"
+
+# Two separate callers SSHing as the SAME OS user (e.g. root@host) get isolated
+# daemons, Unix sockets and homes without conflicting or re-uploading the build.
+harness2 remote setup --no-login --harness kimi "$dest" -- "${flags[@]}" >"$tmp/client2-setup" 2>&1 || true
+grep -q "up to date" "$tmp/client2-setup"
+cid2="$(cat "$tmp/home2/.local/share/harness/client-id")"
+test "$cid2" != "$cid"
+pid2="$(remote_ssh "cat \"\$HOME/.harness/clients/$cid2/serve.pid\"")"
+test "$pid2" != "$first"
+remote_ssh "test -S \"\$HOME/.harness/clients/$cid2/serve.sock\" && test -d \"\$HOME/.harness/clients/$cid2/home\""
+# Stopping client 2's daemon leaves client 1's daemon untouched.
+harness2 remote stop "$dest" -- "${flags[@]}"
+grep -q "running (pid $first)" <<<"$(daemon)"
+grep -q "stopped" <<<"$(harness2 remote status --harness kimi "$dest" -- "${flags[@]}" 2>/dev/null | grep '^daemon' || true)"
+
+# Two distinct OS users on the same remote host also run daemons simultaneously.
+harness remote setup --no-login --harness kimi "$dest2" -- "${flags[@]}" >/dev/null 2>&1 || true
+grep -q "running" <<<"$(harness remote status --harness kimi "$dest2" -- "${flags[@]}" 2>/dev/null | grep '^daemon' || true)"
+grep -q "running (pid $first)" <<<"$(daemon)"
+harness remote stop --force "$dest2" -- "${flags[@]}"
+harness remote forget "$dest2"
+
 # A delegation that finds a daemon from another build replaces it first.
-# shellcheck disable=SC2016 # expanded on the remote
-ssh "${flags[@]}" "$dest" 'echo stale >"$HOME/.harness/serve.sha256"'
+remote_ssh "echo stale >\"\$HOME/.harness/clients/$cid/serve.sha256\""
 harness delegate --on "$dest" claude easy hi -- "${flags[@]}" >"$tmp/upgrade" 2>&1 || true
 grep -q "bringing it up to date" "$tmp/upgrade"
 test "$(pid)" != "$first"
 harness remote stop "$dest" -- "${flags[@]}"
 grep -q "stopped" <<<"$(daemon)"
-# An obsolete stopped binary need not be able to launch. SSH replaces it first.
-# shellcheck disable=SC2016 # expanded on the remote
-ssh "${flags[@]}" "$dest" 'R="$HOME/.harness"; echo stale >"$R/harness.sha256"; printf "#!/bin/sh\nexit 1\n" >"$R/bin/harness"'
+# An obsolete stopped build is replaced before starting the daemon.
+remote_ssh "C=\"\$HOME/.harness/clients/$cid\"; echo stale >\"\$C/harness.sha256\""
 if harness delegate --on "$dest" claude easy hi -- "${flags[@]}" >"$tmp/delegate" 2>&1; then
     echo "a signed-out remote answered a delegation" >&2
     exit 1
@@ -103,11 +130,16 @@ harness remote stop --force "$dest"
 grep -q "stopped" <<<"$(harness remote list)"
 grep -q "stopped" <<<"$(daemon)"
 
-# shellcheck disable=SC2029 # each caller passes a single remote shell program
-remote_ssh() { ssh "${flags[@]}" "$dest" "$1"; }
+# Seed a pre-migration legacy daemon at ~/.harness/serve.pid on TCP 127.0.0.1:4233
+# and a legacy isolated home at ~/.harness/home to verify seamless drain & upgrade.
+# shellcheck disable=SC2016
+remote_ssh "rm -rf \"\$HOME/.harness/clients/$cid\" && mkdir -p \"\$HOME/.harness/bin\" \"\$HOME/.harness/home\""
 if [[ -n $legacy ]]; then
     # shellcheck disable=SC2016
-    remote_ssh 'cat >"$HOME/.harness/bin/harness"' <"$legacy"
+    remote_ssh 'cat >"$HOME/.harness/bin/harness"; chmod +x "$HOME/.harness/bin/harness"' <"$legacy"
+else
+    # shellcheck disable=SC2016
+    remote_ssh 'cp "$(ls "$HOME"/.harness/builds/*/bin/harness | head -1)" "$HOME/.harness/bin/harness"'
 fi
 # shellcheck disable=SC2016 # expanded on the remote
 remote_ssh 'cat >"$HOME/.harness/home/upgrade-provider.js"' <internal/cli/testdata/remote/upgrade-provider.js
@@ -117,7 +149,7 @@ remote_ssh 'cat >"$HOME/.harness/bin/agy"; chmod +x "$HOME/.harness/bin/agy"' <<
 exec bun-run "$HOME/upgrade-provider.js" "$@"
 WRAPPER
 # shellcheck disable=SC2016 # expanded by the remote shell for both legacy commands
-remote_env='R="$HOME/.harness"; export HOME="$R/home" PATH="$R/bin:$PATH" HARNESS_MEMORY_OPTIONAL=1; cd "$HOME";'
+remote_env='R="$HOME/.harness"; BDIR="$(dirname "$(ls "$R"/builds/*/bin/bun-run | head -1)")"; export HOME="$R/home" PATH="$R/bin:$BDIR:$PATH" HARNESS_MEMORY_OPTIONAL=1; cd "$HOME";'
 # shellcheck disable=SC2016 # expanded on the remote
 remote_ssh "$remote_env"'sha256sum "$R/bin/harness" | cut -d" " -f1 >"$R/harness.sha256"; cp "$R/harness.sha256" "$R/serve.sha256"; nohup harness serve --listen 127.0.0.1:4233 >"$R/serve.log" 2>&1 </dev/null & echo $! >"$R/serve.pid"'
 until_remote() {
@@ -130,7 +162,8 @@ until_remote() {
 }
 # shellcheck disable=SC2016 # expanded on the remote
 until_remote 'grep -q serving "$HOME/.harness/serve.log"'
-legacy_pid="$(pid)"
+# shellcheck disable=SC2016
+legacy_pid="$(remote_ssh 'cat "$HOME/.harness/serve.pid"')"
 remote_ssh "$remote_env $transport harness delegate antigravity easy legacy" >"$tmp/turn-legacy" 2>"$tmp/legacy.log" &
 old_turn=$!
 # shellcheck disable=SC2016 # expanded on the remote
@@ -141,7 +174,8 @@ harness delegate --on "$dest" antigravity easy second >"$tmp/turn-second" 2>"$tm
 second_turn=$!
 # shellcheck disable=SC2016 # expanded on the remote
 until_remote 'grep -q draining "$HOME/.harness/serve.log"'
-test "$(pid)" = "$legacy_pid"
+# shellcheck disable=SC2016
+test "$(remote_ssh 'cat "$HOME/.harness/serve.pid"')" = "$legacy_pid"
 # shellcheck disable=SC2016 # expanded on the remote
 remote_ssh 'touch "$HOME/.harness/home/release"'
 for job in "$old_turn" "$first_turn" "$second_turn"; do
@@ -152,16 +186,37 @@ done
 for turn in legacy first second; do grep -qx "$turn" "$tmp/turn-$turn"; done
 # shellcheck disable=SC2016 # expanded on the remote
 test "$(remote_ssh 'sort "$HOME/.harness/home/executions"')" = "$(printf '%s\n' first legacy second)"
-test "$(pid)" != "$legacy_pid"
+# Legacy daemon is drained and gone; new per-client Unix-socket daemon is running.
+# shellcheck disable=SC2016
+remote_ssh 'test ! -e "$HOME/.harness/serve.pid"'
+new_pid="$(pid)"
+test "$new_pid" != "$legacy_pid"
 # A follow-up needs only the session: it finds the machine and resumes there.
 session="$(sed -n 's/^harness: session //p' "$tmp/first.log")"
 test "$(harness delegate --continue "$session" third 2>"$tmp/third.log")" = "resumed third" || {
     cat "$tmp/third.log" >&2
     exit 1
 }
-# The Go module reaches the same machine through harness.SSH.
-HARNESS_CHECK_SSH="$dest" HARNESS_CHECK_SSH_ARGS="${flags[*]}" HARNESS_REMOTE_PAYLOADS="$payloads" \
+
+# The Go module reaches the same machine through harness.SSH with a DIFFERENT
+# build checksum without stopping or replacing the CLI daemon.
+case "$(remote_ssh 'uname -m')" in
+    aarch64 | arm64) platform=linux-arm64 ;;
+    x86_64) platform=linux-amd64 ;;
+    *)
+        echo "unexpected remote architecture" >&2
+        exit 1
+        ;;
+esac
+lib_payloads="$tmp/lib-payloads"
+mkdir -p "$lib_payloads"
+cp -R "$payloads/$platform" "$lib_payloads/$platform"
+echo "lib-isolated-check" >"$lib_payloads/$platform/sha256"
+HARNESS_CHECK_SSH="$dest" HARNESS_CHECK_SSH_ARGS="${flags[*]}" HARNESS_REMOTE_PAYLOADS="$lib_payloads" \
     go test -count=1 -run '^TestSSHTransport$' ./history
+test "$(pid)" = "$new_pid"
+# shellcheck disable=SC2016
+remote_ssh 'test -x "$HOME/.harness/builds/lib-isolated-check/bin/harness"'
 
 # Native runs reach the same machine. The fake Claude CLI prints how it was
 # launched, then keeps its transcript where harness looks for Claude's.
@@ -294,31 +349,18 @@ test "$(said "$drop_id" "before drop")$(said "$drop_id" "said before drop")$(sai
 harness remote stop "$dest"
 harness remote forget "$dest"
 grep -q "no remotes yet" <<<"$(harness remote list)"
-# shellcheck disable=SC2016 # expanded on the remote
-ssh "${flags[@]}" "$dest" '
-    "$HOME/.harness/bin/harness" tiers >/dev/null
-    "$HOME/.harness/bin/claude-agent-acp" --version >/dev/null
-    "$HOME/.harness/bin/codex-acp" --version >/dev/null
-    "$HOME/.harness/bin/kimi" --version >/dev/null
+cli_sha="$(cat "$payloads/$platform/sha256")"
+remote_ssh "
+    \"\$HOME/.harness/builds/$cli_sha/bin/harness\" tiers >/dev/null
+    \"\$HOME/.harness/builds/$cli_sha/bin/claude-agent-acp\" --version >/dev/null
+    \"\$HOME/.harness/builds/$cli_sha/bin/codex-acp\" --version >/dev/null
+    \"\$HOME/.harness/builds/$cli_sha/bin/kimi\" --version >/dev/null
     for stray in .local .claude .codex .kimi-code .gemini; do
-        test ! -e "$HOME/$stray" || { echo "setup wrote ~/$stray outside ~/.harness" >&2; exit 1; }
-    done'
-# The remote holds exactly the payload this build ships, plus the test's wrappers.
-case "$(remote_ssh 'uname -m')" in
-    aarch64 | arm64) platform=linux-arm64 ;;
-    x86_64) platform=linux-amd64 ;;
-    *)
-        echo "unexpected remote architecture" >&2
-        exit 1
-        ;;
-esac
-want="$(cd "$payloads/$platform" && {
-    find bin lib \( -type f -o -type l \)
-    echo bin/agy
-    echo bin/claude
-} | LC_ALL=C sort)"
-# shellcheck disable=SC2016 # expanded on the remote
-have="$(remote_ssh 'cd "$HOME/.harness" && find bin lib \( -type f -o -type l \) | LC_ALL=C sort')"
+        test ! -e \"\$HOME/\$stray\" || { echo \"setup wrote ~/\$stray outside ~/.harness\" >&2; exit 1; }
+    done"
+# The uploaded CLI build holds exactly the payload this build ships.
+want="$(cd "$payloads/$platform" && find bin lib \( -type f -o -type l \) | LC_ALL=C sort)"
+have="$(remote_ssh "cd \"\$HOME/.harness/builds/$cli_sha\" && find bin lib \\( -type f -o -type l \\) | LC_ALL=C sort")"
 if [[ $have != "$want" ]]; then
     diff <(echo "$want") <(echo "$have") >&2 || true
     echo "the remote payload differs from $payloads/$platform" >&2

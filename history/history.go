@@ -15,8 +15,9 @@ import (
 // Config says what a turn keeps and shares. The zero value records nothing
 // and never contacts a memory service.
 type Config struct {
-	Path   string // SQLite history file, created when missing; empty records nothing
-	Memory Memory
+	Path    string // SQLite history file, created when missing; empty records nothing
+	Runtime string // optional harness build dir for the recall helper, adapters and remote payloads
+	Memory  Memory
 }
 
 // Memory is a Hindsight bank and what to do with it. Each use is its own
@@ -24,12 +25,12 @@ type Config struct {
 type Memory struct {
 	Bank     string // the bank's URL, such as http://127.0.0.1:18888/v1/default/banks/app
 	Upload   bool   // deliver recorded turns to the bank; needs Config.Path
-	Recall   bool   // give agents a recall tool over the bank; needs the harness CLI installed
+	Recall   bool   // give agents a recall tool over the bank; needs the harness CLI installed or Config.Runtime
 	Required bool   // an unreachable bank fails a turn before it starts
 }
 
 func (c Config) internal() cli.Config {
-	return cli.Config{History: c.Path, Bank: c.Memory.Bank, Upload: c.Memory.Upload, Recall: c.Memory.Recall, Required: c.Memory.Required}
+	return cli.Config{History: c.Path, Runtime: c.Runtime, Bank: c.Memory.Bank, Upload: c.Memory.Upload, Recall: c.Memory.Recall, Required: c.Memory.Required}
 }
 
 // Prompt runs one ACP turn as harness.ACPPrompt does, with what the

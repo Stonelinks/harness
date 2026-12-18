@@ -115,10 +115,22 @@ func notifyUpdate(args []string, stderr io.Writer) {
 	}
 }
 
+// Store the update cache under the current user's cache directory so multiple
+// users running a shared checkout never collide on dist/.
+func (i installation) updateCachePath() string {
+	if base, err := os.UserCacheDir(); err == nil {
+		dir := filepath.Join(base, "harness")
+		if os.MkdirAll(dir, 0o700) == nil {
+			return filepath.Join(dir, "update-"+i.revision)
+		}
+	}
+	return filepath.Join(i.root, "dist", ".update-"+i.revision)
+}
+
 // Cache misses and offline failures alike so a slow connection affects at
 // most one terminal invocation per interval. Never fetch during normal use.
 func (i installation) notice(stderr io.Writer) {
-	cache := filepath.Join(i.root, "dist", ".update-"+i.revision)
+	cache := i.updateCachePath()
 	var latest string
 	if info, err := os.Stat(cache); err == nil && time.Since(info.ModTime()) < 5*time.Minute {
 		data, _ := os.ReadFile(cache) //nolint:gosec // per-build cache, validated below
