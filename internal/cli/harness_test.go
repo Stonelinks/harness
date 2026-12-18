@@ -453,7 +453,12 @@ func TestACPPrompt(t *testing.T) {
 	if got, err := ACPPrompt(context.Background(), req); err != nil || !strings.HasSuffix(got.Text, " mode=default") {
 		t.Errorf("Claude's permission mode: %+v, %v", got, err)
 	}
-	req.Harness = "fake"
+	// A caller's ResumeID reaches the provider; the helper exits on any other ID.
+	req.Harness, req.ResumeID = "fake", "s1"
+	if got, err := ACPPrompt(context.Background(), req); err != nil || !strings.Contains(got.Text, "resumed=yes") {
+		t.Errorf("ACPPrompt with ResumeID = %+v, %v", got, err)
+	}
+	req.ResumeID = ""
 	req.Via = harness.Local{Argv: []string{"/bin/sh", "-c", "exit 0"}}
 	if _, err := ACPPrompt(context.Background(), req); err == nil || !strings.Contains(err.Error(), "fake exited during initialize") {
 		t.Errorf("agent that exits: %v", err)

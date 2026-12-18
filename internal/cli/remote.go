@@ -20,6 +20,7 @@ import (
 	"strings"
 
 	"github.com/Stonelinks/harness"
+	"github.com/Stonelinks/harness/internal/sshremote"
 )
 
 // Provisioning another machine over ssh (`harness remote`):
@@ -193,8 +194,8 @@ func (r Remote) shell(ctx context.Context, script string, flags ...string) (*exe
 		}
 		return exec.CommandContext(ctx, "sh", "-c", prelude+script), nil //nolint:gosec // the daemon scripts above
 	}
-	if strings.HasPrefix(r.Dest, "-") {
-		return nil, fmt.Errorf("%q is not an ssh destination", r.Dest)
+	if err := sshremote.Validate(r.Dest); err != nil {
+		return nil, err
 	}
 	args := append(slices.Concat(r.SSHArgs, flags), r.Dest, "sh -c "+shellQuote(remotePrelude+script))
 	return exec.CommandContext(ctx, "ssh", args...), nil //nolint:gosec // running ssh to the caller's host is the point

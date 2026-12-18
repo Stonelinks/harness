@@ -9,8 +9,52 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Stonelinks/harness"
+	pb "github.com/Stonelinks/harness/harness/v1"
 	"github.com/Stonelinks/harness/internal/cli"
+	"github.com/Stonelinks/harness/internal/store"
 )
+
+// A saved session continues on the machine it ran on, even a registry agent's.
+func TestContinueOnSavedHost(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(cli.GRPCAddrEnv, l.Addr().String()) // no local daemon
+	_ = l.Close()
+	t.Setenv(cli.MemoryOptionalEnv, "1")
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	// Run here, the agent would fail to start rather than reach the saved host.
+	agents := filepath.Join(t.TempDir(), "agents.json")
+	if err := os.WriteFile(agents, []byte(`{"agents": [{"id": "fake-bot", "acp": ["/nonexistent/fake-bot"]}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(harness.AgentsEnv, agents)
+	path := cli.FromEnv().History
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.Open(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An invalid saved host fails at the ssh boundary, before any network use.
+	err = store.New(db).CreateSession(t.Context(), &pb.Session{Id: "remote-1", Provider: "fake-bot", Dir: "/srv", Native: "n1", Host: "bad host", Updated: 1})
+	_ = db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var e *exit
+	var out bytes.Buffer
+	if err := run([]string{"--continue", "remote-1", "hi"}, &out, &out); !errors.As(err, &e) || e.code != 1 || !strings.Contains(e.msg, "not an ssh destination") {
+		t.Errorf("continue with a prompt: %v", err)
+	}
+	if err := run([]string{"--continue", "remote-1"}, &out, &out); err == nil || !strings.Contains(err.Error(), "ran on bad host") {
+		t.Errorf("continue in a TUI: %v", err)
+	}
+}
 
 func TestDelegateWithoutServe(t *testing.T) {
 	// A port nothing listens on.
@@ -33,6 +77,9 @@ func TestDelegateWithoutServe(t *testing.T) {
 	}
 	for _, args := range [][]string{{"delegate", "kimi"}, {"delegate", "easy", "hi"}, {"delegate", "--tui", "kimi", "hi"}, {"delegate", "kimi", "hi", "--on"}, {"delegate", "kimi", "hi", "--", "-v"}, {"serve", "--listen"},
 		{"delegate", "--continue"}, {"delegate", "--continue", "id"}, {"delegate", "--continue", "id", "kimi", "hi"}, {"delegate", "--continue", "id", "--on", "host", "hi"},
+		{"delegate", "--on", "--dir", "project", "box", "kimi", "hi"}, {"delegate", "--on", "", "kimi", "hi"}, {"delegate", "--on", "--dir", "x", "kimi", "hi"}, {"delegate", "--on", "a", "--on", "b", "kimi", "hi"},
+		{"delegate", "--dir", "", "kimi", "hi"}, {"delegate", "--on", "user@-oProxyCommand=x", "kimi", "hi"}, {"delegate", "--on", "ssh://box/path", "kimi", "hi"},
+		{"run", "--continue", "--safe", "hi"}, {"remote", "setup", ""}, {"remote", "status", "-oProxyCommand=x"}, {"remote", "stop", "bad host"},
 		{"run", "--continue"}, {"run", "--continue", "id", "--tui", "hi"}, {"run", "--continue", "id", "kimi", "hi"}} {
 		if err := run(args, &out, &out); !errors.As(err, &e) || e.code != 2 {
 			t.Errorf("run(%q) = %v, want a usage error", args, err)

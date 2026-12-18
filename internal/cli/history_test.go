@@ -501,7 +501,7 @@ cat "$HOME/turn" >> "$CLAUDE_CONFIG_DIR/projects/work/$id.jsonl"
 	if _, err := db.Exec("UPDATE sessions SET host='box' WHERE id=?", acp.Id); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Resume(acp.Id, "hi", true); err == nil || !strings.Contains(err.Error(), "delegate --continue") {
+	if _, err := Resume(acp.Id, "hi", true); err == nil || !strings.Contains(err.Error(), "harness --continue") {
 		t.Fatalf("local continue of a remote session: %v", err)
 	}
 }

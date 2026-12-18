@@ -17,6 +17,7 @@ import (
 	"github.com/Stonelinks/harness"
 	pb "github.com/Stonelinks/harness/harness/v1"
 	"github.com/Stonelinks/harness/internal/cli"
+	"github.com/Stonelinks/harness/internal/sshremote"
 )
 
 const serveUsage = `usage: harness serve status
@@ -94,14 +95,19 @@ func cmdServe(args []string, stdout, stderr io.Writer) error {
 const delegateUsage = `usage: harness delegate [--on <ssh-destination>] [--dir <path>] [--safe] <harness> [tier|model] "prompt" [-- ssh flags]
        harness delegate --continue <session> [--safe] "prompt"`
 
-// takeFlag removes --name and its value from the arguments before "--".
+// takeFlag removes --name and its value from the arguments before "--". The
+// value must be there, non-empty and not another flag, and --name given once.
 func takeFlag(args []string, name string) (value string, rest []string, err error) {
-	i := slices.Index(args, name)
-	if end := slices.Index(args, "--"); i < 0 || (end >= 0 && i > end) {
+	flags := args
+	if end := slices.Index(args, "--"); end >= 0 {
+		flags = args[:end]
+	}
+	i := slices.Index(flags, name)
+	if i < 0 {
 		return "", args, nil
 	}
-	if i+1 >= len(args) {
-		return "", args, usageErr("%s needs a value", name)
+	if i+1 >= len(flags) || flags[i+1] == "" || strings.HasPrefix(flags[i+1], "-") || slices.Contains(flags[i+2:], name) {
+		return "", args, usageErr("%s needs one value", name)
 	}
 	return args[i+1], slices.Delete(slices.Clone(args), i, i+2), nil
 }
@@ -201,9 +207,22 @@ func cmdDelegate(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	var to target
-	for name, into := range map[string]*string{"--on": &to.on, "--dir": &to.dir, "--continue": &to.continueID} {
+	values := map[string]*string{"--on": &to.on, "--dir": &to.dir, "--continue": &to.continueID}
+	for _, name := range args {
+		if name == "--" {
+			break
+		}
+		into := values[name]
+		if into == nil {
+			continue
+		}
 		if *into, args, err = takeFlag(args, name); err != nil {
 			return usageErr(delegateUsage)
+		}
+	}
+	if to.on != "" {
+		if err := sshremote.Validate(to.on); err != nil {
+			return usageErr("%v", err)
 		}
 	}
 	var a runArgs
@@ -221,9 +240,15 @@ func cmdDelegate(args []string, stdout, stderr io.Writer) error {
 			to.sshArgs = cli.SavedSSHArgs(to.on)
 		}
 	}
+	return delegateOut(to, a.harness, a.pin, a.prompt, a.yolo, stdout, stderr)
+}
+
+// delegateOut runs delegate for the command line: the reply to stdout, the
+// session to stderr and a failure as exit status 1.
+func delegateOut(to target, harnessID, pin, prompt string, yolo bool, stdout, stderr io.Writer) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	id, err := delegate(ctx, to, a.harness, a.pin, a.prompt, a.yolo, stdout, stderr)
+	id, err := delegate(ctx, to, harnessID, pin, prompt, yolo, stdout, stderr)
 	sayln(stdout)
 	saySession(stderr, id)
 	if err != nil {

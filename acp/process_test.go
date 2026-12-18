@@ -69,7 +69,7 @@ func TestProcessWaitPreservesOutput(t *testing.T) {
 }
 
 func TestProcessKillGroupAndDrain(t *testing.T) {
-	cmd := exec.Command("sh", "-c", `sleep 60 & printf '%d\n' "$!"; printf diagnostic >&2; printf ready; wait`)
+	cmd := exec.Command("sh", "-c", `sleep 60 & printf '%d\n' "$!"; printf diagnostic >&2; printf ready; read -r line`)
 	p := start(t, cmd)
 	out := bufio.NewReader(p.Stdout)
 	var child int

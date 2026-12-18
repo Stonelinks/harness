@@ -113,7 +113,7 @@ func Resume(id, prompt string, safe bool) (code int, err error) {
 		return 1, err
 	}
 	if session.Host != "" {
-		return 1, fmt.Errorf("session %s ran on %s: continue it with harness delegate --continue", id, session.Host)
+		return 1, fmt.Errorf("session %s ran on %s: continue it there with a prompt: harness --continue %s \"prompt\"", id, session.Host, id)
 	}
 	r := sessionLaunch{Session: session, resumed: true}
 	if err := r.loadOffsets(ctx, queries); err != nil && !errors.Is(err, sql.ErrNoRows) {

@@ -18,12 +18,18 @@ import (
 )
 
 func resume(id, prompt string, safe bool) error {
+	// The machine comes first: a session saved on another one continues there,
+	// through its daemon, whatever the provider. cli.Resume refuses one with no prompt.
+	session, err := cli.SavedSession(id, safe)
+	if err == nil && session.Host != "" && prompt != "" {
+		return delegateOut(target{continueID: id}, "", "", prompt, !safe, os.Stdout, os.Stderr)
+	}
 	if err := prepare(context.Background()); err != nil {
 		return err
 	}
 	// A registry agent has no CLI of its own to reopen: its turns go over ACP.
-	if reg, _, err := harness.Load(harness.LoadOptions{}); err == nil && len(reg.Agents) > 0 {
-		if session, err := cli.SavedSession(id, safe); err == nil && reg.Agent(session.Provider) != nil {
+	if reg, _, regErr := harness.Load(harness.LoadOptions{}); err == nil && regErr == nil && session.Host == "" {
+		if reg.Agent(session.Provider) != nil {
 			if prompt == "" {
 				return usageErr("%s is an agent with no TUI: give it a prompt", session.Provider)
 			}

@@ -111,7 +111,9 @@ func acpOutcome(stop acp.StopReason, err, ctxErr error) string {
 func driveACP(ctx context.Context, start *pb.Start, req harness.ACPRequest, emit emitUpdate) (acp.StopReason, error) {
 	h := acpEvents{session: start.Session.Id}
 	req.Harness, req.Dir, req.Model, req.Effort, req.Prompt = start.Session.Provider, start.Session.Dir, start.Session.Model, start.Session.Effort, start.Prompt
-	req.ResumeID = start.Session.Native // set only on a continued turn
+	if start.Session.Native != "" { // a continued turn; otherwise keep the caller's ResumeID
+		req.ResumeID = start.Session.Native
+	}
 	return harness.DriveACP(ctx, req, harness.ACPObserver{
 		SessionID: start.Session.Id,
 		Native:    func(id string) error { return emit(&pb.Update{Native: id}) },

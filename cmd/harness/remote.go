@@ -14,6 +14,7 @@ import (
 
 	"github.com/Stonelinks/harness"
 	"github.com/Stonelinks/harness/internal/cli"
+	"github.com/Stonelinks/harness/internal/sshremote"
 )
 
 const remoteUsage = `usage: harness remote list
@@ -38,6 +39,9 @@ func cmdRemote(args []string, stderr io.Writer) error {
 	}
 	if len(args) != 2 || !slices.Contains([]string{"setup", "status", "stop", "forget"}, args[0]) {
 		return usageErr(remoteUsage)
+	}
+	if err := sshremote.Validate(args[1]); err != nil {
+		return usageErr("%v", err)
 	}
 	if args[0] == "forget" {
 		known, err := cli.ForgetRemote(args[1])
