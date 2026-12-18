@@ -5,20 +5,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/Stonelinks/harness"
+	"github.com/Stonelinks/harness/internal/sshremote"
 )
-
-func TestRemotePlatform(t *testing.T) {
-	for uname, want := range map[string]string{"Linux aarch64\n": "linux-arm64", "Linux x86_64": "linux-amd64", "Darwin arm64": "darwin-arm64", "Darwin x86_64": ""} {
-		got, err := remotePlatform(uname)
-		if got != want || (err == nil) != (want != "") {
-			t.Errorf("remotePlatform(%q) = %q, %v; want %q", uname, got, err, want)
-		}
-	}
-}
 
 // Every harness in the registry is set up on a remote; none is left out.
 func TestRemoteCoversEveryHarness(t *testing.T) {
@@ -52,22 +43,7 @@ func TestParseRemoteStatus(t *testing.T) {
 	}
 }
 
-// A daemon is only delegated to when it runs this checkout's build.
-func TestRemoteBuild(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("HARNESS_REMOTE_PAYLOADS", dir)
-	if _, _, err := remoteBuild("linux-arm64"); err == nil || !strings.Contains(err.Error(), "HARNESS_REMOTE_PAYLOADS") {
-		t.Errorf("no build: %v", err)
-	}
-	if err := os.MkdirAll(filepath.Join(dir, "linux-arm64"), 0o750); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "linux-arm64", "sha256"), []byte("abc\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if got, sum, err := remoteBuild("linux-arm64"); err != nil || got != filepath.Join(dir, "linux-arm64") || sum != "abc" {
-		t.Errorf("remoteBuild = %q, %q, %v", got, sum, err)
-	}
+func TestRemoteRejectsFlag(t *testing.T) {
 	if _, _, _, err := (Remote{Dest: "-oProxyCommand=x"}).Daemon(t.Context()); err == nil {
 		t.Error("an ssh flag was accepted as a destination")
 	}
@@ -99,7 +75,7 @@ func TestRemoteList(t *testing.T) {
 // A launcher on PATH may be a symlink outside the installed release.
 func TestBundledAssets(t *testing.T) {
 	if os.Getenv("HARNESS_TEST_BUNDLE") == "1" {
-		dir, sum, err := remoteBuild("linux-arm64")
+		dir, sum, err := sshremote.Build("Linux arm64")
 		if err != nil || sum != "test" {
 			t.Fatalf("remote payload %q: %q, %v", dir, sum, err)
 		}
@@ -135,6 +111,10 @@ func TestBundledAssets(t *testing.T) {
 	}
 	t.Setenv("PATH", links)
 	t.Setenv("HARNESS_REMOTE_PAYLOADS", "")
+	// A Go consumer with no payloads beside it uses the CLI found on PATH.
+	if _, sum, err := sshremote.Build("Linux arm64"); err != nil || sum != "test" {
+		t.Fatalf("PATH payload: %q, %v", sum, err)
+	}
 	t.Setenv("HARNESS_TEST_BUNDLE", "1")
 	if out, err := exec.Command(link, "-test.run=^TestBundledAssets$").CombinedOutput(); err != nil { //nolint:gosec // link points to this test's executable
 		t.Fatalf("bundle lookup: %v\n%s", err, out)

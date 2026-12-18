@@ -1,11 +1,9 @@
 package cli
 
 import (
-	"archive/tar"
 	"bufio"
 	"bytes"
 	"cmp"
-	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -16,7 +14,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/Stonelinks/harness"
@@ -42,20 +39,6 @@ import (
 
 // ErrRemoteIncomplete reports a remote with a CLI missing or signed out.
 var ErrRemoteIncomplete = errors.New("remote is not fully set up")
-
-// remotePrelude starts every remote command in the isolated home, or in the
-// account's own home once a setup with UseHome has marked the remote.
-//
-// On macOS a CLI keeps its login in the keychain, which is found through HOME,
-// and the account's own keychain is closed to an ssh session. The isolated
-// home therefore gets a keychain of its own with an empty password: a login
-// there is as protected as the credential files the CLIs write on Linux.
-const remotePrelude = `R="$HOME/.harness"; mkdir -p "$R/bin"; A=` + remoteAddr + `; B="$R/bin/harness"; ` +
-	`if [ ! -e "$R/use-home" ]; then export HOME="$R/home"; mkdir -p "$HOME"; ` +
-	`if [ "$(uname)" = Darwin ]; then K="$HOME/Library/Keychains/login.keychain-db"; ` +
-	`if [ ! -e "$K" ]; then mkdir -p "$HOME/Library/Keychains" && security create-keychain -p "" "$K" && security set-keychain-settings "$K" && ` +
-	`security list-keychains -s "$K" && security default-keychain -s "$K"; fi; security unlock-keychain -p "" "$K"; fi; fi; ` +
-	`export PATH="$R/bin:$HOME/.local/bin:$HOME/.kimi-code/bin:$PATH"; cd "$HOME"; `
 
 // remoteCLI is how one harness's CLI is installed, signed in and checked on a remote.
 type remoteCLI struct {
@@ -115,10 +98,6 @@ func (s RemoteStatus) String() string {
 	return s.ID + "\t" + s.Version + "\tsigned in"
 }
 
-func shellQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
-
 // This machine is the remote with no destination: the same daemon scripts run
 // under sh, in the caller's own home, with the state beside the history.
 //
@@ -170,19 +149,23 @@ func localBuild() (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// localPrelude is remotePrelude for this machine. A daemon started from inside
+// localPrelude prepares the shell for this machine. A daemon started from inside
 // an agent must not keep that agent's turn as its own.
 func localPrelude() (string, error) {
 	path, err := self()
 	if err != nil {
 		return "", err
 	}
-	return `R=` + shellQuote(stateDir()) + `; (umask 077; mkdir -p "$R"); A=` + shellQuote(localAddr()) + `; B=` + shellQuote(path) + `; ` +
-		`export PATH=` + shellQuote(filepath.Dir(path)) + `:"$PATH"; unset ` + strings.Join([]string{GRPCAddrEnv, sessionEnv, delegateDepthEnv, recallTurnEnv}, " ") + `; `, nil
+	return `R=` + sshremote.Quote(stateDir()) + `; (umask 077; mkdir -p "$R"); A=` + sshremote.Quote(localAddr()) + `; B=` + sshremote.Quote(path) + `; ` +
+		`export PATH=` + sshremote.Quote(filepath.Dir(path)) + `:"$PATH"; unset ` + strings.Join([]string{GRPCAddrEnv, sessionEnv, delegateDepthEnv, recallTurnEnv}, " ") + `; `, nil
 }
 
 // name is the machine in messages.
 func (r Remote) name() string { return cmp.Or(r.Dest, "this machine") }
+
+func (r Remote) target() sshremote.Target {
+	return sshremote.Target{Host: r.Dest, Args: r.SSHArgs, Out: r.Out}
+}
 
 // shell prepares script for the machine: over ssh in the remote's isolated
 // home, or under sh here.
@@ -194,11 +177,7 @@ func (r Remote) shell(ctx context.Context, script string, flags ...string) (*exe
 		}
 		return exec.CommandContext(ctx, "sh", "-c", prelude+script), nil //nolint:gosec // the daemon scripts above
 	}
-	if err := sshremote.Validate(r.Dest); err != nil {
-		return nil, err
-	}
-	args := append(slices.Concat(r.SSHArgs, flags), r.Dest, "sh -c "+shellQuote(remotePrelude+script))
-	return exec.CommandContext(ctx, "ssh", args...), nil //nolint:gosec // running ssh to the caller's host is the point
+	return r.target().Shell(ctx, script, flags...)
 }
 
 // ssh runs script on the machine.
@@ -221,86 +200,25 @@ func (r Remote) sayf(format string, args ...any) {
 	_, _ = fmt.Fprintf(r.Out, format, args...)
 }
 
-// remotePlatform names the harness build for a remote's `uname -sm`.
-func remotePlatform(uname string) (string, error) {
-	switch strings.Join(strings.Fields(uname), " ") {
-	case "Linux aarch64", "Linux arm64":
-		return "linux-arm64", nil
-	case "Linux x86_64":
-		return "linux-amd64", nil
-	case "Darwin arm64":
-		return "darwin-arm64", nil
-	}
-	return "", fmt.Errorf("no harness build for a %q remote (Linux arm64 and x86_64, and macOS arm64, only)", strings.TrimSpace(uname))
-}
-
-// remoteBuild is where this checkout's build for a remote platform is, and the
-// checksum that names it.
-func remoteBuild(platform string) (dir, sum string, err error) {
-	dir = os.Getenv("HARNESS_REMOTE_PAYLOADS")
-	if dir == "" {
-		self, err := os.Executable()
-		if err != nil {
-			return "", "", err
-		}
-		self, err = filepath.EvalSymlinks(self)
-		if err != nil {
-			return "", "", err
-		}
-		dir = filepath.Join(filepath.Dir(self), "..", "remote")
-	}
-	dir = filepath.Join(dir, platform)
-	data, err := os.ReadFile(filepath.Join(dir, "sha256")) //nolint:gosec // this checkout's own build
-	if err != nil {
-		return "", "", fmt.Errorf("%w (install the matching remote payload or set HARNESS_REMOTE_PAYLOADS)", err)
-	}
-	return dir, strings.TrimSpace(string(data)), nil
-}
-
 // The daemon is one `harness serve` per machine and home: on a remote's
 // loopback, or on a socket here. Nothing registers it with the system: it is
 // started on demand and a reboot ends it. The prelude sets $R to its state
 // directory, $A to its address and $B to the harness it runs.
-const (
-	remoteAddr = "127.0.0.1:4233"
-	// daemonPID sets $pid to the running daemon's, or to nothing. A bare Linux
-	// may lack ps, and macOS has no /proc.
-	daemonPID = `pid=$(cat "$R/serve.pid" 2>/dev/null); ` +
-		`if [ -z "$pid" ] || ! { ps -p "$pid" -o command= || tr '\0' ' ' <"/proc/$pid/cmdline"; } 2>/dev/null | grep -q 'harness serve'; then pid=; fi; `
-	// daemonStop ends the daemon with signal %s and waits for it to exit.
-	daemonStop = daemonPID + `if [ -n "$pid" ]; then kill -%s "$pid"; echo "daemon: stopping" >&2; ` +
-		`while [ -n "$pid" ]; do sleep 0.2; ` + daemonPID + `done; fi; rm -f "$R/serve.pid"; `
-	// daemonEnsure starts the daemon unless it is running.
-	daemonEnsure = daemonPID + `if [ -z "$pid" ]; then cp "$R/harness.sha256" "$R/serve.sha256" && : >"$R/serve.log" && ` +
-		`{ nohup harness serve --detach --listen "$A" >>"$R/serve.log" 2>&1 </dev/null 9>&- & echo $! >"$R/serve.pid"; }; i=0; ` +
-		`until grep -q serving "$R/serve.log"; do i=$((i+1)); ` +
-		`if [ "$i" -gt 100 ] || ! kill -0 "$(cat "$R/serve.pid")" 2>/dev/null; then echo "the daemon did not start:" >&2; cat "$R/serve.log" >&2; exit 1; fi; ` +
-		`sleep 0.1; done; fi; `
-)
-
-// Serialize deployment, PID changes and readiness across SSH callers. The
-// subshell owns fd 9. Neither the daemon nor the forward inherits the lock.
-func daemonLocked(script string) string {
-	return `(exec 9<>"$R/serve.lock" || exit 1; if command -v flock >/dev/null; then flock -x 9; ` +
-		`else /usr/bin/perl -e 'flock(STDIN, 2) or die $!' <&9; fi || exit 1; ` + script + ` ) || exit $?; `
-}
-
-func (r Remote) stopSignal() string {
-	if r.Force {
-		return "INT"
-	}
-	return "TERM"
-}
+const daemonEnsure = sshremote.DaemonPID + `if [ -z "$pid" ]; then cp "$R/harness.sha256" "$R/serve.sha256" && : >"$R/serve.log" && ` +
+	`{ nohup harness serve --detach --listen "$A" >>"$R/serve.log" 2>&1 </dev/null 9>&- & echo $! >"$R/serve.pid"; }; i=0; ` +
+	`until grep -q serving "$R/serve.log"; do i=$((i+1)); ` +
+	`if [ "$i" -gt 100 ] || ! kill -0 "$(cat "$R/serve.pid")" 2>/dev/null; then echo "the daemon did not start:" >&2; cat "$R/serve.log" >&2; exit 1; fi; ` +
+	`sleep 0.1; done; fi; `
 
 // Stop ends the remote's daemon: after its running delegations finish, or at
 // once with Force.
 func (r Remote) Stop(ctx context.Context) error {
-	return r.ssh(ctx, daemonLocked(fmt.Sprintf(daemonStop, r.stopSignal())), nil, r.Out)
+	return r.ssh(ctx, sshremote.Locked(sshremote.StopDaemon(r.Force)), nil, r.Out)
 }
 
 // DaemonStatus is one line on the remote's daemon, without starting it.
 func (r Remote) DaemonStatus(ctx context.Context) (string, error) {
-	out, err := r.output(ctx, daemonPID+`if [ -z "$pid" ]; then echo stopped; `+
+	out, err := r.output(ctx, sshremote.DaemonPID+`if [ -z "$pid" ]; then echo stopped; `+
 		`elif cmp -s "$R/serve.sha256" "$R/harness.sha256"; then echo "running (pid $pid)"; `+
 		`else echo "running an older build (pid $pid); setup restarts it"; fi`)
 	return "daemon\t" + strings.TrimSpace(out), err
@@ -345,8 +263,8 @@ func (r Remote) running(ctx context.Context) bool {
 // restartDaemon makes way for the uploaded build when the daemon runs an older
 // one, and leaves a daemon running.
 func (r Remote) restartDaemon(ctx context.Context) error {
-	restart := `if ! cmp -s "$R/serve.sha256" "$R/harness.sha256"; then ` + fmt.Sprintf(daemonStop, r.stopSignal()) + `fi; `
-	if err := r.ssh(ctx, daemonLocked(restart+daemonEnsure), nil, io.Discard); err != nil {
+	restart := `if ! cmp -s "$R/serve.sha256" "$R/harness.sha256"; then ` + sshremote.StopDaemon(r.Force) + `fi; `
+	if err := r.ssh(ctx, sshremote.Locked(restart+daemonEnsure), nil, io.Discard); err != nil {
 		return fmt.Errorf("start the daemon on %s: %w", r.name(), err)
 	}
 	return nil
@@ -362,15 +280,15 @@ func (r Remote) connect(ctx context.Context) (addr, home string, done func(), er
 		}
 		local = l.Addr().String()
 		_ = l.Close()
-		flags = []string{"-o", "ExitOnForwardFailure=yes", "-L", local + ":" + remoteAddr}
+		flags = []string{"-o", "ExitOnForwardFailure=yes", "-L", local + ":" + sshremote.DaemonAddr}
 	}
 	// Exchange the build identity over SSH before starting an idle daemon.
 	// Closing stdin on a mismatch also releases the deployment lock.
-	handshake := daemonPID + `uname -sm; if [ -n "$pid" ]; then cat "$R/serve.sha256" 2>/dev/null || echo unknown; ` +
+	handshake := sshremote.DaemonPID + `uname -sm; if [ -n "$pid" ]; then cat "$R/serve.sha256" 2>/dev/null || echo unknown; ` +
 		`elif [ -e "$B" ]; then cat "$R/harness.sha256" 2>/dev/null || echo unknown; else exit 1; fi; pwd; ` +
 		`IFS= read -r start && [ "$start" = start ] || exit 0; ` + daemonEnsure + `echo ready; `
 	// The command outlives this call: it holds a remote's forward until done.
-	cmd, err := r.shell(context.Background(), daemonLocked(handshake)+"exec cat >/dev/null", flags...)
+	cmd, err := r.shell(context.Background(), sshremote.Locked(handshake)+"exec cat >/dev/null", flags...)
 	if err != nil {
 		return "", "", nil, err
 	}
@@ -422,11 +340,7 @@ func (r Remote) build(uname string) (string, error) {
 	if r.Dest == "" {
 		return localBuild()
 	}
-	platform, err := remotePlatform(uname)
-	if err != nil {
-		return "", err
-	}
-	_, sum, err := remoteBuild(platform)
+	_, sum, err := sshremote.Build(uname)
 	return sum, err
 }
 
@@ -440,47 +354,10 @@ func (r Remote) upload(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		return r.ssh(ctx, daemonLocked(`if [ "$(cat "$R/harness.sha256" 2>/dev/null)" = `+sum+` ]; then exit 0; fi; `+
-			fmt.Sprintf(daemonStop, r.stopSignal())+`echo `+sum+` >"$R/harness.sha256";`), nil, r.Out)
+		return r.ssh(ctx, sshremote.Locked(`if [ "$(cat "$R/harness.sha256" 2>/dev/null)" = `+sum+` ]; then exit 0; fi; `+
+			sshremote.StopDaemon(r.Force)+`echo `+sum+` >"$R/harness.sha256";`), nil, r.Out)
 	}
-	out, err := r.output(ctx, `uname -sm; cat "$R/harness.sha256" 2>/dev/null; true`)
-	if err != nil {
-		return fmt.Errorf("ssh %s: %w", r.Dest, err)
-	}
-	uname, have, _ := strings.Cut(out, "\n")
-	platform, err := remotePlatform(uname)
-	if err != nil {
-		return err
-	}
-	dir, want, err := remoteBuild(platform)
-	if err != nil {
-		return err
-	}
-	if strings.TrimSpace(have) == want {
-		r.sayf("harness\tup to date (%s)\n", platform)
-		return nil
-	}
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return fmt.Errorf("%w (install the matching remote payload or set HARNESS_REMOTE_PAYLOADS)", err)
-	}
-	defer func() { _ = root.Close() }()
-	r.sayf("harness\tuploading (%s)\n", platform)
-	archive, w := io.Pipe()
-	go func() {
-		zw := gzip.NewWriter(w)
-		tw := tar.NewWriter(zw)
-		err := tw.AddFS(root.FS())
-		_ = w.CloseWithError(errors.Join(err, tw.Close(), zw.Close()))
-	}()
-	// Stage the archive first. Recheck under the lock: another caller may
-	// already have installed it. Drain before replacing active agents' scripts.
-	script := `d=$(mktemp -d "$R/new.XXXXXX") || exit 1; trap 'rm -rf "$d"' EXIT; ` +
-		`tar -xzf - -C "$d" || exit 1; ` + daemonLocked(
-		`if cmp -s "$d/sha256" "$R/harness.sha256"; then exit 0; fi; `+fmt.Sprintf(daemonStop, r.stopSignal())+
-			`rm -rf "$R/lib" && mv "$d/lib" "$R/lib" && mv -f "$d"/bin/* "$R/bin/" && mv "$d/sha256" "$R/harness.sha256";`)
-	err = r.ssh(ctx, script, archive, r.Out)
-	_ = archive.Close() // unblocks the writer when ssh stopped reading early
+	_, err := r.target().Upload(ctx, r.Force)
 	return err
 }
 
@@ -549,7 +426,7 @@ func (r Remote) signIn(ctx context.Context, id string) error {
 	defer func() { _ = file.Close() }()
 	r.sayf("== %s: copying ~/%s (it can hold provider keys)\n", id, c.copy)
 	// set -C: never overwrite a config the account already has.
-	dest := shellQuote(c.copy)
+	dest := sshremote.Quote(c.copy)
 	return r.ssh(ctx, `set -C; umask 077; mkdir -p "$(dirname `+dest+`)" && cat >`+dest, file, r.Out)
 }
 
