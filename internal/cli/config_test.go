@@ -55,6 +55,7 @@ func TestFromEnv(t *testing.T) {
 
 // A turn does exactly what its configuration says, and nothing by default.
 func TestConfiguredTurn(t *testing.T) {
+	shortMemoryWait(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv(recallTurnEnv, "")

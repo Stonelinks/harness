@@ -613,8 +613,13 @@ func TestRecall(t *testing.T) {
 func TestRequireMemory(t *testing.T) {
 	t.Setenv(MemoryOptionalEnv, "")
 	t.Setenv(recallTurnEnv, "")
-	up := true
+	shortMemoryWait(t)
+	up, blips := true, 0
 	mockBank(t, func(*http.Request) (*http.Response, error) {
+		if blips > 0 {
+			blips--
+			return nil, errors.New("connection reset")
+		}
 		if !up {
 			return nil, errors.New("connection refused")
 		}
@@ -622,6 +627,11 @@ func TestRequireMemory(t *testing.T) {
 	})
 	if err := RequireMemory(t.Context()); err != nil {
 		t.Fatal(err)
+	}
+	// A short outage, such as a reconnecting tunnel, is waited out.
+	blips = 1
+	if err := RequireMemory(t.Context()); err != nil || blips != 0 {
+		t.Fatalf("blip: %v", err)
 	}
 	up = false
 	if err := RequireMemory(t.Context()); err == nil || !strings.Contains(err.Error(), MemoryOptionalEnv) {
@@ -635,4 +645,11 @@ func TestRequireMemory(t *testing.T) {
 		}
 		t.Setenv(name, "")
 	}
+}
+
+// shortMemoryWait keeps a test with a down bank from waiting out the real budget.
+func shortMemoryWait(t *testing.T) {
+	wait := memoryWait
+	memoryWait = 50 * time.Millisecond
+	t.Cleanup(func() { memoryWait = wait })
 }

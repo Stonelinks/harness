@@ -49,6 +49,10 @@ func (c Config) bankPost(ctx context.Context, path string, body, result any) err
 // RequireMemory fails when the CLI's bank cannot be reached from here.
 func RequireMemory(ctx context.Context) error { return FromEnv().RequireMemory(ctx) }
 
+// memoryWait is how long RequireMemory keeps trying before it refuses, so a
+// bank behind a reconnecting tunnel does not block a run.
+var memoryWait = 15 * time.Second
+
 // RequireMemory fails when a required bank cannot be reached from here, so no
 // turn starts without the memory it saves to and recalls from. A delegated
 // turn relies on its caller's check.
@@ -56,6 +60,26 @@ func (c Config) RequireMemory(ctx context.Context) error {
 	if !c.Required || c.RecallTurn != "" {
 		return nil
 	}
+	deadline := time.Now().Add(memoryWait)
+	err := c.probeBank(ctx)
+	if err != nil && memoryWait > 0 {
+		fmt.Fprintf(os.Stderr, "harness: waiting up to %s for the Hindsight memory at %s\n", memoryWait, c.Bank)
+	}
+	for err != nil && ctx.Err() == nil && time.Now().Before(deadline) {
+		select {
+		case <-ctx.Done():
+		case <-time.After(min(time.Second, time.Until(deadline))):
+		}
+		err = c.probeBank(ctx)
+	}
+	if err != nil {
+		return fmt.Errorf("the Hindsight memory at %s is unreachable (%w): start it, or set %s=1 to run without it", c.Bank, err, MemoryOptionalEnv)
+	}
+	return nil
+}
+
+// probeBank asks the bank for its stats once.
+func (c Config) probeBank(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.Bank+"/stats", nil)
@@ -63,14 +87,14 @@ func (c Config) RequireMemory(ctx context.Context) error {
 		return err
 	}
 	resp, err := http.DefaultClient.Do(req)
-	if err == nil {
-		_ = resp.Body.Close()
-		if resp.StatusCode/100 == 2 {
-			return nil
-		}
-		err = errors.New(resp.Status)
+	if err != nil {
+		return err
 	}
-	return fmt.Errorf("the Hindsight memory at %s is unreachable (%w): start it, or set %s=1 to run without it", c.Bank, err, MemoryOptionalEnv)
+	_ = resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		return errors.New(resp.Status)
+	}
+	return nil
 }
 
 // Recall searches the CLI's bank.

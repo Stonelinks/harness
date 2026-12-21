@@ -99,8 +99,8 @@ that serve ACP on their standard streams, such as a bot. An agent takes a prompt
 the same $HARNESS_AGENTS.
 
 Memory: turns are saved to, and recalled from, a Hindsight bank on this machine. $HARNESS_MEMORY_BANK names
-another bank by URL, or is "off" for none. Runs, resumes and delegations refuse to start while the bank is
-unreachable; $HARNESS_MEMORY_OPTIONAL=1 lets them start anyway.`
+another bank by URL, or is "off" for none. Runs, resumes and delegations wait up to 15s for
+an unreachable bank, then refuse to start; $HARNESS_MEMORY_OPTIONAL=1 lets them start anyway.`
 
 // sayf and sayln print progress and results; a failed write to the terminal
 // is not worth acting on.
