@@ -73,22 +73,10 @@ func runRemote(f execFlags, stdout, stderr io.Writer) error {
 	return nativeSSH(f, nil, tui, stdout, stderr)
 }
 
-func nativeTimeout(tui bool) (time.Duration, error) {
-	raw, set := os.LookupEnv("HARNESS_RUN_TIMEOUT")
-	if tui || !set {
-		return 0, nil
-	}
-	d, err := time.ParseDuration(raw)
-	if err != nil || d <= 0 {
-		return 0, usageErr("HARNESS_RUN_TIMEOUT must be a positive duration (for example 10m)")
-	}
-	return d, nil
-}
-
 func nativeSSH(f execFlags, saved *pb.Session, tui bool, stdout, stderr io.Writer) error {
-	timeout, err := nativeTimeout(tui)
+	timeout, err := cli.NativeTimeout(tui)
 	if err != nil {
-		return err
+		return usageErr("%v", err)
 	}
 	if err := prepare(context.Background()); err != nil {
 		return err

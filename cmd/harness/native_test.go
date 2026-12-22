@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 
 	"os"
@@ -159,13 +160,97 @@ func TestRunRemoteCustomAgentRoutesToDelegate(t *testing.T) {
 	}
 }
 
+func TestLocalNativeTimeout(t *testing.T) {
+	if os.Getenv("HARNESS_TEST_LOCAL_TIMEOUT") == "1" {
+		os.Args = append([]string{os.Args[0]}, os.Args[3:]...)
+		main()
+		return
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
+	t.Setenv("PATH", home+":/usr/bin:/bin")
+	t.Setenv(cli.MemoryBankEnv, "off")
+	t.Setenv(cli.GRPCAddrEnv, "unix:"+filepath.Join(home, "unused"))
+	t.Setenv(cli.HistoryEnv, "")
+	t.Setenv(cli.ProjectManifestEnv, "")
+	t.Setenv("HARNESS_RUN_TIMEOUT", "500ms")
+	// The child ignores TERM and holds the output pipe open. A leaked child
+	// prevents CombinedOutput from returning until the full sleep finishes.
+	const stub = `#!/bin/sh
+case " $* " in
+  *" --dangerously-skip-permissions "*) exit 90 ;;
+  *" exit124 "*) exit 124 ;;
+  *" ok "*) exit 0 ;;
+esac
+if [ "$1" = --session-id ]; then
+  mkdir -p "$CLAUDE_CONFIG_DIR/projects/work"
+  echo '{"type":"user","message":{"role":"user","content":"wait"}}' > "$CLAUDE_CONFIG_DIR/projects/work/$2.jsonl"
+fi
+trap 'exit 0' TERM
+sh -c 'trap "" TERM; exec sleep 8' &
+case " $* " in *" interrupt "*) kill -INT "$PPID" ;; esac
+wait
+`
+	if err := os.WriteFile(filepath.Join(home, "claude"), []byte(stub), 0o700); err != nil { //nolint:gosec // test provider
+		t.Fatal(err)
+	}
+	invoke := func(want int, timeout bool, args ...string) string {
+		t.Helper()
+		flags := append([]string{"-test.run=^TestLocalNativeTimeout$", "--", "--safe"}, args...)
+		cmd := exec.CommandContext(t.Context(), os.Args[0], flags...) //nolint:gosec // re-execing test binary
+		cmd.Env = append(os.Environ(), "HARNESS_TEST_LOCAL_TIMEOUT=1")
+		start := time.Now()
+		out, err := cmd.CombinedOutput()
+		if cmd.ProcessState.ExitCode() != want || time.Since(start) > 5*time.Second ||
+			strings.Contains(string(out), "timed out after 500ms") != timeout {
+			t.Fatalf("%v: %v, want %d, timeout=%t\n%s", args, err, want, timeout, out)
+		}
+		return string(out)
+	}
+	out := invoke(124, true, "claude", "wait")
+	sessions, err := cli.History("")
+	if err != nil || len(sessions) != 1 || !strings.Contains(out, "harness: session "+sessions[0].ID) {
+		t.Fatalf("session: %+v %v\n%s", sessions, err, out)
+	}
+	id := sessions[0].ID
+	if out := invoke(124, true, "--continue", id, "wait"); !strings.Contains(out, id) {
+		t.Fatalf("missing continued session: %s", out)
+	}
+	var detail struct {
+		Invocations []struct {
+			ExitCode int `json:"exit_code"`
+			Outcome  string
+		}
+	}
+	data, err := cli.SessionDetails(id)
+	if err != nil || json.Unmarshal(data, &detail) != nil || len(detail.Invocations) != 2 {
+		t.Fatalf("history: %s %v", data, err)
+	}
+	for _, run := range detail.Invocations {
+		if run.ExitCode != 124 || run.Outcome != "failed" {
+			t.Fatalf("timeout history: %+v", run)
+		}
+	}
+	t.Setenv(cli.HistoryEnv, "off")
+	if out := invoke(124, true, "claude", "wait"); strings.Contains(out, "harness: session ") {
+		t.Fatalf("unrecorded session: %s", out)
+	}
+	invoke(0, false, "claude", "ok")
+	invoke(124, false, "claude", "exit124")
+	invoke(130, false, "claude", "interrupt")
+	t.Setenv("HARNESS_RUN_TIMEOUT", "invalid")
+	invoke(2, false, "claude", "ok")
+	invoke(0, false, "--tui", "claude", "ok")
+}
+
 func TestNativeTimeout(t *testing.T) {
 	for _, raw := range []string{"", "bad", "0", "-1s", "999999999h"} {
 		t.Setenv("HARNESS_RUN_TIMEOUT", raw)
-		if _, err := nativeTimeout(false); err == nil || !strings.Contains(err.Error(), "HARNESS_RUN_TIMEOUT") {
+		if _, err := cli.NativeTimeout(false); err == nil || !strings.Contains(err.Error(), "HARNESS_RUN_TIMEOUT") {
 			t.Fatalf("accepted %q: %v", raw, err)
 		}
-		if d, err := nativeTimeout(true); d != 0 || err != nil {
+		if d, err := cli.NativeTimeout(true); d != 0 || err != nil {
 			t.Fatalf("TUI: %v %v", d, err)
 		}
 	}

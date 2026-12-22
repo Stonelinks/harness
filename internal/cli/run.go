@@ -15,6 +15,19 @@ import (
 // SafeMCPEnv applies to providers that only support a persistently installed MCP server.
 const SafeMCPEnv = "HARNESS_SAFE_MCP"
 
+// NativeTimeout returns the optional one-shot provider timeout.
+func NativeTimeout(tui bool) (time.Duration, error) {
+	raw, set := os.LookupEnv("HARNESS_RUN_TIMEOUT")
+	if tui || !set {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d <= 0 {
+		return 0, errors.New("HARNESS_RUN_TIMEOUT must be a positive duration (for example 10m)")
+	}
+	return d, nil
+}
+
 // Run runs the command on this process's terminal, waits for it, cleans up
 // and returns its exit code. tui says the CLI's own TUI owns the terminal:
 // Ctrl-C is then left to it. A one-shot run gets no stdin unless stdin is a
@@ -68,6 +81,23 @@ func runLocal(c *Cmd, tui bool, record *sessionLaunch, db *sql.DB) (int, error) 
 		obs.Deadline = record.deadline
 		obs.Started = func(cmd *exec.Cmd, started time.Time) func() {
 			return record.follow(db, providerHome(record.Provider, cmd.Environ()), cmd.Process, started)
+		}
+	}
+	if record == nil || record.callback == nil {
+		timeout, err := NativeTimeout(tui)
+		if err != nil {
+			c.Cleanup()
+			return 2, err
+		}
+		if timeout > 0 {
+			obs.Deadline = time.Now().Add(timeout)
+			obs.TimedOut = func() {
+				if record != nil && record.resumed {
+					fmt.Fprintf(os.Stderr, "harness: session %s timed out after %s\n", record.Id, timeout)
+				} else {
+					fmt.Fprintf(os.Stderr, "harness: timed out after %s\n", timeout)
+				}
+			}
 		}
 	}
 	if c.record != nil {

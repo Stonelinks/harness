@@ -26,8 +26,15 @@ func Run(c *Cmd, tui bool) (int, error) { return RunObserved(c, tui, LaunchObser
 type LaunchObserver struct {
 	SessionID string
 	Deadline  time.Time // optional one-shot process group deadline
+	TimedOut  func()    // deadline expired, independent of provider exit status
 	Prepare   func(*exec.Cmd)
 	Started   func(*exec.Cmd, time.Time) func()
+}
+
+func (o LaunchObserver) notifyTimeout() {
+	if o.TimedOut != nil {
+		o.TimedOut()
+	}
 }
 
 // RunObserved runs the command with optional launch callbacks.
@@ -55,22 +62,26 @@ func RunObserved(c *Cmd, tui bool, observer LaunchObserver) (int, error) {
 		cmd.Stderr = io.MultiWriter(os.Stderr, &diag)
 		cmd.WaitDelay = time.Second // descendants may inherit the pipes
 	}
-	if tui || term.IsTerminal(int(os.Stdin.Fd())) {
+	// A timed child runs in a separate process group. Reading the foreground
+	// terminal from that group would suspend it with SIGTTIN.
+	timed := !tui && !observer.Deadline.IsZero()
+	if tui || (!timed && term.IsTerminal(int(os.Stdin.Fd()))) {
 		cmd.Stdin = os.Stdin
 	}
 
 	sigs := make(chan os.Signal, 2)
-	if tui {
-		signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM) // Ctrl-C belongs to the TUI
+	if tui || timed {
+		signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
 	} else {
 		signal.Notify(sigs, syscall.SIGTERM)
 	}
 	defer signal.Stop(sigs)
 
 	var timeout <-chan time.Time
-	if !tui && !observer.Deadline.IsZero() {
+	if timed {
 		remaining := time.Until(observer.Deadline)
 		if remaining <= 0 {
+			observer.notifyTimeout()
 			return 124, nil
 		}
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -102,16 +113,20 @@ func RunObserved(c *Cmd, tui bool, observer LaunchObserver) (int, error) {
 	go func() {
 		defer close(stopped)
 		if timeout != nil {
-			// Descendants can hold SSH open after the leader exits.
+			// Descendants can hold output pipes open after the leader exits.
 			defer func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }()
 		}
 		for {
 			select {
 			case s := <-sigs:
-				if s != syscall.SIGTERM {
-					continue
+				if s == syscall.SIGINT {
+					if tui {
+						continue
+					}
+					status = 130
+				} else {
+					status = 143
 				}
-				status = 143
 				if timeout == nil {
 					_ = cmd.Process.Signal(syscall.SIGTERM)
 					// A TUI may take its time over SIGTERM; don't let it hold up cleanup.
@@ -141,14 +156,15 @@ func RunObserved(c *Cmd, tui bool, observer LaunchObserver) (int, error) {
 	close(done)
 	<-stopped
 	if status == 124 {
+		observer.notifyTimeout()
 		return 124, nil
 	}
 	if c.safeAgy && !tui && errors.Is(err, exec.ErrWaitDelay) {
 		err = nil // only descendants still have the pipes open
 	}
 	code, err := ExitCode(err)
-	if status == 143 {
-		code = 143
+	if status != 0 {
+		code = status
 	} else if err == nil && code == 0 && !out.seen && diag.denied() {
 		code = 1
 	}
