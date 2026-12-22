@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/Stonelinks/harness/internal/store"
 	"github.com/google/uuid"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -33,6 +35,8 @@ func IsNative(id string) (bool, error) {
 	return native != 0, err
 }
 
+const nativeTimeoutHeader = "harness-timeout-ns"
+
 type nativeReceiver struct {
 	pb.UnimplementedNativeServer
 	mu sync.Mutex
@@ -42,7 +46,7 @@ type nativeReceiver struct {
 
 // NativeCallback owns one invocation's history and memory on the SSH caller.
 // Call finish even when provisioning or starting ssh fails.
-func NativeCallback(host string, saved *pb.Session, yolo bool) (id string, path string, flags []string, finish func(int, error) error, err error) {
+func NativeCallback(ctx context.Context, host string, saved *pb.Session, yolo bool) (id string, path string, flags []string, finish func(int, error) error, err error) {
 	if err := sshremote.Validate(host); err != nil {
 		return "", "", nil, nil, err
 	}
@@ -59,10 +63,10 @@ func NativeCallback(host string, saved *pb.Session, yolo bool) (id string, path 
 		}
 	}()
 	r := &nativeReceiver{db: db}
+	r.deadline, _ = ctx.Deadline()
 	r.Session = &pb.Session{Id: uuid.NewString(), Host: host, Yolo: yolo}
 	if saved != nil {
 		q := store.New(db)
-		ctx := context.Background()
 		r.Session, err = savedSession(ctx, q, saved.Id, !saved.Yolo)
 		if err != nil {
 			return "", "", nil, nil, err
@@ -135,6 +139,12 @@ func (r *nativeReceiver) Open(ctx context.Context, req *pb.NativeStart) (*pb.Nat
 		return nil, err
 	}
 	r.invocation = invocation
+	if !req.Tui && !r.deadline.IsZero() {
+		ns := max(0, time.Until(r.deadline).Nanoseconds())
+		if err := grpc.SetHeader(ctx, metadata.Pairs(nativeTimeoutHeader, strconv.FormatInt(ns, 10))); err != nil {
+			return nil, err
+		}
+	}
 	return &pb.NativeAck{}, nil
 }
 
@@ -220,7 +230,12 @@ func (r *sessionLaunch) syncNative(path string, events transcript, raw []*pb.Tra
 		}
 		return r.syncNative(path, events[i:], raw[j:], limit)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	deadline := time.Now().Add(15 * time.Second)
+	if !r.deadline.IsZero() && r.deadline.Before(deadline) {
+		// The caller keeps the SSH forward open briefly for a final snapshot.
+		deadline = r.deadline.Add(time.Second)
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
 	_, err := r.callback.Sync(ctx, batch)
 	return err
@@ -303,8 +318,16 @@ func (r *sessionLaunch) runCallback(c *Cmd, tui bool, prompt, path string) (code
 	session.Path = ""
 	openCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	if _, err := r.callback.Open(openCtx, &pb.NativeStart{Session: session, Tui: tui}); err != nil {
+	var header metadata.MD
+	if _, err := r.callback.Open(openCtx, &pb.NativeStart{Session: session, Tui: tui}, grpc.Header(&header)); err != nil {
 		return 1, fmt.Errorf("open native callback: %w", err)
+	}
+	if values := header.Get(nativeTimeoutHeader); !tui && len(values) > 0 {
+		ns, err := strconv.ParseInt(values[0], 10, 64)
+		if err != nil || ns < 0 || len(values) != 1 {
+			return 1, errors.New("invalid native timeout")
+		}
+		r.deadline = time.Now().Add(time.Duration(ns))
 	}
 	if r.resumed {
 		if err := r.capture(db, providerHome(r.Provider, os.Environ())); err != nil {

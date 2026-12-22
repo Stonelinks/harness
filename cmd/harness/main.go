@@ -102,6 +102,8 @@ the same $HARNESS_AGENTS.
 
 $HARNESS_MCP_MANIFEST names a trusted local JSON file of extra MCP servers. Use allow_read to restrict
 ACP approvals to listed tools. Restricted turns and Antigravity manifests need a prompt. See README.md.
+$HARNESS_RUN_TIMEOUT=10m limits a native one-shot run over SSH, including a prompted continuation.
+Expiry returns status 124. Interactive sessions and delegations have no such limit.
 
 Memory: turns are saved to, and recalled from, a Hindsight bank on this machine. $HARNESS_MEMORY_BANK names
 another bank by URL, or is "off" for none. Runs, resumes and delegations wait up to 15s for

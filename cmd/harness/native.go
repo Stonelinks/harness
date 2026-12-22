@@ -73,11 +73,34 @@ func runRemote(f execFlags, stdout, stderr io.Writer) error {
 	return nativeSSH(f, nil, tui, stdout, stderr)
 }
 
+func nativeTimeout(tui bool) (time.Duration, error) {
+	raw, set := os.LookupEnv("HARNESS_RUN_TIMEOUT")
+	if tui || !set {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d <= 0 {
+		return 0, usageErr("HARNESS_RUN_TIMEOUT must be a positive duration (for example 10m)")
+	}
+	return d, nil
+}
+
 func nativeSSH(f execFlags, saved *pb.Session, tui bool, stdout, stderr io.Writer) error {
+	timeout, err := nativeTimeout(tui)
+	if err != nil {
+		return err
+	}
 	if err := prepare(context.Background()); err != nil {
 		return err
 	}
-	id, path, flags, finish, err := cli.NativeCallback(f.on, saved, f.yolo)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	id, path, flags, finish, err := cli.NativeCallback(ctx, f.on, saved, f.yolo)
 	if err != nil {
 		return err
 	}
@@ -89,15 +112,17 @@ func nativeSSH(f execFlags, saved *pb.Session, tui bool, stdout, stderr io.Write
 	}
 	helperArgs = append(helperArgs, args[1:]...)
 	target := cli.Remote{Dest: f.on, SSHArgs: cli.SavedSSHArgs(f.on), Out: stderr}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	ctx = sshremote.WithCallback(ctx, sshremote.Callback{Path: path})
 	cmd, err := target.NativeCommand(ctx, helperArgs, sshFlags)
-	if err != nil {
-		return finish(1, err)
+	code := 1
+	if err == nil {
+		saySession(stderr, id)
+		code, err = runSSH(ctx, cmd, tui, os.Stdin, stdout, stderr)
 	}
-	saySession(stderr, id)
-	code, err := runSSH(cmd, tui, os.Stdin, stdout, stderr)
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		code, err = 124, nil
+		sayf(stderr, "harness: session %s timed out after %s\n", id, timeout)
+	}
 	err = finish(code, err)
 	if err != nil {
 		return err
@@ -111,7 +136,7 @@ func nativeSSH(f execFlags, saved *pb.Session, tui bool, stdout, stderr io.Write
 // runSSH runs the remote helper command with PTY or one-shot lifecycle.
 // Interactive sessions leave Ctrl-C to ssh's PTY; one-shot sessions hold stdin
 // open so a disconnect or interrupt closes the remote pipe and stops orphans.
-func runSSH(cmd *exec.Cmd, tui bool, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
+func runSSH(ctx context.Context, cmd *exec.Cmd, tui bool, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	var hold io.WriteCloser
 	if tui {
@@ -125,7 +150,13 @@ func runSSH(cmd *exec.Cmd, tui bool, stdin io.Reader, stdout, stderr io.Writer) 
 	}
 
 	// Let OpenSSH restore the local terminal before escalating on cancellation.
-	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.Cancel = func() error {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			// Keep the forward alive for final capture until WaitDelay kills ssh.
+			return nil
+		}
+		return cmd.Process.Signal(syscall.SIGTERM)
+	}
 	cmd.WaitDelay = time.Second
 	return harness.ExitCode(cmd.Run())
 }

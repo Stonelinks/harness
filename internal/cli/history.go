@@ -25,6 +25,7 @@ type sessionLaunch struct {
 	readAt     time.Time
 	resumed    bool
 	callback   pb.NativeClient
+	deadline   time.Time // remote native provider deadline, zero for unlimited
 	sent       nativePrefix
 	captureErr error
 	// An ACP prefix can have different message boundaries from the native file.

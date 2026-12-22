@@ -2,7 +2,7 @@ package main
 
 import (
 	"bytes"
-
+	"context"
 	"errors"
 
 	"os"
@@ -159,6 +159,58 @@ func TestRunRemoteCustomAgentRoutesToDelegate(t *testing.T) {
 	}
 }
 
+func TestNativeTimeout(t *testing.T) {
+	for _, raw := range []string{"", "bad", "0", "-1s", "999999999h"} {
+		t.Setenv("HARNESS_RUN_TIMEOUT", raw)
+		if _, err := nativeTimeout(false); err == nil || !strings.Contains(err.Error(), "HARNESS_RUN_TIMEOUT") {
+			t.Fatalf("accepted %q: %v", raw, err)
+		}
+		if d, err := nativeTimeout(true); d != 0 || err != nil {
+			t.Fatalf("TUI: %v %v", d, err)
+		}
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", home)
+	t.Setenv(cli.MemoryBankEnv, "off")
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("HARNESS_RUN_TIMEOUT", "3s")
+	t.Setenv("HARNESS_REMOTE_PAYLOADS", home)
+	dir := filepath.Join(home, "linux-amd64")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "sha256"), []byte("fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const ssh = `#!/bin/sh
+case " $* " in
+  *" -R "*exit23*) exit 23 ;;
+  *" -R "*) echo reconnecting >&2; exec /bin/sleep 10 ;;
+  *"uname -sm"*) printf 'Linux x86_64\nactive\tfixture\nbuild\tfixture\n' ;;
+  *) exit 91 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(home, "ssh"), []byte(ssh), 0o700); err != nil { //nolint:gosec // test script
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	var e *exit
+	f := execFlags{on: "box", rest: []string{"claude", "exit23"}}
+	err := nativeSSH(f, nil, false, &out, &out)
+	if !errors.As(err, &e) || e.code != 23 || strings.Contains(out.String(), "timed out") {
+		t.Fatalf("regular exit: %v %s", err, out.String())
+	}
+	out.Reset()
+	f.rest[1] = "wait"
+	start := time.Now()
+	err = nativeSSH(f, nil, false, &out, &out)
+	if !errors.As(err, &e) || e.code != 124 || time.Since(start) > 7*time.Second ||
+		!strings.Contains(out.String(), "reconnecting") || !strings.Contains(out.String(), "timed out after 3s") {
+		t.Fatalf("timeout: %v %s", err, out.String())
+	}
+}
+
 // Re-execs this test binary as the remote _native helper with a pipe stdin,
 // then closes the pipe to simulate an SSH disconnect on a non-PTY one-shot run
 // and verifies the provider child is terminated rather than orphaned.
@@ -175,6 +227,12 @@ func TestOneShotDisconnectKillsProvider(t *testing.T) {
 		os.Exit(0)
 	}
 
+	t.Run("default", func(t *testing.T) { checkOneShot(t, 0, 0) })
+	t.Run("timeout", func(t *testing.T) { checkOneShot(t, 2*time.Second, 124) })
+	t.Run("disconnect", func(t *testing.T) { checkOneShot(t, time.Minute, 143) })
+}
+
+func checkOneShot(t *testing.T, limit time.Duration, want int) {
 	home := t.TempDir()
 	binDir := filepath.Join(home, "bin")
 	if err := os.MkdirAll(binDir, 0o700); err != nil {
@@ -182,7 +240,13 @@ func TestOneShotDisconnectKillsProvider(t *testing.T) {
 	}
 	t.Setenv("HOME", home)
 	t.Setenv(cli.MemoryBankEnv, "off")
-	id, remote, flags, finish, err := cli.NativeCallback("box", nil, true)
+	ctx := t.Context()
+	if limit > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, limit)
+		defer cancel()
+	}
+	id, remote, flags, finish, err := cli.NativeCallback(ctx, "box", nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,6 +255,13 @@ func TestOneShotDisconnectKillsProvider(t *testing.T) {
 	t.Setenv("TEST_PATH", strings.TrimPrefix(flags[len(flags)-1], remote+":"))
 	pidFile := filepath.Join(home, "provider.pid")
 	claude := "#!/bin/sh\ntrap 'wait; exit 143' TERM\nsleep 30 & echo $! > " + strconv.Quote(pidFile) + "\nwait\n"
+	if limit > 0 {
+		claude = `#!/bin/sh
+trap 'exit 0' TERM
+sh -c 'trap "" TERM; echo $$ > "$HOME/provider.pid"; exec sleep 30' &
+wait
+`
+	}
 	if err := os.WriteFile(filepath.Join(binDir, "claude"), []byte(claude), 0o700); err != nil { //nolint:gosec // test script
 		t.Fatal(err)
 	}
@@ -231,8 +302,9 @@ func TestOneShotDisconnectKillsProvider(t *testing.T) {
 		t.Fatalf("provider never started:\n%s", out.String())
 	}
 
-	// Simulate SSH disconnect by closing stdin pipe.
-	_ = stdin.Close()
+	if want != 124 {
+		_ = stdin.Close()
+	}
 
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
@@ -240,6 +312,13 @@ func TestOneShotDisconnectKillsProvider(t *testing.T) {
 	case err := <-done:
 		if err == nil {
 			t.Fatal("helper exited 0 after disconnect, want non-zero")
+		}
+		if want != 0 {
+			// Wait drains both pipes. A surviving sleep would keep them open.
+			if got := cmd.ProcessState.ExitCode(); got != want {
+				t.Fatalf("exit %d, want %d: %s", got, want, out.String())
+			}
+			return
 		}
 	case <-time.After(5 * time.Second):
 		_ = cmd.Process.Kill()

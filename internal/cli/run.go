@@ -65,6 +65,7 @@ func runLocal(c *Cmd, tui bool, record *sessionLaunch, db *sql.DB) (int, error) 
 	obs := harness.LaunchObserver{}
 	if record != nil {
 		obs.SessionID = record.Id
+		obs.Deadline = record.deadline
 		obs.Started = func(cmd *exec.Cmd, started time.Time) func() {
 			return record.follow(db, providerHome(record.Provider, cmd.Environ()), cmd.Process, started)
 		}

@@ -64,6 +64,8 @@ harness remote stop my-host
 
 Use `harness history my-host` to find a session by destination. Both `harness resume SESSION_ID` and `harness --continue SESSION_ID "Next task"` reconnect automatically. You can lower permissions with `--safe`. A continuation cannot change the saved host or directory. Remote delegations use ACP and need a prompt.
 
+Set `HARNESS_RUN_TIMEOUT=10m` to limit one native SSH run or prompted native continuation. Use a positive Go duration. The limit starts after the memory check and includes SSH setup. On expiry Harness reports the session ID, stops the remote provider process group and exits with status 124 after cleanup. History is available once the remote helper has opened the session. A disconnect can delay the last transcript updates until the next continuation. Leaving the variable unset keeps the default unlimited wait. Interactive sessions, local runs and ACP delegations ignore it.
+
 Use `--chrome` to enable Claude in Chrome for one local Claude invocation. It works for one-shot runs, the TUI, native resume, `--continue`, delegation and continued delegations. Each invocation needs its own flag. Harness rejects the flag with `--on`, for remote saved sessions, and for every other provider. Native Claude receives `--chrome`. ACP sends `_meta.claudeCode.options.extraArgs.chrome = null` on both `session/new` and `session/resume`.
 
 The provider keeps its transcript on the destination. The caller imports updates into its own history and answers recall requests through a Unix socket forwarded for that session. The remote SSH server must allow stream-local forwarding. The caller’s daemon and bank URL stay private. After a disconnect, continuing the session recovers missed entries from the remote transcript.

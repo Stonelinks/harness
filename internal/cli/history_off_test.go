@@ -58,7 +58,7 @@ func TestHistoryOff(t *testing.T) {
 			t.Fatalf("saved session with history off: %v", err)
 		}
 	}
-	if _, _, _, _, err := NativeCallback("user@box", nil, true); err == nil || !strings.Contains(err.Error(), HistoryEnv) {
+	if _, _, _, _, err := NativeCallback(t.Context(), "user@box", nil, true); err == nil || !strings.Contains(err.Error(), HistoryEnv) {
 		t.Fatalf("remote native run with history off: %v", err)
 	}
 	if server := ToolsMCP(true)["harness"]; server.Env[HistoryEnv] != "off" {

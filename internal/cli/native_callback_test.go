@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Stonelinks/harness"
 	pb "github.com/Stonelinks/harness/harness/v1"
@@ -22,7 +23,12 @@ import (
 // Dial the local end of the forward to exercise both halves without ssh.
 func nativeForward(t *testing.T, saved *pb.Session, yolo bool) (string, string, func(int, error) error) {
 	t.Helper()
-	id, path, flags, finish, err := NativeCallback("user@box", saved, yolo)
+	return nativeForwardContext(t.Context(), t, saved, yolo)
+}
+
+func nativeForwardContext(ctx context.Context, t *testing.T, saved *pb.Session, yolo bool) (string, string, func(int, error) error) {
+	t.Helper()
+	id, path, flags, finish, err := NativeCallback(ctx, "user@box", saved, yolo)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +76,9 @@ msg='`+msg+`'
 				if where == "local" {
 					code, err = Run(c, false)
 				} else {
-					id, socket, finish := nativeForward(t, nil, tc.name == "yolo")
+					ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+					defer cancel()
+					id, socket, finish := nativeForwardContext(ctx, t, nil, tc.name == "yolo")
 					code, err = RunNativeCallback(c, false, id, socket)
 					err = finish(code, err)
 					if c.SessionID() != id {
@@ -133,6 +141,7 @@ done
 test "$HARNESS_SESSION_ID" = "$id"
 mkdir -p "$CLAUDE_CONFIG_DIR/projects/work"
 echo '{"type":"user","message":{"role":"user","content":"'"$text"'"}}' >> "$CLAUDE_CONFIG_DIR/projects/work/$id.jsonl"
+if [ "$text" = stall ]; then exec sleep 8; fi
 `)
 	id, socket, finish := nativeForward(t, nil, true)
 	cmd, err := Command(harness.Resolution{Harness: harness.Claude, Model: "m"}, harness.Options{Dir: home, Prompt: "first", Yolo: true})
@@ -177,6 +186,18 @@ echo '{"type":"user","message":{"role":"user","content":"'"$text"'"}}' >> "$CLAU
 			t.Fatalf("uploads: %s", uploaded)
 		}
 	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	_, socket, finish = nativeForwardContext(ctx, t, saved, saved.Yolo)
+	code, err = ResumeNativeCallback(saved, "stall", socket)
+	if err = finish(code, err); err != nil || code != 124 {
+		t.Fatalf("resume timeout: %d %v", code, err)
+	}
+	detail = sessionDetail(t, id)
+	last := detail.Invocations[len(detail.Invocations)-1]
+	if last.ExitCode == nil || *last.ExitCode != 124 || len(detail.Transcript) != 4 || detail.Transcript[3].Body != "stall" {
+		t.Fatalf("timeout history: %+v", detail)
+	}
 	// A partial rewrite must never splice an old tail onto a new prefix.
 	write(t, saved.Path, `{"type":"user","message":{"role":"user","content":"replacement"}}`)
 	_, socket, finish = nativeForward(t, saved, saved.Yolo)
@@ -184,7 +205,7 @@ echo '{"type":"user","message":{"role":"user","content":"'"$text"'"}}' >> "$CLAU
 	if err = finish(code, err); err == nil || !strings.Contains(err.Error(), "shorter") {
 		t.Fatalf("accepted truncated transcript: %v", err)
 	}
-	if got := sessionDetail(t, id).Transcript; len(got) != 3 || got[0].Body != "first" {
+	if got := sessionDetail(t, id).Transcript; len(got) != 4 || got[0].Body != "first" {
 		t.Fatalf("rewrote history: %v", got)
 	}
 }
@@ -225,11 +246,11 @@ func TestNativeCallbackDisconnect(t *testing.T) {
 			t.Fatalf("lost before capture: %v %v", saved, err)
 		}
 		saved.Yolo = true
-		if _, _, _, _, err := NativeCallback(saved.Host, saved, true); err == nil {
+		if _, _, _, _, err := NativeCallback(t.Context(), saved.Host, saved, true); err == nil {
 			t.Fatal("raised permissions")
 		}
 		saved.Yolo = false
-		if _, _, _, _, err := NativeCallback("different", saved, false); err == nil {
+		if _, _, _, _, err := NativeCallback(t.Context(), "different", saved, false); err == nil {
 			t.Fatal("changed destination")
 		}
 		// Only the destination saw Codex bind its writer lock.

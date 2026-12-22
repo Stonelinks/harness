@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"regexp"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -26,6 +25,7 @@ func Run(c *Cmd, tui bool) (int, error) { return RunObserved(c, tui, LaunchObser
 // LaunchObserver binds a caller-owned session to the child and tracks its lifetime.
 type LaunchObserver struct {
 	SessionID string
+	Deadline  time.Time // optional one-shot process group deadline
 	Prepare   func(*exec.Cmd)
 	Started   func(*exec.Cmd, time.Time) func()
 }
@@ -67,6 +67,16 @@ func RunObserved(c *Cmd, tui bool, observer LaunchObserver) (int, error) {
 	}
 	defer signal.Stop(sigs)
 
+	var timeout <-chan time.Time
+	if !tui && !observer.Deadline.IsZero() {
+		remaining := time.Until(observer.Deadline)
+		if remaining <= 0 {
+			return 124, nil
+		}
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		timeout = time.After(remaining)
+	}
+
 	started := time.Now()
 	var ptmx *os.File
 	var err error
@@ -87,21 +97,39 @@ func RunObserved(c *Cmd, tui bool, observer LaunchObserver) (int, error) {
 	}
 
 	done := make(chan struct{})
-	defer close(done)
-	var terminated atomic.Bool
+	stopped := make(chan struct{})
+	var status int
 	go func() {
+		defer close(stopped)
+		if timeout != nil {
+			// Descendants can hold SSH open after the leader exits.
+			defer func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }()
+		}
 		for {
 			select {
 			case s := <-sigs:
-				if s == syscall.SIGTERM {
-					terminated.Store(true)
+				if s != syscall.SIGTERM {
+					continue
+				}
+				status = 143
+				if timeout == nil {
 					_ = cmd.Process.Signal(syscall.SIGTERM)
 					// A TUI may take its time over SIGTERM; don't let it hold up cleanup.
 					time.AfterFunc(500*time.Millisecond, func() { _ = cmd.Process.Kill() })
+					continue
 				}
+			case <-timeout:
+				status = 124
 			case <-done:
 				return
 			}
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+			select {
+			case <-done:
+			case <-time.After(500 * time.Millisecond):
+				_ = cmd.Process.Kill()
+			}
+			return
 		}
 	}()
 
@@ -110,11 +138,16 @@ func RunObserved(c *Cmd, tui bool, observer LaunchObserver) (int, error) {
 	} else {
 		err = cmd.Wait()
 	}
+	close(done)
+	<-stopped
+	if status == 124 {
+		return 124, nil
+	}
 	if c.safeAgy && !tui && errors.Is(err, exec.ErrWaitDelay) {
 		err = nil // only descendants still have the pipes open
 	}
 	code, err := ExitCode(err)
-	if terminated.Load() {
+	if status == 143 {
 		code = 143
 	} else if err == nil && code == 0 && !out.seen && diag.denied() {
 		code = 1
