@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/Stonelinks/harness"
@@ -47,6 +48,8 @@ type daemon struct {
 	health   *health.Server
 	draining chan struct{}
 	mu       sync.Mutex // couples admission and the transition to draining
+	active   int
+	idle     *os.File // shared by all active turns on the managed local daemon
 	turns    sync.WaitGroup
 	recalls  sync.Map // history ID of a running turn -> recallFunc that asks its caller
 }
@@ -173,8 +176,36 @@ func (d *daemon) admit(ctx context.Context, id string) error {
 	if err != nil || check.Status != healthpb.HealthCheckResponse_SERVING {
 		return status.Errorf(codes.Unavailable, "harness serve is not accepting turns for %s", id)
 	}
+	// Children share their parent's lock even when an upgrader is waiting.
+	// Never wait under mu for an upgrader that already started draining us.
+	if d.active == 0 && d.addr == localAddr() {
+		if err := os.MkdirAll(stateDir(), 0o700); err != nil {
+			return status.Errorf(codes.Unavailable, "create daemon state: %v", err)
+		}
+		f, err := os.OpenFile(filepath.Join(stateDir(), "serve.idle"), os.O_CREATE|os.O_RDWR, 0o600)
+		if err != nil {
+			return status.Errorf(codes.Unavailable, "open daemon lock: %v", err)
+		}
+		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
+			_ = f.Close()
+			return status.Errorf(codes.Unavailable, "acquire daemon lock: %v", err)
+		}
+		d.idle = f
+	}
+	d.active++
 	d.turns.Add(1)
 	return nil
+}
+
+func (d *daemon) release() {
+	d.mu.Lock()
+	d.active--
+	if d.active == 0 && d.idle != nil {
+		_ = d.idle.Close()
+		d.idle = nil
+	}
+	d.mu.Unlock()
+	d.turns.Done()
 }
 
 func (d *daemon) Run(stream pb.Delegation_RunServer) error {
@@ -241,7 +272,7 @@ func (d *daemon) Run(stream pb.Delegation_RunServer) error {
 	if err := d.admit(ctx, session.Provider); err != nil {
 		return err
 	}
-	defer d.turns.Done()
+	defer d.release()
 
 	var writing sync.Mutex
 	send := func(msg *pb.RunResponse) error {

@@ -135,6 +135,12 @@ func Locked(script string) string {
 	return lockedOn(`"$R/serve.lock"`, script)
 }
 
+// StopWhenIdle waits for the managed local daemon's turns before draining it.
+// The enclosing deployment shell keeps its own lock throughout.
+func StopWhenIdle() string {
+	return lockedOn(`"$R/serve.idle"`, StopDaemon(false))
+}
+
 func lockedOn(lockPath, script string) string {
 	return `(exec 9<>` + lockPath + ` || exit 1; if command -v flock >/dev/null; then flock -x 9; ` +
 		`else /usr/bin/perl -e 'flock(STDIN, 2) or die $!' <&9; fi || exit 1; ` + script + ` ) || exit $?; `

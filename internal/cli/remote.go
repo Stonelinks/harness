@@ -325,8 +325,15 @@ func (r Remote) running(ctx context.Context) bool {
 	return err == nil && strings.Contains(status, "running")
 }
 
+func (r Remote) stopForUpgrade() string {
+	if r.Dest == "" && !r.Force {
+		return sshremote.StopWhenIdle()
+	}
+	return sshremote.StopDaemon(r.Force)
+}
+
 func (r Remote) daemonScript() string {
-	restart := `if ! cmp -s "$R/serve.sha256" "$R/harness.sha256"; then ` + sshremote.StopDaemon(r.Force) + `fi; `
+	restart := `if ! cmp -s "$R/serve.sha256" "$R/harness.sha256"; then ` + r.stopForUpgrade() + `fi; `
 	return sshremote.Locked(restart + daemonEnsure)
 }
 
@@ -486,7 +493,7 @@ func (r Remote) upload(ctx context.Context) error {
 			return err
 		}
 		return r.ssh(ctx, sshremote.Locked(`if [ "$(cat "$R/harness.sha256" 2>/dev/null)" = `+sum+` ]; then exit 0; fi; `+
-			sshremote.StopDaemon(r.Force)+`echo `+sum+` >"$R/harness.sha256";`), nil, r.Out)
+			r.stopForUpgrade()+`echo `+sum+` >"$R/harness.sha256";`), nil, r.Out)
 	}
 	target, err := r.target()
 	if err != nil {

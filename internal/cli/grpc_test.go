@@ -1,20 +1,24 @@
 package cli
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/Stonelinks/harness"
 	pb "github.com/Stonelinks/harness/harness/v1"
+	"github.com/Stonelinks/harness/internal/sshremote"
 	acp "github.com/coder/acp-go-sdk"
 	"google.golang.org/grpc/codes"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
@@ -281,6 +285,78 @@ func TestHealthAndDrain(t *testing.T) {
 	case <-d.stopped:
 	case <-ctx.Done():
 		t.Fatal("health watch held daemon open")
+	}
+}
+
+func TestLocalUpgradeWaitsForParentAndChild(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(HistoryEnv, "off")
+	t.Setenv(delegateDepthEnv, "1")
+	addr := localAddr()
+	if path := strings.TrimPrefix(addr, "unix:"); filepath.Dir(filepath.Dir(path)) == "/tmp" {
+		t.Cleanup(func() { _ = os.RemoveAll(filepath.Dir(path)) })
+	}
+	d := testDaemonOn(t, addr)
+	t.Setenv(GRPCAddrEnv, d.addr)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+
+	// StopDaemon sees no PID in the fixture, so completion means it got the lock.
+	script := "R=" + sshremote.Quote(stateDir()) + "; " + sshremote.Locked(`echo locked; `+(Remote{}).stopForUpgrade())
+	upgrade := exec.CommandContext(ctx, "sh", "-c", script) //nolint:gosec // synthetic deployment in a private home
+	out, err := upgrade.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	res := harness.Resolution{Harness: "fake", Model: "m1"}
+	start := newTurn(res, t.TempDir(), "parent", false)
+	approve := func(string) bool {
+		if upgrade.Process != nil {
+			return false
+		}
+		if err := upgrade.Start(); err != nil {
+			t.Fatal(err)
+		}
+		if line, err := bufio.NewReader(out).ReadString('\n'); err != nil || line != "locked\n" {
+			_ = upgrade.Wait()
+			t.Fatalf("deployment lock: %q %v", line, err)
+		}
+		go func() { done <- upgrade.Wait() }()
+		_, reply, err := Delegate(ctx, "", "", res, t.TempDir(), "child", true, false, nil)
+		if err != nil || !strings.HasPrefix(reply.Text, "model=m1") {
+			t.Fatalf("nested delegation: %+v, %v", reply, err)
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("upgraded during parent: %v", err)
+		default:
+		}
+		return false
+	}
+	if got, err := remoteTurn(ctx, d.addr, start, approve, nil, func(*pb.Update) error { return nil }); err != nil || got != "end_turn" {
+		t.Fatalf("parent: %s %v", got, err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("upgrade blocked after parent finished")
+	}
+
+	// A late admission cannot block the upgrader's drain.
+	f, err := os.Open(filepath.Join(stateDir(), "serve.idle"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := remoteTurn(ctx, d.addr, start, approve, nil, func(*pb.Update) error { return nil }); status.Code(err) != codes.Unavailable {
+		t.Fatalf("late admission: %v", err)
 	}
 }
 
