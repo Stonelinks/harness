@@ -172,6 +172,26 @@ func TestReusableACPSession(t *testing.T) {
 	}
 }
 
+func TestACPSessionSteeringSupport(t *testing.T) {
+	for _, c := range []struct {
+		raw              string
+		supported, known bool
+	}{
+		{`{"_meta":{"steering":{"supported":true}}}`, true, true},
+		{`{"_meta":{"steering":{"supported":false}}}`, false, true},
+		{`{"protocolVersion":1}`, false, false},
+		{`{"_meta":{"steering":{}}}`, false, false},
+		{`{"_meta":{"steering":{"supported":"yes"}}}`, false, false},
+		{`{"_meta":{"steering":true}}`, false, false},
+		{`not json`, false, false},
+	} {
+		s := &harness.ACPSession{InitializeResult: json.RawMessage(c.raw)}
+		if supported, known := s.SteeringSupport(); supported != c.supported || known != c.known {
+			t.Errorf("%q = %v, %v, want %v, %v", c.raw, supported, known, c.supported, c.known)
+		}
+	}
+}
+
 func TestACPSessionSteerAndCancel(t *testing.T) {
 	active := make(chan struct{})
 	s, err := harness.OpenACPSession(t.Context(), harness.ACPSessionOptions{Via: scripted(t, func(p peer) {

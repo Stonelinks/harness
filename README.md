@@ -149,6 +149,8 @@ reply, err := harness.ACPPrompt(ctx, harness.ACPRequest{
 
 For applications that launch agents inside their own sandbox, import `github.com/Stonelinks/harness/acp`. Use `StartProcess` with the configured `*exec.Cmd`, connect its standard streams with `NewConn` and `Serve`, then call `Initialize` and `Open`. The returned session supports prompts, steering, cancellation, mode and model selection, and close. Pass a native session ID to `Open` to resume. The caller supplies the permission and notification handlers and decides when to save a native ID, retry a turn or start a new session. Both Go packages can run directly inside an application without starting a daemon or opening the CLI database.
 
+Call `session.SteeringSupport()` on a `*harness.ACPSession` before offering live steering. It returns `(supported, known)` from the provider's `_meta.steering.supported` initialization field. Claude and Codex advertise support. Treat missing or invalid declarations as unknown, including those from Kimi and Antigravity. `Steer` still sends the extension request directly. An idle provider can return `promptRequired` to indicate the text needs a separate prompt.
+
 History and memory are opt-in for an application, through `github.com/Stonelinks/harness/history`. Its zero `Config` records nothing and contacts nothing. Set `Path` to record turns in a SQLite file, and `Memory` to use a Hindsight bank, with a separate switch for each use:
 
 ```go

@@ -48,7 +48,7 @@ func TestSessionWireContract(t *testing.T) {
 		expect("session/set_model", `{"sessionId":"bound","modelId":"model"}`, empty)
 		expect("session/set_config_option", `{"sessionId":"bound","configId":"effort","value":"high"}`, empty)
 		expect("session/prompt", `{"sessionId":"bound","prompt":[{"type":"text","text":"hello"}]}`, `"result":{"stopReason":"end_turn","usage":{"output":3}}`)
-		expect("_session/steering", `{"sessionId":"bound","prompt":[{"type":"text","text":"wait"}],"_meta":{"steering":{"idleBehavior":"promptRequired"}}}`, `"result":{"outcome":"prompt_required"}`)
+		expect("_session/steering", `{"sessionId":"bound","prompt":[{"type":"text","text":"wait"}],"_meta":{"steering":{"idleBehavior":"promptRequired"}}}`, `"result":{"outcome":"promptRequired"}`)
 		expect("session/cancel", `{"sessionId":"bound"}`, "")
 		expect("session/close", `{"sessionId":"bound"}`, empty)
 	}()
@@ -89,7 +89,7 @@ func TestSessionWireContract(t *testing.T) {
 	if raw, err := s.Prompt(ctx, "hello"); err != nil || string(raw) != `{"stopReason":"end_turn","usage":{"output":3}}` {
 		t.Fatalf("prompt = %s, %v", raw, err)
 	}
-	if outcome, err := s.Steer(ctx, "wait"); err != nil || outcome != "prompt_required" {
+	if outcome, err := s.Steer(ctx, "wait"); err != nil || outcome != "promptRequired" {
 		t.Fatalf("steer = %q, %v", outcome, err)
 	}
 	if err := s.Cancel(); err != nil {

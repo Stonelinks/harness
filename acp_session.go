@@ -234,6 +234,22 @@ func (s *ACPSession) Prompt(ctx context.Context, text string) (ACPTurn, error) {
 	return turn, s.callError("session/prompt", err)
 }
 
+// SteeringSupport reports the provider's advertised support for _session/steering.
+// The second result is false when the provider made no valid declaration.
+func (s *ACPSession) SteeringSupport() (supported, known bool) {
+	var init struct {
+		Meta struct {
+			Steering struct {
+				Supported *bool `json:"supported"`
+			} `json:"steering"`
+		} `json:"_meta"`
+	}
+	if json.Unmarshal(s.InitializeResult, &init) != nil || init.Meta.Steering.Supported == nil {
+		return false, false
+	}
+	return *init.Meta.Steering.Supported, true
+}
+
 // Steer injects text into an active turn if the provider supports it.
 func (s *ACPSession) Steer(ctx context.Context, text string) (string, error) {
 	if err := context.Cause(s.ctx); err != nil {
