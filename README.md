@@ -39,6 +39,13 @@ harness resume --safe SESSION_ID
 
 Use `--safe` for the provider's normal permission and sandbox settings. The CLI's default run mode enables provider permission bypass and trusts the working directory. Claude's interactive mode can save that trust in its user configuration. The Go API exposes permission controls to its caller.
 
+With a prompt and no `--tui`, local `harness run --safe` launches the built-in provider's native CLI and omits the permission bypass and automatic workspace trust. The provider's settings determine which actions can run without approval. An unattended worker can finish without making the requested changes or running checks. Inspect its result and the diff before accepting the work. ACP delegation uses a separate client approval path.
+
+- **Claude Code** (`claude -p`) can deny commands and file writes that need approval.
+- **Codex** (`codex exec`) can run in a read-only sandbox or lack network access, including loopback for local test servers.
+- **Kimi** (`kimi -p`) has been able to edit workspace files and run local checks without prompting in tested configurations.
+- **Antigravity** (`agy -p`) can automatically deny commands that need approval, leaving the run with no result.
+
 Supply your own MCP servers and expected skills in the tool check manifest. For example, `{"servers":{"docs":{"url":"http://localhost:8000/mcp"}}}` checks an HTTP MCP server you run locally.
 
 To work on another machine, set it up once over SSH. Setup uploads content-addressed payloads under `~/.harness/builds/<sha256>`, keeps each caller's daemon Unix socket (`serve.sock`), PID and isolated home under `~/.harness/clients/<client-id>`, walks through provider sign-in, and saves the SSH flags given after `--`, so later commands need only the destination. Multiple users on the same remote host — and multiple callers SSHing as the same remote user (such as `root`) — stay isolated from each other and share identical builds read-only. Kimi setup copies the local provider configuration to the isolated remote home. Use `--use-home` to run with the remote account's existing CLIs and logins. Existing remotes with `~/.harness/use-home` or `~/.harness/home` keep working seamlessly and drain any legacy daemon on first upgrade. A delegation upgrades an outdated daemon after its active turns finish.
