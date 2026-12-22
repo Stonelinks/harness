@@ -64,6 +64,9 @@ func Delegate(ctx context.Context, addr, host string, res harness.Resolution, di
 		start.Session.ParentSessionId = &id
 	}
 	reply, err := delegateTurn(ctx, addr, start, false, observe)
+	if start.NoHistory { // nothing was saved to continue
+		return "", reply, err
+	}
 	return start.Session.Id, reply, err
 }
 
@@ -79,6 +82,7 @@ func delegateTurn(ctx context.Context, addr string, start *pb.Start, resumed boo
 		return harness.ACPReply{}, fmt.Errorf("delegation depth: %w", err)
 	}
 	start.Depth = uint32(depth)
+	start.NoHistory = FromEnv().History == ""
 	yolo := start.Session.Yolo
 	return recordTurn(ctx, start, resumed, observe, func(emit emitUpdate) (acp.StopReason, error) {
 		return remoteTurn(ctx, cmp.Or(addr, grpcAddr()), start, func(string) bool { return yolo }, emit)
@@ -155,7 +159,7 @@ func ToolsMCP(yolo bool) map[string]harness.Server {
 		args = append(args, "--safe")
 	}
 	env := map[string]string{}
-	for _, name := range []string{GRPCAddrEnv, delegateDepthEnv, recallTurnEnv} {
+	for _, name := range []string{GRPCAddrEnv, delegateDepthEnv, recallTurnEnv, HistoryEnv} {
 		if value := os.Getenv(name); value != "" {
 			env[name] = value
 		}

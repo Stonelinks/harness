@@ -98,6 +98,9 @@ message Start {
   Session session = 1;
   string prompt = 2;
   uint32 depth = 3;
+  // no_history passes the caller's HARNESS_HISTORY=off to this turn's agent
+  // and its delegations, without changing the daemon's other turns.
+  bool no_history = 4;
 }
 
 message PermissionRequest {

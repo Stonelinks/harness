@@ -2,6 +2,7 @@ package cli
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -26,7 +27,9 @@ func Run(c *Cmd, tui bool) (code int, err error) {
 	record.Session = proto.CloneOf(c.record.Session)
 	db, err := record.open(c.Dir, record.nativeKind(tui))
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "harness: history:", err)
+		if !errors.Is(err, errNoHistory) { // history is off
+			fmt.Fprintln(os.Stderr, "harness: history:", err)
+		}
 		return runLocal(c, tui, nil, nil)
 	}
 	c.session = record.Id

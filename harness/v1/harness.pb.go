@@ -765,10 +765,13 @@ func (x *RecallAnswer) GetError() string {
 }
 
 type Start struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Session       *Session               `protobuf:"bytes,1,opt,name=session,proto3" json:"session,omitempty"`
-	Prompt        string                 `protobuf:"bytes,2,opt,name=prompt,proto3" json:"prompt,omitempty"`
-	Depth         uint32                 `protobuf:"varint,3,opt,name=depth,proto3" json:"depth,omitempty"`
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Session *Session               `protobuf:"bytes,1,opt,name=session,proto3" json:"session,omitempty"`
+	Prompt  string                 `protobuf:"bytes,2,opt,name=prompt,proto3" json:"prompt,omitempty"`
+	Depth   uint32                 `protobuf:"varint,3,opt,name=depth,proto3" json:"depth,omitempty"`
+	// no_history passes the caller's HARNESS_HISTORY=off to this turn's agent
+	// and its delegations, without changing the daemon's other turns.
+	NoHistory     bool `protobuf:"varint,4,opt,name=no_history,json=noHistory,proto3" json:"no_history,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -822,6 +825,13 @@ func (x *Start) GetDepth() uint32 {
 		return x.Depth
 	}
 	return 0
+}
+
+func (x *Start) GetNoHistory() bool {
+	if x != nil {
+		return x.NoHistory
+	}
+	return false
 }
 
 type PermissionRequest struct {
@@ -1289,11 +1299,13 @@ const file_harness_v1_harness_proto_rawDesc = "" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x12\n" +
 	"\x04text\x18\x02 \x01(\tR\x04text\x12\x19\n" +
 	"\x05error\x18\x03 \x01(\tH\x00R\x05error\x88\x01\x01B\b\n" +
-	"\x06_error\"d\n" +
+	"\x06_error\"\x83\x01\n" +
 	"\x05Start\x12-\n" +
 	"\asession\x18\x01 \x01(\v2\x13.harness.v1.SessionR\asession\x12\x16\n" +
 	"\x06prompt\x18\x02 \x01(\tR\x06prompt\x12\x14\n" +
-	"\x05depth\x18\x03 \x01(\rR\x05depth\"=\n" +
+	"\x05depth\x18\x03 \x01(\rR\x05depth\x12\x1d\n" +
+	"\n" +
+	"no_history\x18\x04 \x01(\bR\tnoHistory\"=\n" +
 	"\x11PermissionRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x18\n" +
 	"\acommand\x18\x02 \x01(\tR\acommand\":\n" +

@@ -102,7 +102,9 @@ the same $HARNESS_AGENTS.
 
 Memory: turns are saved to, and recalled from, a Hindsight bank on this machine. $HARNESS_MEMORY_BANK names
 another bank by URL, or is "off" for none. Runs, resumes and delegations wait up to 15s for
-an unreachable bank, then refuse to start; $HARNESS_MEMORY_OPTIONAL=1 lets them start anyway.`
+an unreachable bank, then refuse to start; $HARNESS_MEMORY_OPTIONAL=1 lets them start anyway.
+$HARNESS_HISTORY=off skips history and memory and prints no session ID. History, resume,
+--continue and native runs with --on refuse. Delegations pass it on to their agents.`
 
 // sayf and sayln print progress and results; a failed write to the terminal
 // is not worth acting on.

@@ -298,9 +298,15 @@ func (d *daemon) Run(stream pb.Delegation_RunServer) error {
 	if env == nil {
 		env = os.Environ()
 	}
+	// History is each caller's choice per turn, not that of whoever started this daemon.
+	env = slices.DeleteFunc(slices.Clone(env), func(kv string) bool { return strings.HasPrefix(kv, HistoryEnv+"=") })
 	// The agent's own harness commands and its recall tool find this turn
 	// through the environment. A provider may start MCP servers without it.
 	route := map[string]string{GRPCAddrEnv: d.addr, recallTurnEnv: session.Id}
+	if start.NoHistory {
+		route[HistoryEnv] = "off"
+		env = append(env, HistoryEnv+"=off")
+	}
 	local.Env = slices.Concat(env, []string{fmt.Sprintf("%s=%d", delegateDepthEnv, start.Depth+1), GRPCAddrEnv + "=" + d.addr, recallTurnEnv + "=" + session.Id})
 	// A delegated agent hands work on with the harness CLI, as before, not a
 	// second delegate tool.

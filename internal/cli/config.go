@@ -20,6 +20,9 @@ type Config struct {
 }
 
 const (
+	// HistoryEnv is "off" to keep this process's turns, and the turns they
+	// delegate, out of history and memory.
+	HistoryEnv = "HARNESS_HISTORY"
 	// MemoryBankEnv names the Hindsight bank the CLI uses in place of the
 	// local one, or is "off" for no upload, no recall and no check.
 	MemoryBankEnv = "HARNESS_MEMORY_BANK"
@@ -31,7 +34,11 @@ const (
 
 // FromEnv is the CLI's configuration: history beside its other state, and the
 // local bank with everything on, unless the environment says otherwise.
+// HistoryEnv=off is the zero Config: nothing saved, uploaded or recalled.
 func FromEnv() Config {
+	if os.Getenv(HistoryEnv) == "off" {
+		return Config{}
+	}
 	turn := os.Getenv(recallTurnEnv)
 	if turn == "off" {
 		turn = ""

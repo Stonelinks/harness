@@ -46,6 +46,9 @@ func NativeCallback(host string, saved *pb.Session, yolo bool) (id string, path 
 	if err := sshremote.Validate(host); err != nil {
 		return "", "", nil, nil, err
 	}
+	if FromEnv().History == "" {
+		return "", "", nil, nil, fmt.Errorf("%s=off: a native run on %s needs a recorded session. Use harness delegate --on %s for an unrecorded turn", HistoryEnv, host, host)
+	}
 	db, err := historyDB()
 	if err != nil {
 		return "", "", nil, nil, err

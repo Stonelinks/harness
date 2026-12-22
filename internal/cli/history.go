@@ -34,7 +34,7 @@ type sessionLaunch struct {
 // Session is the history search projection. Updated is Unix milliseconds.
 type Session = store.SearchSessionsRow
 
-var errNoHistory = errors.New("no history file is configured")
+var errNoHistory = errors.New("history is off (" + HistoryEnv + "=off), so there are no saved sessions")
 
 func historyDB() (*sql.DB, error) { return FromEnv().historyDB() }
 

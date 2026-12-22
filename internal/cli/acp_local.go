@@ -130,6 +130,9 @@ func AgentTurn(ctx context.Context, session *pb.Session, res harness.Resolution,
 	reply, err := recordTurn(ctx, start, session != nil, observe, func(emit emitUpdate) (acp.StopReason, error) {
 		return driveACP(ctx, start, harness.ACPRequest{Approve: func(string) bool { return yolo }}, emit)
 	})
+	if FromEnv().History == "" { // nothing was saved to continue
+		return "", reply, err
+	}
 	return start.Session.Id, reply, err
 }
 
