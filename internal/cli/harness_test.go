@@ -367,7 +367,13 @@ func TestHelperProcess(t *testing.T) {
 				text += fmt.Sprintf(" chrome=%v", chrome)
 			}
 			if model == "project" {
-				send(object{"id": 903, "method": "session/request_permission", "params": json.RawMessage(readRequest)})
+				raw := readRequest
+				for _, server := range servers {
+					if server != "harness" {
+						raw = strings.ReplaceAll(readRequest, "docs", server)
+					}
+				}
+				send(object{"id": 903, "method": "session/request_permission", "params": json.RawMessage(raw)})
 				var answer struct {
 					Result acp.RequestPermissionResponse
 				}

@@ -39,7 +39,8 @@ func testDaemonOn(t *testing.T, listen string) daemonFixture {
 	ready := make(chan string)
 	var serveErr error
 	go func() {
-		serveErr = serve(ctx, d.drain, listen, d.local, []string{"fake", "absent"}, []string{"fake", harness.Claude}, func(addr string) { ready <- addr })
+		offered := []string{"fake", harness.Claude, harness.Codex, harness.Kimi, harness.Antigravity}
+		serveErr = serve(ctx, d.drain, listen, d.local, []string{"fake", "absent"}, offered, func(addr string) { ready <- addr })
 		close(d.stopped)
 	}()
 	select {

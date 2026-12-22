@@ -127,20 +127,21 @@ func (m Manifest) AgentTurn(ctx context.Context, session *pb.Session, res harnes
 		}
 		start = newTurn(res, dir, prompt, yolo)
 	}
-	if m.ReadOnly != nil {
+	turn, policy := m.bindTurn()
+	if policy != nil {
 		start.Session.Yolo = false
 	}
 	req := harness.ACPRequest{Chrome: chrome, Approve: func(string) bool { return start.Session.Yolo }}
-	if len(m.Servers) > 0 {
-		req.MCP = m.Tools(start.Session.Yolo)
+	if len(turn.Servers) > 0 {
+		req.MCP = turn.Tools(start.Session.Yolo)
 		req.Via = harness.Local{Dir: start.Session.Dir, Env: withoutManifest(os.Environ())}
 	}
-	if m.ReadOnly != nil {
+	if policy != nil {
 		req.RequestPermission = func(ctx context.Context, p acp.RequestPermissionRequest) acp.RequestPermissionOutcome {
 			if start.Session.Provider != harness.Claude {
 				return acp.NewRequestPermissionOutcomeCancelled()
 			}
-			return m.ReadOnly.permission(ctx, p)
+			return policy.permission(ctx, p)
 		}
 	}
 	reply, err := recordTurn(ctx, start, session != nil, observe, func(emit emitUpdate) (acp.StopReason, error) {

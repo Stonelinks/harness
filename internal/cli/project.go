@@ -60,7 +60,27 @@ func (m Manifest) Tools(yolo bool) map[string]harness.Server {
 // object denies every request. Only an absent field disables the policy.
 type ReadPolicy map[string][]string
 
-func (policy ReadPolicy) remoteAllow(ctx context.Context, command string, raw []byte) bool {
+// Only names bound to this turn can authorize a request. A user-configured
+// server may have the same bare name and the same dynamic source.
+type boundReads ReadPolicy
+
+func (m Manifest) bindTurn() (Manifest, boundReads) {
+	if m.ReadOnly == nil {
+		return Manifest{Servers: m.Servers}, nil
+	}
+	turn := Manifest{Servers: make(map[string]harness.Server, len(m.Servers))}
+	policy := boundReads{}
+	for name, server := range m.Servers {
+		alias := name + "-" + randomHex(12)
+		turn.Servers[alias] = server
+		if tools, ok := m.ReadOnly[name]; ok {
+			policy[alias] = tools
+		}
+	}
+	return turn, policy
+}
+
+func (policy boundReads) remoteAllow(ctx context.Context, command string, raw []byte) bool {
 	var p acp.RequestPermissionRequest
 	return command == "" && json.Unmarshal(raw, &p) == nil && policy.permission(ctx, p).Selected != nil
 }
@@ -82,7 +102,7 @@ func (policy *ReadPolicy) UnmarshalJSON(data []byte) error {
 
 // Only Claude's adapter currently identifies a dynamic MCP server with
 // enough provenance for an automatic, single-use grant.
-func (policy ReadPolicy) permission(_ context.Context, p acp.RequestPermissionRequest) acp.RequestPermissionOutcome {
+func (policy boundReads) permission(_ context.Context, p acp.RequestPermissionRequest) acp.RequestPermissionOutcome {
 	deny := acp.NewRequestPermissionOutcomeCancelled()
 	c := p.ToolCall
 	kind, _ := c.Kind.Value()

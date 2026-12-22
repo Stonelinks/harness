@@ -84,6 +84,8 @@ For example, save `{"servers":{"docs":{"command":"docs-server"}},"allow_read":{"
 
 Omit `allow_read` for normal permissions. An empty object denies every ACP permission request. When present, the list overrides permission bypass and grants only a single use of a named tool you have verified to be read-only. Claude must identify the dynamic MCP server and tool in structured metadata. Other adapters lack that evidence and receive no automatic grants. Shell commands, edits, conflicting identities and persistent approvals are refused. The policy covers requests the adapter sends to Harness. It cannot restrict actions a provider or server takes independently.
 
+Each restricted turn adds a fresh random suffix to each project server name, including on continuation. Use the original names in the manifest. For example, the agent sees `docs-<suffix>` and a request naming plain `docs` or an earlier suffix cannot receive a grant. Codex lacks an unambiguous link between an approval and a specific MCP call. Kimi supplies a display title and Antigravity lacks server provenance. Their requests remain denied.
+
 The allowlist and Antigravity's per-run tools require ACP. Give those turns a prompt without native CLI arguments. Claude, Codex and Kimi can also use a servers-only manifest in their native TUIs.
 
 ### Other agents

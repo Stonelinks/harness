@@ -89,25 +89,26 @@ func delegateTurn(ctx context.Context, addr string, start *pb.Start, resumed boo
 	if err != nil {
 		return harness.ACPReply{}, err
 	}
-	if len(m.Servers) != 0 {
+	turn, policy := m.bindTurn()
+	if len(turn.Servers) != 0 {
 		if start.Session.Host != "" || !strings.HasPrefix(addr, "unix:") {
 			return harness.ACPReply{}, errors.New("project manifests require a local Unix socket")
 		}
-		start.ProjectManifest, err = json.Marshal(Manifest{Servers: m.Servers})
+		start.ProjectManifest, err = json.Marshal(turn)
 		if err != nil {
 			return harness.ACPReply{}, err
 		}
 	}
-	if m.ReadOnly != nil {
+	if policy != nil {
 		start.Session.Yolo = false
 	}
 	yolo := start.Session.Yolo
 	return recordTurn(ctx, start, resumed, observe, func(emit emitUpdate) (acp.StopReason, error) {
-		return remoteTurn(ctx, addr, start, func(string) bool { return yolo }, m.ReadOnly, emit)
+		return remoteTurn(ctx, addr, start, func(string) bool { return yolo }, policy, emit)
 	})
 }
 
-func remoteTurn(ctx context.Context, addr string, start *pb.Start, approve func(string) bool, policy ReadPolicy, emit emitUpdate) (acp.StopReason, error) {
+func remoteTurn(ctx context.Context, addr string, start *pb.Start, approve func(string) bool, policy boundReads, emit emitUpdate) (acp.StopReason, error) {
 	conn, err := dialDaemon(addr)
 	if err != nil {
 		return "", err

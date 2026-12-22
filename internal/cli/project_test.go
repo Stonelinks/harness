@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -18,8 +19,10 @@ const readRequest = `{"sessionId":"s1","toolCall":{"toolCallId":"m","kind":"othe
 {"optionId":"allow-once","kind":"allow_once"},{"optionId":"reject","kind":"reject_once"}]}`
 
 func TestClaudeRead(t *testing.T) {
-	policy := ReadPolicy{"docs": {"search"}}
-	check := func(raw string, want bool) {
+	m := Manifest{Servers: map[string]harness.Server{"docs": {Command: "docs"}}, ReadOnly: ReadPolicy{"docs": {"search"}}}
+	turn, policy := m.bindTurn()
+	server := turn.ServerNames()[0]
+	checkRaw := func(raw string, want bool) {
 		t.Helper()
 		var p acp.RequestPermissionRequest
 		if err := json.Unmarshal([]byte(raw), &p); err != nil {
@@ -32,6 +35,14 @@ func TestClaudeRead(t *testing.T) {
 			(!want && out.Cancelled == nil) {
 			t.Fatalf("want allow=%v for %s", want, raw)
 		}
+	}
+
+	checkRaw(readRequest, false)
+	other, _ := m.bindTurn()
+	checkRaw(strings.ReplaceAll(readRequest, "docs", other.ServerNames()[0]), false)
+	check := func(raw string, want bool) {
+		t.Helper()
+		checkRaw(strings.ReplaceAll(raw, "docs", server), want)
 	}
 	check(readRequest, true)
 	check(strings.Replace(readRequest, `"name":"mcp__docs__search",`, "", 1), true)
@@ -122,17 +133,23 @@ func TestProjectTurns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	bound := regexp.MustCompile(` servers=(docs-[0-9a-f]{24}),harness read=allow-once`)
+	seen := map[string]bool{}
 	check := func(reply harness.ACPReply, err error) {
 		t.Helper()
-		if err != nil || !strings.Contains(reply.Text, "servers=docs,harness read=allow-once") || !strings.Contains(reply.Text, "good= evil= ") {
+		match := bound.FindStringSubmatch(reply.Text)
+		if err != nil || match == nil || seen[match[1]] || !strings.Contains(reply.Text, "good= evil= ") {
 			t.Fatalf("restricted turn: %q, %v", reply.Text, err)
 		}
+		seen[match[1]] = true
 	}
 	dir := t.TempDir()
 	res := harness.Resolution{Harness: harness.Claude, Model: "project"}
+	turn, policy := m.bindTurn()
 	_, direct, err := (Config{}).Prompt(t.Context(), harness.ACPRequest{
 		Via: d.local, Harness: res.Harness, Model: res.Model, Dir: dir, Prompt: "one",
-		MCP: m.Tools(false), Approve: func(string) bool { return true }, RequestPermission: m.ReadOnly.permission,
+		MCP: turn.Tools(false), Approve: func(string) bool { return true }, RequestPermission: policy.permission,
 	})
 	check(direct, err)
 	id, first, err := Delegate(t.Context(), d.addr, "", res, dir, "one", true, false, nil)
@@ -142,6 +159,14 @@ func TestProjectTurns(t *testing.T) {
 		t.Fatalf("restricted session: %+v, %v", saved, err)
 	}
 	check(Continue(t.Context(), d.addr, saved, "two", nil))
+	// Even perfect Claude-shaped metadata cannot authorize a different adapter.
+	for _, provider := range []string{harness.Codex, harness.Kimi, harness.Antigravity} {
+		other := harness.Resolution{Harness: provider, Model: "project"}
+		_, reply, err := Delegate(t.Context(), d.addr, "", other, dir, "one", true, false, nil)
+		if err != nil || !strings.Contains(reply.Text, "servers=docs-") || strings.Contains(reply.Text, "read=") {
+			t.Errorf("%s accepted an unverified identity: %q, %v", provider, reply.Text, err)
+		}
+	}
 	for _, tc := range []struct{ addr, host string }{{"127.0.0.1:1", ""}, {d.addr, "remote"}} {
 		if _, _, err := Delegate(t.Context(), tc.addr, tc.host, res, dir, "one", false, false, nil); err == nil || !strings.Contains(err.Error(), "local Unix") {
 			t.Errorf("manifest permitted outside a local socket: %v", err)
