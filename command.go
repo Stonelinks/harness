@@ -69,6 +69,7 @@ type Cmd struct {
 	Notes       []string
 	cleanup     func()
 	bindSession func(*exec.Cmd, string) (func(), error)
+	safeAgy     bool
 }
 
 // Cleanup removes any temporary files the command needed. Safe to call twice.
@@ -266,6 +267,7 @@ func build(res Resolution, opts Options, tui, dry bool) (*Cmd, error) {
 		if len(opts.MCP) > 0 {
 			return nil, errors.New("antigravity takes per-run MCP servers only over ACP")
 		}
+		c.safeAgy = !tui && !opts.Yolo && !opts.Probe
 		argv = []string{"agy", "--model", model}
 		settings := map[string]any{} // for this session only, never saved
 		if opts.Probe {

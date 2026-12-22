@@ -118,6 +118,43 @@ func TestResolve(t *testing.T) {
 }
 
 // The argv shapes are the contract with each CLI.
+func TestAgyStderr(t *testing.T) {
+	const full = agyDenial + " Add an allow-rule under permissions.allow in settings.json (e.g. command(<target>)). Alternatively, re-run with --dangerously-skip-permissions to auto-approve all tools."
+	for _, tc := range []struct {
+		s    string
+		want bool
+	}{
+		{agyDenial, true},
+		{agyDenial + "\r\n", true},
+		{full, true},
+		{"log\n" + full + "\r\nmore", true},
+		{"quoted: " + full, false},
+		{agyDenial + " extra\n", false},
+		{agyDenial[:len(agyDenial)-1], false},
+	} {
+		for i := 0; i <= len(tc.s); i++ {
+			var d agyStderr
+			_, _ = d.Write([]byte(tc.s[:i]))
+			_, _ = d.Write([]byte(tc.s[i:]))
+			if d.denied() != tc.want {
+				t.Fatalf("split %d: %q", i, tc.s)
+			}
+		}
+	}
+	var d agyStderr
+	_, _ = d.Write(bytes.Repeat([]byte("x"), 1<<20))
+	_, _ = d.Write([]byte(full + "\n"))
+	if d.denied() {
+		t.Fatal("matched suffix of long line")
+	}
+	for _, b := range []byte(full) {
+		_, _ = d.Write([]byte{b})
+	}
+	if !d.denied() {
+		t.Fatal("missed bytewise diagnostic after long line")
+	}
+}
+
 func TestCommandArgv(t *testing.T) {
 	home := fakeHome(t)
 	kimi := filepath.Join(home, ".kimi-code", "bin", "kimi")

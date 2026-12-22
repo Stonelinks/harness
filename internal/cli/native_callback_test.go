@@ -29,6 +29,84 @@ func nativeForward(t *testing.T, saved *pb.Session, yolo bool) (string, string, 
 	return id, strings.TrimPrefix(flags[len(flags)-1], path+":"), finish
 }
 
+func TestNativeAgyDenial(t *testing.T) {
+	const msg = `jetski: no output produced — a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied. Add an allow-rule under permissions.allow in settings.json (e.g. command(<target>)).`
+	const warn = "echo \"$msg\" >&2\n"
+	for _, tc := range []struct {
+		name, script string
+		want, copies int
+	}{
+		{"denied", warn, 1, 1},
+		{"yolo", warn, 0, 1},
+		{"quiet", ":", 0, 0},
+		{"stdout", `echo "$msg"`, 0, 0},
+		{"result", warn + "echo answer", 0, 1},
+		{"child", warn + "exit 27", 27, 1},
+		{"signal", warn + "kill -TERM $$", 143, 1},
+	} {
+		for _, where := range []string{"local", "callback"} {
+			t.Run(where+"/"+tc.name, func(t *testing.T) {
+				home := t.TempDir()
+				t.Setenv("HOME", home)
+				t.Setenv("PATH", home)
+				t.Setenv(MemoryBankEnv, "off")
+				write(t, filepath.Join(home, "agy"), `#!/bin/sh
+printf %s "$HARNESS_SESSION_ID" > "$HOME/id"
+msg='`+msg+`'
+`+tc.script+"\n")
+				c, err := Command(harness.Resolution{Harness: harness.Antigravity, Model: "m"}, harness.Options{Dir: home, Prompt: "Inspect git status", Yolo: tc.name == "yolo"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				log, err := os.CreateTemp(home, "stderr")
+				if err != nil {
+					t.Fatal(err)
+				}
+				old := os.Stderr
+				os.Stderr = log
+				defer func() { os.Stderr = old; _ = log.Close() }()
+				var code int
+				configs := []Config{FromEnv()}
+				if where == "local" {
+					code, err = Run(c, false)
+				} else {
+					id, socket, finish := nativeForward(t, nil, tc.name == "yolo")
+					code, err = RunNativeCallback(c, false, id, socket)
+					err = finish(code, err)
+					if c.SessionID() != id {
+						t.Fatal("callback ID changed")
+					}
+					configs = append(configs, Config{History: filepath.Join(stateDir(), "native.db")})
+				}
+				id := c.SessionID()
+				if err != nil || code != tc.want || id == "" || string(read(t, filepath.Join(home, "id"))) != id {
+					t.Fatalf("session %q, exit %d, err %v", id, code, err)
+				}
+				if strings.Count(string(read(t, log.Name())), msg+"\n") != tc.copies {
+					t.Fatal("lost or repeated diagnostic")
+				}
+				want := "failed"
+				if tc.want == 0 {
+					want = "succeeded"
+				}
+				for _, cfg := range configs {
+					db, err := cfg.historyDB()
+					if err != nil {
+						t.Fatal(err)
+					}
+					var outcome string
+					var exit int
+					err = db.QueryRow("SELECT outcome, exit_code FROM invocations WHERE session=? AND finished_at IS NOT NULL", id).Scan(&outcome, &exit)
+					_ = db.Close()
+					if err != nil || outcome != want || exit != tc.want {
+						t.Fatalf("history: %s %d %v", outcome, exit, err)
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestNativeCallbackResume(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

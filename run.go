@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -47,6 +48,13 @@ func RunObserved(c *Cmd, tui bool, observer LaunchObserver) (int, error) {
 		observer.Prepare(cmd)
 	}
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	var out agyStdout
+	var diag agyStderr
+	if c.safeAgy && !tui {
+		cmd.Stdout = io.MultiWriter(os.Stdout, &out)
+		cmd.Stderr = io.MultiWriter(os.Stderr, &diag)
+		cmd.WaitDelay = time.Second // descendants may inherit the pipes
+	}
 	if tui || term.IsTerminal(int(os.Stdin.Fd())) {
 		cmd.Stdin = os.Stdin
 	}
@@ -102,11 +110,54 @@ func RunObserved(c *Cmd, tui bool, observer LaunchObserver) (int, error) {
 	} else {
 		err = cmd.Wait()
 	}
+	if c.safeAgy && !tui && errors.Is(err, exec.ErrWaitDelay) {
+		err = nil // only descendants still have the pipes open
+	}
 	code, err := ExitCode(err)
 	if terminated.Load() {
 		code = 143
+	} else if err == nil && code == 0 && !out.seen && diag.denied() {
+		code = 1
 	}
 	return code, err
+}
+
+// Antigravity can report an auto-denial on stderr and exit zero with no answer.
+type agyStdout struct{ seen bool }
+
+func (out *agyStdout) Write(p []byte) (int, error) {
+	if len(bytes.TrimSpace(p)) > 0 {
+		out.seen = true
+	}
+	return len(p), nil
+}
+
+const agyDenial = `jetski: no output produced — a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied.`
+const agyAdvice = agyDenial + " Add an allow-rule under permissions.allow in settings.json "
+
+type agyStderr struct {
+	line  [len(agyAdvice)]byte
+	n     int
+	found bool
+}
+
+func (d *agyStderr) denied() bool {
+	line := d.line[:d.n]
+	return d.found || string(line) == agyAdvice ||
+		string(bytes.TrimSuffix(line, []byte("\r"))) == agyDenial
+}
+
+func (d *agyStderr) Write(p []byte) (int, error) {
+	for _, b := range p {
+		if b == '\n' {
+			d.found = d.denied()
+			d.n = 0
+		} else if d.n < len(d.line) {
+			d.line[d.n] = b
+			d.n++
+		}
+	}
+	return len(p), nil
 }
 
 // ExitCode returns the shell exit status, including signal termination.
