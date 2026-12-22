@@ -108,7 +108,7 @@ func delegateTurn(ctx context.Context, addr string, start *pb.Start, resumed boo
 	})
 }
 
-func remoteTurn(ctx context.Context, addr string, start *pb.Start, approve func(string) bool, policy boundReads, emit emitUpdate) (acp.StopReason, error) {
+func remoteTurn(ctx context.Context, addr string, start *pb.Start, approve func(string) bool, policy *boundPolicy, emit emitUpdate) (acp.StopReason, error) {
 	conn, err := dialDaemon(addr)
 	if err != nil {
 		return "", err

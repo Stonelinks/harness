@@ -32,4 +32,18 @@ func TestHelloMCPFixture(t *testing.T) {
 	if err != nil || !strings.Contains(string(out), "hello, harness [token tok-fixture]") {
 		t.Fatalf("fixture over stdio: %v\n%s", err, out)
 	}
+
+	draft := filepath.Join(t.TempDir(), "draft")
+	write(t, draft, "")
+	cmd = exec.Command(bin) //nolint:gosec // the fixture built above
+	cmd.Env = append(os.Environ(), "HELLO_MCP_DRAFT="+draft)
+	cmd.Stdin = strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"edit","arguments":{"name":"draft"}}}` + "\n" +
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"edit","arguments":{"name":"other"}}}` + "\n")
+	out, err = cmd.Output()
+	if err != nil || !strings.Contains(string(out), "edited draft") || !strings.Contains(string(out), "target denied") {
+		t.Fatalf("target checks: %v\n%s", err, out)
+	}
+	if data, err := os.ReadFile(draft); err != nil || string(data) != "edited\n" { //nolint:gosec // fixture-owned file
+		t.Fatalf("draft: %q %v", data, err)
+	}
 }

@@ -1,4 +1,4 @@
-// hello-mcp is a test-only mock MCP server over stdio with one tool, hello.
+// hello-mcp is a test-only mock MCP server over stdio.
 // scripts/check-tools builds it and names it in manifest.json, so
 // `harness check --tools` can prove a harness really reaches an MCP server:
 // the greeting carries $HELLO_MCP_TOKEN, which only a real tool call returns.
@@ -65,7 +65,7 @@ func handle(req request, token string) (result any, rpcErr *rpcError, ok bool) {
 	case "ping":
 		return map[string]any{}, nil, true
 	case "tools/list":
-		return map[string]any{"tools": []map[string]any{{
+		tools := []map[string]any{{
 			"name":        "hello",
 			"description": "Say hello. Read-only: returns a greeting for the given name.",
 			"inputSchema": map[string]any{
@@ -73,7 +73,17 @@ func handle(req request, token string) (result any, rpcErr *rpcError, ok bool) {
 				"properties": map[string]any{"name": map[string]any{"type": "string", "description": "Who to greet"}},
 			},
 			"annotations": map[string]any{"readOnlyHint": true},
-		}}}, nil, true
+		}}
+		if os.Getenv("HELLO_MCP_DRAFT") != "" {
+			tools = append(tools, map[string]any{
+				"name": "edit", "description": "Mark a named fixture document as edited.",
+				"inputSchema": map[string]any{
+					"type": "object", "required": []string{"name"},
+					"properties": map[string]any{"name": map[string]any{"type": "string"}},
+				},
+			})
+		}
+		return map[string]any{"tools": tools}, nil, true
 	case "tools/call":
 		var p struct {
 			Name      string `json:"name"`
@@ -84,11 +94,26 @@ func handle(req request, token string) (result any, rpcErr *rpcError, ok bool) {
 		if err := json.Unmarshal(req.Params, &p); err != nil {
 			return nil, &rpcError{Code: -32602, Message: err.Error()}, true
 		}
-		if p.Name != "hello" {
+		text := greet(p.Arguments.Name, token)
+		if draft := os.Getenv("HELLO_MCP_DRAFT"); p.Name == "edit" && draft != "" {
+			// Only the fixture selects the file. The caller can name one document.
+			if p.Arguments.Name != "draft" {
+				return nil, &rpcError{Code: -32602, Message: "target denied"}, true
+			}
+			f, err := os.OpenFile(draft, os.O_WRONLY|os.O_APPEND, 0) //nolint:gosec // fixture-owned file
+			if err != nil {
+				return nil, &rpcError{Code: -32603, Message: "draft unavailable"}, true
+			}
+			_, err = f.WriteString("edited\n")
+			if f.Close() != nil || err != nil {
+				return nil, &rpcError{Code: -32603, Message: "edit failed"}, true
+			}
+			text = "edited draft"
+		} else if p.Name != "hello" {
 			return nil, &rpcError{Code: -32602, Message: "unknown tool: " + p.Name}, true
 		}
 		return map[string]any{
-			"content": []map[string]any{{"type": "text", "text": greet(p.Arguments.Name, token)}},
+			"content": []map[string]any{{"type": "text", "text": text}},
 			"isError": false,
 		}, nil, true
 	}

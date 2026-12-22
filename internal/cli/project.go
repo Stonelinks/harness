@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"github.com/Stonelinks/harness"
 	acp "github.com/coder/acp-go-sdk"
@@ -43,7 +44,11 @@ func ProjectManifest() (Manifest, error) {
 
 // NeedsACP identifies turns that cannot use the native CLI.
 func (m Manifest) NeedsACP(provider string) bool {
-	return m.ReadOnly != nil || (len(m.Servers) > 0 && provider == harness.Antigravity)
+	return m.restricted() || (len(m.Servers) > 0 && provider == harness.Antigravity)
+}
+
+func (m Manifest) restricted() bool {
+	return m.ReadOnly != nil || m.Action != (ActionPolicy{})
 }
 
 // Tools merges the invocation's extra servers with the built-in CLI tools.
@@ -60,32 +65,59 @@ func (m Manifest) Tools(yolo bool) map[string]harness.Server {
 // object denies every request. Only an absent field disables the policy.
 type ReadPolicy map[string][]string
 
+// ActionPolicy names one tool on a trusted server that checks the target itself.
+type ActionPolicy struct {
+	Server string `json:"server"`
+	Tool   string `json:"tool"`
+}
+
+// UnmarshalJSON rejects null, missing and extra fields, including target filters
+// the server would need to enforce.
+func (a *ActionPolicy) UnmarshalJSON(data []byte) error {
+	var fields map[string]string
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	if len(fields) != 2 || fields["server"] == "" || fields["tool"] == "" {
+		return errors.New("allow_action needs exactly server and tool")
+	}
+	*a = ActionPolicy{Server: fields["server"], Tool: fields["tool"]}
+	return nil
+}
+
 // Only names bound to this turn can authorize a request. A user-configured
 // server may have the same bare name and the same dynamic source.
-type boundReads ReadPolicy
+type boundPolicy struct {
+	reads  ReadPolicy
+	action ActionPolicy
+	used   atomic.Bool
+}
 
-func (m Manifest) bindTurn() (Manifest, boundReads) {
-	if m.ReadOnly == nil {
+func (m Manifest) bindTurn() (Manifest, *boundPolicy) {
+	if !m.restricted() {
 		return Manifest{Servers: m.Servers}, nil
 	}
 	turn := Manifest{Servers: make(map[string]harness.Server, len(m.Servers))}
-	policy := boundReads{}
+	policy := &boundPolicy{reads: ReadPolicy{}}
 	for name, server := range m.Servers {
 		alias := name + "-" + randomHex(12)
 		turn.Servers[alias] = server
 		if tools, ok := m.ReadOnly[name]; ok {
-			policy[alias] = tools
+			policy.reads[alias] = tools
+		}
+		if name == m.Action.Server {
+			policy.action = ActionPolicy{Server: alias, Tool: m.Action.Tool}
 		}
 	}
 	return turn, policy
 }
 
-func (policy boundReads) remoteAllow(ctx context.Context, command string, raw []byte) bool {
+func (policy *boundPolicy) remoteAllow(ctx context.Context, command string, raw []byte) bool {
 	var p acp.RequestPermissionRequest
 	return command == "" && json.Unmarshal(raw, &p) == nil && policy.permission(ctx, p).Selected != nil
 }
 
-var readTool = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
+var projectTool = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
 
 // UnmarshalJSON rejects null so a typo cannot restore default permissions.
 func (policy *ReadPolicy) UnmarshalJSON(data []byte) error {
@@ -102,7 +134,7 @@ func (policy *ReadPolicy) UnmarshalJSON(data []byte) error {
 
 // Only Claude's adapter currently identifies a dynamic MCP server with
 // enough provenance for an automatic, single-use grant.
-func (policy boundReads) permission(_ context.Context, p acp.RequestPermissionRequest) acp.RequestPermissionOutcome {
+func (policy *boundPolicy) permission(_ context.Context, p acp.RequestPermissionRequest) acp.RequestPermissionOutcome {
 	deny := acp.NewRequestPermissionOutcomeCancelled()
 	c := p.ToolCall
 	kind, _ := c.Kind.Value()
@@ -119,8 +151,8 @@ func (policy boundReads) permission(_ context.Context, p acp.RequestPermissionRe
 	tool, ok := strings.CutPrefix(full, "mcp__"+server+"__")
 	if len(cc) != 2 || len(srv) != 2 || srv["source"] != "dynamic" ||
 		server == "harness" || server == "claude-in-chrome" || server == "computer-use" ||
-		!ok || !toolName.MatchString(server) || !readTool.MatchString(tool) ||
-		strings.Contains(tool, "__") || !slices.Contains(policy[server], tool) {
+		!ok || !toolName.MatchString(server) || !projectTool.MatchString(tool) ||
+		strings.Contains(tool, "__") {
 		return deny
 	}
 
@@ -160,6 +192,14 @@ func (policy boundReads) permission(_ context.Context, p acp.RequestPermissionRe
 		}
 	}
 	if once == "" {
+		return deny
+	}
+	// Consume the grant only after validating every part of the request.
+	if policy.action == (ActionPolicy{Server: server, Tool: tool}) {
+		if !policy.used.CompareAndSwap(false, true) {
+			return deny
+		}
+	} else if !slices.Contains(policy.reads[server], tool) {
 		return deny
 	}
 	return acp.NewRequestPermissionOutcomeSelected(once)

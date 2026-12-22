@@ -100,8 +100,9 @@ that serve ACP on their standard streams, such as a bot. An agent takes a prompt
 --continue, delegate) and ignores the tier. It has no TUI, and delegating to one needs the daemon started with
 the same $HARNESS_AGENTS.
 
-$HARNESS_MCP_MANIFEST names a trusted local JSON file of extra MCP servers. Use allow_read to restrict
-ACP approvals to listed tools. Restricted turns and Antigravity manifests need a prompt. See README.md.
+$HARNESS_MCP_MANIFEST names a trusted local JSON file of extra MCP servers. Use allow_read for listed
+read tools and allow_action for a single grant on a trusted, target-checking server. Restricted turns
+and Antigravity manifests need a prompt. See README.md.
 $HARNESS_RUN_TIMEOUT=10m limits a native one-shot run over SSH, including a prompted continuation.
 Expiry returns status 124. Interactive sessions and delegations have no such limit.
 

@@ -373,14 +373,18 @@ func TestHelperProcess(t *testing.T) {
 						raw = strings.ReplaceAll(readRequest, "docs", server)
 					}
 				}
-				send(object{"id": 903, "method": "session/request_permission", "params": json.RawMessage(raw)})
-				var answer struct {
-					Result acp.RequestPermissionResponse
-				}
-				_ = dec.Decode(&answer)
 				text += " servers=" + strings.Join(servers, ",")
-				if selected := answer.Result.Outcome.Selected; selected != nil {
-					text += " read=" + string(selected.OptionId)
+				for i, tool := range []string{"search", "edit", "edit"} {
+					request := strings.ReplaceAll(raw, "search", tool)
+					request = strings.Replace(request, `"toolCallId":"m"`, fmt.Sprintf(`"toolCallId":"m%d"`, i), 1)
+					send(object{"id": 903 + i, "method": "session/request_permission", "params": json.RawMessage(request)})
+					var answer struct {
+						Result acp.RequestPermissionResponse
+					}
+					_ = dec.Decode(&answer)
+					if selected := answer.Result.Outcome.Selected; selected != nil {
+						text += " " + tool + "=" + string(selected.OptionId)
+					}
 				}
 			}
 			if model == "recall" {

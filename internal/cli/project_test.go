@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Stonelinks/harness"
@@ -74,6 +76,42 @@ func TestClaudeRead(t *testing.T) {
 	}
 }
 
+func TestActionGrant(t *testing.T) {
+	m, err := ParseManifest([]byte(`{"servers":{"docs":{"command":"docs"}},"allow_action":{"server":"docs","tool":"edit"}}`))
+	if err != nil || !m.NeedsACP(harness.Claude) {
+		t.Fatalf("action-only manifest: %v", err)
+	}
+	if _, err := ToolsCheck(t.Context(), harness.Embedded(), harness.Claude, "easy", m, ToolsOptions{}); err == nil {
+		t.Fatal("tools check bypassed the action policy")
+	}
+	turn, policy := m.bindTurn()
+	raw := strings.ReplaceAll(strings.ReplaceAll(readRequest, "docs", turn.ServerNames()[0]), "search", "edit")
+	for _, bad := range []string{
+		strings.ReplaceAll(raw, "edit", "decide"),
+		strings.Replace(raw, "dynamic", "sdk", 1),
+		strings.Replace(raw, "other", "edit", 1),
+		strings.Replace(raw, "query", "command", 1),
+		strings.Replace(raw, `{"optionId":"allow-once","kind":"allow_once"},`, "", 1),
+	} {
+		if policy.remoteAllow(t.Context(), "", []byte(bad)) {
+			t.Errorf("granted %s", bad)
+		}
+	}
+	var grants atomic.Int32
+	var wg sync.WaitGroup
+	for range 10 {
+		wg.Go(func() {
+			if policy.remoteAllow(t.Context(), "", []byte(raw)) {
+				grants.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	if grants.Load() != 1 {
+		t.Fatalf("granted %d concurrent actions", grants.Load())
+	}
+}
+
 func TestProjectManifest(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv(GRPCAddrEnv, "")
@@ -85,6 +123,12 @@ func TestProjectManifest(t *testing.T) {
 		docs + `,"allow_reads":{}}`, docs + `} {}`,
 		docs + `,"allow_read":null}`, docs + `,"allow_read":{"other":["read"]}}`,
 		docs + `,"allow_read":{"docs":["a__b"]}}`, docs + `,"allow_read":{"docs":["search","search"]}}`,
+		docs + `,"allow_action":null}`, docs + `,"allow_action":{}}`,
+		docs + `,"allow_action":{"server":"docs"}}`,
+		docs + `,"allow_action":{"server":"other","tool":"edit"}}`,
+		docs + `,"allow_action":{"server":"docs","tool":"bad__tool"}}`,
+		docs + `,"allow_action":{"server":"docs","tool":"edit","target":"x"}}`,
+		docs + `,"allow_action":{"server":"docs","tool":"edit"},"allow_read":{"docs":["edit"]}}`,
 	} {
 		write(t, path, bad)
 		if _, err := ProjectManifest(); err == nil {
@@ -126,7 +170,7 @@ func TestProjectTurns(t *testing.T) {
 	t.Setenv(MemoryBankEnv, "off")
 	t.Setenv(delegateDepthEnv, "")
 	path := filepath.Join(t.TempDir(), "tools.json")
-	write(t, path, `{"servers":{"docs":{"command":"docs"}},"allow_read":{"docs":["search"]}}`)
+	write(t, path, `{"servers":{"docs":{"command":"docs"}},"allow_read":{"docs":["search"]},"allow_action":{"server":"docs","tool":"edit"}}`)
 	t.Setenv(ProjectManifestEnv, path)
 	d := testDaemonOn(t, localAddr())
 	m, err := ProjectManifest()
@@ -134,7 +178,7 @@ func TestProjectTurns(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	bound := regexp.MustCompile(` servers=(docs-[0-9a-f]{24}),harness read=allow-once`)
+	bound := regexp.MustCompile(` servers=(docs-[0-9a-f]{24}),harness search=allow-once edit=allow-once$`)
 	seen := map[string]bool{}
 	check := func(reply harness.ACPReply, err error) {
 		t.Helper()
@@ -163,7 +207,7 @@ func TestProjectTurns(t *testing.T) {
 	for _, provider := range []string{harness.Codex, harness.Kimi, harness.Antigravity} {
 		other := harness.Resolution{Harness: provider, Model: "project"}
 		_, reply, err := Delegate(t.Context(), d.addr, "", other, dir, "one", true, false, nil)
-		if err != nil || !strings.Contains(reply.Text, "servers=docs-") || strings.Contains(reply.Text, "read=") {
+		if err != nil || !strings.Contains(reply.Text, "servers=docs-") || strings.Contains(reply.Text, "allow-once") {
 			t.Errorf("%s accepted an unverified identity: %q, %v", provider, reply.Text, err)
 		}
 	}
@@ -174,7 +218,7 @@ func TestProjectTurns(t *testing.T) {
 	}
 	t.Setenv(ProjectManifestEnv, "")
 	reply, err := Continue(t.Context(), d.addr, saved, "three", nil)
-	if err != nil || strings.Contains(reply.Text, "read=allow-once") || !strings.Contains(reply.Text, "servers=harness") {
+	if err != nil || strings.Contains(reply.Text, "allow-once") || !strings.Contains(reply.Text, "servers=harness") {
 		t.Fatalf("inherited another turn's policy: %q, %v", reply.Text, err)
 	}
 }

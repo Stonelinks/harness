@@ -22,13 +22,14 @@ type Manifest struct {
 	Servers  map[string]harness.Server `json:"servers"`
 	Skills   []string                  `json:"skills,omitempty"`
 	ReadOnly ReadPolicy                `json:"allow_read,omitempty"`
+	Action   ActionPolicy              `json:"allow_action,omitzero"`
 }
 
 // ParseManifest decodes and validates a manifest.
 func ParseManifest(data []byte) (*Manifest, error) {
 	var m Manifest
 	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields() // a misspelled allow_read must not enable bypass
+	decoder.DisallowUnknownFields() // a misspelled policy must not enable bypass
 	if err := decoder.Decode(&m); err != nil {
 		return nil, fmt.Errorf("manifest: %w", err)
 	}
@@ -54,9 +55,17 @@ func ParseManifest(data []byte) (*Manifest, error) {
 			return nil, fmt.Errorf("manifest: unknown server %q", server)
 		}
 		for i, tool := range tools {
-			if !readTool.MatchString(tool) || strings.Contains(tool, "__") || slices.Contains(tools[:i], tool) {
+			if !projectTool.MatchString(tool) || strings.Contains(tool, "__") || slices.Contains(tools[:i], tool) {
 				return nil, fmt.Errorf("manifest: invalid or duplicate tool %q on %s", tool, server)
 			}
+		}
+	}
+	if a := m.Action; a != (ActionPolicy{}) {
+		if _, ok := m.Servers[a.Server]; !ok {
+			return nil, fmt.Errorf("manifest: unknown action server %q", a.Server)
+		}
+		if !projectTool.MatchString(a.Tool) || strings.Contains(a.Tool, "__") || slices.Contains(m.ReadOnly[a.Server], a.Tool) {
+			return nil, fmt.Errorf("manifest: invalid or read-listed action %q on %s", a.Tool, a.Server)
 		}
 	}
 	return &m, nil
@@ -167,8 +176,8 @@ func (m *Manifest) prompt() string {
 // server in the manifest and report which skills it cannot load. The servers
 // are offered to that run only; no user configuration is changed.
 func ToolsCheck(ctx context.Context, reg *harness.Registry, harnessID, tier string, m *Manifest, opts ToolsOptions) (ToolsResult, error) {
-	if m.ReadOnly != nil {
-		return ToolsResult{}, fmt.Errorf("check --tools cannot run a restricted allow_read manifest")
+	if m.restricted() {
+		return ToolsResult{}, fmt.Errorf("check --tools cannot run an allow_read or allow_action manifest")
 	}
 	start := time.Now()
 	res, err := reg.Resolve(harnessID, tier)
