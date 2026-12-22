@@ -51,4 +51,9 @@ func TestGuide(t *testing.T) {
 	if strings.Contains(guidePatterns, "--") {
 		t.Error("guide.md restates a flag; flags belong to the usage text alone")
 	}
+	for _, phrase := range []string{"SSH alias", "`example-build`", "`worker-01.example.org`", "Stop and report any failed check"} {
+		if !strings.Contains(text, phrase) {
+			t.Errorf("remote target guidance lacks %q", phrase)
+		}
+	}
 }

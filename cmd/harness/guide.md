@@ -37,6 +37,8 @@ Start a new session when the task is unrelated, or when you want a view that is 
 
 Work that needs another machine's files, hardware, network position or spare capacity can be delegated there. `harness remote list` shows the machines that are ready. Name the machine and a working directory on it; paths in your prompt must be that machine's paths. A person can also open an agent there in its own interface, or give it one prompt. A resumed or continued session goes back to the machine it ran on, whichever way it started.
 
+An SSH alias such as `example-build` can connect to a machine whose hostname is `worker-01.example.org`. When dispatching, include the expected checkout and any required host identity checks. If the names differ, verify the destination through the requested SSH connection and check the working directory and repository. Continue only when the target is verified. Stop and report any failed check or unresolved mismatch.
+
 ## Recall before you start
 
 Every conversation any harness has on this machine is saved to one shared memory. Before work that may have history (a project's conventions, an earlier decision, how a problem was solved last time), search it with the `recall` tool. Nothing needs saving by hand.
