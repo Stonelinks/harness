@@ -22,6 +22,7 @@ type ACPSessionOptions struct {
 	Model    string
 	Effort   string
 	MCP      map[string]Server
+	Chrome   bool // enables Claude in Chrome for this invocation only
 	ResumeID string
 
 	// Callbacks run in wire order. They may send Cancel, but must not wait
@@ -72,7 +73,8 @@ func openACPSession(ctx context.Context, opts ACPSessionOptions, observer *ACPOb
 	if s, ok := opts.Via.(*SSH); ok && s == nil {
 		return nil, errors.New("nil SSH transport")
 	}
-	if _, remote := opts.Via.(interface{ SSHHost() string }); remote && !filepath.IsAbs(opts.Dir) {
+	_, remote := opts.Via.(interface{ SSHHost() string })
+	if remote && !filepath.IsAbs(opts.Dir) {
 		return nil, fmt.Errorf("a remote session needs an absolute directory, not %q", opts.Dir)
 	}
 	opts.Dir, err = filepath.Abs(opts.Dir)
@@ -80,6 +82,9 @@ func openACPSession(ctx context.Context, opts ACPSessionOptions, observer *ACPOb
 		return nil, err
 	}
 	opts.Harness = CanonicalID(opts.Harness)
+	if opts.Chrome && (opts.Harness != Claude || remote) {
+		return nil, errors.New("chrome is only supported for local Claude sessions")
+	}
 	if opts.Via == nil {
 		opts.Via = Local{Dir: opts.Dir}
 	}
@@ -113,6 +118,9 @@ func openACPSession(ctx context.Context, opts ACPSessionOptions, observer *ACPOb
 		return nil, s.callError("initialize", err)
 	}
 	params := map[string]any{"cwd": opts.Dir, "mcpServers": acpServers(opts.MCP)}
+	if opts.Chrome {
+		params["_meta"] = map[string]any{"claudeCode": map[string]any{"options": map[string]any{"extraArgs": map[string]any{"chrome": nil}}}}
+	}
 	session, raw, err := conn.Open(ctx, params, opts.ResumeID)
 	if err != nil {
 		method := "session/new"

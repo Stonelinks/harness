@@ -214,6 +214,8 @@ type ACPRequest struct {
 	Effort  string // optional
 	Prompt  string
 	MCP     map[string]Server
+	// Chrome enables Claude in Chrome for this invocation only.
+	Chrome bool
 	// ResumeID continues the provider session an earlier turn reported.
 	ResumeID string
 	// Approve decides each permission request from the shell command it is
@@ -261,7 +263,7 @@ func driveACPTurn(ctx context.Context, req ACPRequest, observer ACPObserver) (AC
 	}
 	opts := ACPSessionOptions{
 		Via: req.Via, Harness: req.Harness, Dir: req.Dir, Model: req.Model, Effort: req.Effort,
-		MCP: req.MCP, ResumeID: req.ResumeID, OnUpdate: req.OnUpdate, OnRawUpdate: observer.Update,
+		MCP: req.MCP, Chrome: req.Chrome, ResumeID: req.ResumeID, OnUpdate: req.OnUpdate, OnRawUpdate: observer.Update,
 	}
 	if req.Approve != nil {
 		opts.RequestPermission = func(_ context.Context, p acp.RequestPermissionRequest) acp.RequestPermissionOutcome {

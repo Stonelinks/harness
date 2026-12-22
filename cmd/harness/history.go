@@ -20,7 +20,7 @@ import (
 // continueSession routes a saved session by host first, without loading the
 // local registry. viaDelegate keeps ACP turns on the daemon; otherwise local
 // built-in harnesses reopen natively and local custom agents run over ACP.
-func continueSession(id, prompt string, safe, viaDelegate bool, stdout, stderr io.Writer) error {
+func continueSession(id, prompt string, safe, viaDelegate, chrome bool, stdout, stderr io.Writer) error {
 	session, err := cli.SavedSession(id, safe)
 	if err != nil {
 		if viaDelegate {
@@ -28,8 +28,12 @@ func continueSession(id, prompt string, safe, viaDelegate bool, stdout, stderr i
 		}
 		return err
 	}
+	if chrome && (session.Host != "" || session.Provider != harness.Claude) {
+		return usageErr("chrome is only supported for local Claude sessions")
+	}
+	session.Chrome = chrome
 	if viaDelegate {
-		return delegateOut(target{session: session}, "", "", prompt, session.Yolo, stdout, stderr)
+		return delegateOut(target{session: session}, "", "", prompt, session.Yolo, chrome, stdout, stderr)
 	}
 	if session.Host != "" {
 		native, err := cli.IsNative(id)
@@ -46,7 +50,7 @@ func continueSession(id, prompt string, safe, viaDelegate bool, stdout, stderr i
 		if prompt == "" {
 			return fmt.Errorf("session %s ran on %s: continue it there with a prompt: harness --continue %s \"prompt\"", id, session.Host, id)
 		}
-		return delegateOut(target{session: session}, "", "", prompt, session.Yolo, stdout, stderr)
+		return delegateOut(target{session: session}, "", "", prompt, session.Yolo, chrome, stdout, stderr)
 	}
 	if err := prepare(context.Background()); err != nil {
 		return err
@@ -58,7 +62,7 @@ func continueSession(id, prompt string, safe, viaDelegate bool, stdout, stderr i
 		return agentTurn(session, harness.Resolution{}, "", prompt, session.Yolo, stdout, stderr)
 	}
 	ensureDaemon(stderr)
-	code, err := cli.Resume(id, prompt, safe)
+	code, err := cli.Resume(id, prompt, safe, chrome)
 	if err == nil && code != 0 {
 		return &exit{code: code}
 	}
@@ -116,7 +120,7 @@ func cmdHistory(args []string, out io.Writer) error {
 	if err != nil || id == "" {
 		return err
 	}
-	return continueSession(id, "", false, false, out, os.Stderr)
+	return continueSession(id, "", false, false, false, out, os.Stderr)
 }
 func pickHistory(fd int, out io.Writer, q string, rows []cli.Session) (string, error) {
 	state, err := term.MakeRaw(fd)

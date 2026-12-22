@@ -55,9 +55,10 @@ func dialDaemon(addr string) (*grpc.ClientConn, error) {
 // daemon runs on, empty for this machine. Records, permission decisions and
 // streamed output belong to the caller. The returned ID names the
 // conversation for Continue.
-func Delegate(ctx context.Context, addr, host string, res harness.Resolution, dir, prompt string, yolo bool, observe func(*pb.Update)) (string, harness.ACPReply, error) {
+func Delegate(ctx context.Context, addr, host string, res harness.Resolution, dir, prompt string, yolo, chrome bool, observe func(*pb.Update)) (string, harness.ACPReply, error) {
 	start := newTurn(res, dir, prompt, yolo)
 	start.Session.Host = host
+	start.Session.Chrome = chrome
 	if parent, err := uuid.Parse(os.Getenv(sessionEnv)); err == nil && parent != uuid.Nil {
 		id := parent.String()
 		start.Session.ParentSessionId = &id

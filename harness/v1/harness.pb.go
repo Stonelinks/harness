@@ -36,7 +36,8 @@ type Session struct {
 	Path            string                 `protobuf:"bytes,9,opt,name=path,proto3" json:"path,omitempty"`
 	Updated         int64                  `protobuf:"varint,10,opt,name=updated,proto3" json:"updated,omitempty"`
 	ParentSessionId *string                `protobuf:"bytes,11,opt,name=parent_session_id,json=parentSessionId,proto3,oneof" json:"parent_session_id,omitempty"`
-	Host            string                 `protobuf:"bytes,12,opt,name=host,proto3" json:"host,omitempty"` // SSH destination, empty for this machine
+	Host            string                 `protobuf:"bytes,12,opt,name=host,proto3" json:"host,omitempty"`      // SSH destination, empty for this machine
+	Chrome          bool                   `protobuf:"varint,13,opt,name=chrome,proto3" json:"chrome,omitempty"` // enable Claude in Chrome for this invocation only
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -153,6 +154,13 @@ func (x *Session) GetHost() string {
 		return x.Host
 	}
 	return ""
+}
+
+func (x *Session) GetChrome() bool {
+	if x != nil {
+		return x.Chrome
+	}
+	return false
 }
 
 type Invocation struct {
@@ -1215,7 +1223,7 @@ var File_harness_v1_harness_proto protoreflect.FileDescriptor
 const file_harness_v1_harness_proto_rawDesc = "" +
 	"\n" +
 	"\x18harness/v1/harness.proto\x12\n" +
-	"harness.v1\"\xc0\x02\n" +
+	"harness.v1\"\xd8\x02\n" +
 	"\aSession\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1a\n" +
 	"\bprovider\x18\x02 \x01(\tR\bprovider\x12\x10\n" +
@@ -1229,7 +1237,8 @@ const file_harness_v1_harness_proto_rawDesc = "" +
 	"\aupdated\x18\n" +
 	" \x01(\x03R\aupdated\x12/\n" +
 	"\x11parent_session_id\x18\v \x01(\tH\x00R\x0fparentSessionId\x88\x01\x01\x12\x12\n" +
-	"\x04host\x18\f \x01(\tR\x04hostB\x14\n" +
+	"\x04host\x18\f \x01(\tR\x04host\x12\x16\n" +
+	"\x06chrome\x18\r \x01(\bR\x06chromeB\x14\n" +
 	"\x12_parent_session_id\"\xfa\x01\n" +
 	"\n" +
 	"Invocation\x12\x0e\n" +

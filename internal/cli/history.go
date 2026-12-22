@@ -110,7 +110,7 @@ func SavedSession(id string, safe bool) (*pb.Session, error) {
 
 // Resume continues a conversation with its original provider in its working
 // directory: one-shot with a prompt, otherwise in the provider's TUI.
-func Resume(id, prompt string, safe bool) (code int, err error) {
+func Resume(id, prompt string, safe, chrome bool) (code int, err error) {
 	db, err := historyDB()
 	if err != nil {
 		return 1, err
@@ -121,6 +121,9 @@ func Resume(id, prompt string, safe bool) (code int, err error) {
 	session, err := savedSession(ctx, queries, id, safe)
 	if err != nil {
 		return 1, err
+	}
+	if chrome && (session.Host != "" || session.Provider != harness.Claude) {
+		return 1, errors.New("chrome is only supported for local Claude sessions")
 	}
 	if session.Host != "" {
 		return 1, fmt.Errorf("session %s ran on %s: continue it there with a prompt: harness --continue %s \"prompt\"", id, session.Host, id)
@@ -150,10 +153,10 @@ func Resume(id, prompt string, safe bool) (code int, err error) {
 			record = nil
 		}
 	}
-	return r.resumeNative(prompt, record, db)
+	return r.resumeNative(prompt, record, db, chrome)
 }
 
-func (r *sessionLaunch) resumeNative(prompt string, record *sessionLaunch, db *sql.DB) (int, error) {
+func (r *sessionLaunch) resumeNative(prompt string, record *sessionLaunch, db *sql.DB, chrome bool) (int, error) {
 	if _, err := os.Stat(r.Path); err != nil {
 		return 1, fmt.Errorf("native conversation: %w", err)
 	}
@@ -161,7 +164,7 @@ func (r *sessionLaunch) resumeNative(prompt string, record *sessionLaunch, db *s
 		return 1, fmt.Errorf("session directory: %w", err)
 	}
 	flag := map[string]string{harness.Claude: "--resume", harness.Codex: "resume", harness.Kimi: "--session", harness.Antigravity: "--conversation"}[r.Provider]
-	opts := harness.Options{Dir: r.Dir, Yolo: r.Yolo, Extra: []string{flag, r.Native}, Prompt: prompt}
+	opts := harness.Options{Dir: r.Dir, Yolo: r.Yolo, Chrome: chrome, Extra: []string{flag, r.Native}, Prompt: prompt}
 	if r.Provider != harness.Antigravity {
 		opts.MCP = ToolsMCP(r.Yolo)
 	}

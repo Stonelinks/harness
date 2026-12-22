@@ -64,6 +64,8 @@ harness remote stop my-host
 
 Use `harness history my-host` to find a session by destination. Both `harness resume SESSION_ID` and `harness --continue SESSION_ID "Next task"` reconnect automatically. You can lower permissions with `--safe`. A continuation cannot change the saved host or directory. Remote delegations use ACP and need a prompt.
 
+Use `--chrome` to enable Claude in Chrome for one local Claude invocation. It works for one-shot runs, the TUI, native resume, `--continue`, delegation and continued delegations. Each invocation needs its own flag. Harness rejects the flag with `--on`, for remote saved sessions, and for every other provider. Native Claude receives `--chrome`. ACP sends `_meta.claudeCode.options.extraArgs.chrome = null` on both `session/new` and `session/resume`.
+
 The provider keeps its transcript on the destination. The caller imports updates into its own history and answers recall requests through a Unix socket forwarded for that session. The remote SSH server must allow stream-local forwarding. The caller’s daemon and bank URL stay private. After a disconnect, continuing the session recovers missed entries from the remote transcript.
 
 Local delegation needs no setup: runs, resumes and delegations start one background daemon for this machine and replace it when the build changes, after its running turns finish. `harness serve status` and `harness serve stop` report and end it. Every run and delegation names its session on standard error. Use `harness --continue SESSION_ID "Also update the tests."` for any session. For a delegation, you can also use `harness delegate --continue SESSION_ID "Also update the tests."`. Run `harness --help` for the full command list.
@@ -117,7 +119,7 @@ func main() {
 
 To pin a build, pass its Git commit hash in place of `main`. Go records the resolved version in `go.mod`. Registry lookups work offline. To run a turn, put the provider executable on PATH. Claude, Codex and Kimi also use the adapters built in `dist/`. To bundle a pinned `harness` build inside an application without placing `harness` on PATH (where it would shadow a user's standalone CLI), either place or symlink the built `dist/` tree at `<exe-dir>/.harness` (not on PATH), or pass its path via `Runtime` on `harness.Local`, `harness.SSH`, `harness.Options` and `history.Config` (using an app-owned variable rather than exporting `HARNESS_*` into the user's shell). `ACPPrompt` streams updates through `OnUpdate` and returns the provider's session ID in `reply.Session`. Permission requests are denied by default. Set `Approve` to apply the calling application's policy.
 
-Use `OpenACPSession` when a conversation spans multiple turns. The context passed to it controls the session lifetime. Keep the returned session for follow-up prompts, or pass its `ID` as `ResumeID` in a later call using the same provider and working directory.
+Use `OpenACPSession` when a conversation spans multiple turns. The context passed to it controls the session lifetime. Keep the returned session for follow-up prompts, or pass its `ID` as `ResumeID` in a later call using the same provider and working directory. Set `Chrome` on `ACPRequest` or `ACPSessionOptions` to enable Chrome for a local Claude session. The zero value leaves the provider's default unchanged.
 
 ```go
 session, err := harness.OpenACPSession(ctx, harness.ACPSessionOptions{

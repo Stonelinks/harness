@@ -307,7 +307,7 @@ func (r *sessionLaunch) runCallback(c *Cmd, tui bool, prompt, path string) (code
 		if err := r.capture(db, providerHome(r.Provider, os.Environ())); err != nil {
 			return 1, err
 		}
-		code, err = r.resumeNative(prompt, r, db)
+		code, err = r.resumeNative(prompt, r, db, false)
 	} else {
 		code, err = runLocal(c, tui, r, db)
 	}

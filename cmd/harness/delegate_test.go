@@ -42,6 +42,9 @@ func TestContinueOnSavedHost(t *testing.T) {
 	}
 	// An invalid saved host fails at the ssh boundary, before any network use.
 	err = store.New(db).CreateSession(t.Context(), &pb.Session{Id: "remote-1", Provider: "fake-bot", Dir: "/srv", Native: "n1", Host: "bad host", Updated: 1})
+	if err == nil {
+		err = store.New(db).CreateSession(t.Context(), &pb.Session{Id: "remote-2", Provider: harness.Claude, Dir: "/srv", Native: "n2", Host: "box", Updated: 1})
+	}
 	_ = db.Close()
 	if err != nil {
 		t.Fatal(err)
@@ -53,6 +56,11 @@ func TestContinueOnSavedHost(t *testing.T) {
 	}
 	if err := run([]string{"--continue", "remote-1"}, &out, &out); err == nil || !strings.Contains(err.Error(), "ran on bad host") {
 		t.Errorf("continue in a TUI: %v", err)
+	}
+	for _, args := range [][]string{{"--continue", "remote-2", "--chrome", "hi"}, {"delegate", "--continue", "remote-2", "--chrome", "hi"}} {
+		if err := run(args, &out, &out); !errors.As(err, &e) || e.code != 2 || !strings.Contains(e.msg, "local Claude") {
+			t.Errorf("%q: %v", args, err)
+		}
 	}
 }
 

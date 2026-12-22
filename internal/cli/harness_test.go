@@ -266,7 +266,7 @@ func TestHelperProcess(t *testing.T) {
 		_ = dec.Decode(&resp)
 		return resp.Result.Outcome.OptionID
 	}
-	model, mode, resumed := "", "", false
+	model, mode, resumed, chrome := "", "", false, false
 	for {
 		var req struct {
 			ID     int             `json:"id"`
@@ -278,6 +278,18 @@ func TestHelperProcess(t *testing.T) {
 		}
 		switch req.Method {
 		case "session/new", "session/resume":
+			var options struct {
+				Meta struct {
+					ClaudeCode struct {
+						Options struct {
+							ExtraArgs map[string]any `json:"extraArgs"`
+						} `json:"options"`
+					} `json:"claudeCode"`
+				} `json:"_meta"`
+			}
+			_ = json.Unmarshal(req.Params, &options)
+			value, present := options.Meta.ClaudeCode.Options.ExtraArgs["chrome"]
+			chrome = present && value == nil
 			if req.Method == "session/resume" {
 				var p struct {
 					SessionID string `json:"sessionId"`
@@ -326,7 +338,7 @@ func TestHelperProcess(t *testing.T) {
 					return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody}, nil
 				})
 				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-				_, _, err := Delegate(ctx, "", "", harness.Resolution{Harness: "fake", Model: next}, ".", next, false, nil)
+				_, _, err := Delegate(ctx, "", "", harness.Resolution{Harness: "fake", Model: next}, ".", next, false, false, nil)
 				cancel()
 				if err != nil {
 					send(object{"id": req.ID, "error": object{"code": -32603, "message": err.Error()}})
@@ -345,6 +357,9 @@ func TestHelperProcess(t *testing.T) {
 			}
 			if resumed {
 				text += " resumed=yes"
+			}
+			if model == "chrome" {
+				text += fmt.Sprintf(" chrome=%v", chrome)
 			}
 			if model == "recall" {
 				// The agent's recall tool: answered by whoever delegated this turn.

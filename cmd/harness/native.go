@@ -48,6 +48,9 @@ func nativeHelperArgs(f execFlags) []string {
 // runRemote launches a native run on f.on through the provisioned remote helper,
 // or routes an explicitly selected custom registry agent over ACP.
 func runRemote(f execFlags, stdout, stderr io.Writer) error {
+	if f.chrome {
+		return usageErr("chrome is only supported for local Claude sessions")
+	}
 	reg, _, err := harness.Load(harness.LoadOptions{})
 	if err != nil {
 		return err
@@ -65,7 +68,7 @@ func runRemote(f execFlags, stdout, stderr io.Writer) error {
 			return usageErr("%s is an agent and does not take extra CLI arguments", t.harness)
 		}
 		to := target{on: f.on, dir: f.dir, sshArgs: cli.SavedSSHArgs(f.on)}
-		return delegateOut(to, t.harness, t.pin, t.prompt, f.yolo, stdout, stderr)
+		return delegateOut(to, t.harness, t.pin, t.prompt, f.yolo, false, stdout, stderr)
 	}
 	return nativeSSH(f, nil, tui, stdout, stderr)
 }

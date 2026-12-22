@@ -146,6 +146,8 @@ func TestCommandArgv(t *testing.T) {
 		{"claude probe", claude, Options{Prompt: "hi", Probe: true}, false,
 			"claude|-p|--model|m|--output-format|json|--allowedTools=Bash(printf:*),Bash(shasum:*),Bash(sha1sum:*),Bash(cut:*)|hi"},
 		{"claude tui", claude, Options{}, true, "claude|--model|m"},
+		{"claude chrome", claude, Options{Prompt: "hi", Chrome: true}, false, "claude|-p|--model|m|--chrome|hi"},
+		{"claude tui chrome", claude, Options{Chrome: true}, true, "claude|--model|m|--chrome"},
 		{"claude tui prompt", claude, Options{Prompt: "hi", Yolo: true}, true, "claude|--model|m|--dangerously-skip-permissions|hi"},
 		{"codex one-shot", codex, Options{Prompt: "hi", Yolo: true, Dir: dir}, false,
 			"codex|exec|--skip-git-repo-check|-m|m|-c|model_reasoning_effort=high|-c|" + codexTrusted + "|--dangerously-bypass-approvals-and-sandbox|hi"},
@@ -346,6 +348,9 @@ func TestMCPInjection(t *testing.T) {
 	}
 	if _, err := Command(Resolution{Harness: Antigravity, Model: "m"}, Options{Prompt: "hi", MCP: servers}); err == nil {
 		t.Error("antigravity one-shot should refuse per-run MCP servers")
+	}
+	if _, err := Command(Resolution{Harness: Codex, Model: "m"}, Options{Chrome: true}); err == nil || !strings.Contains(err.Error(), "local Claude") {
+		t.Errorf("chrome on codex: %v", err)
 	}
 }
 

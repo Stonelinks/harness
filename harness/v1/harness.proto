@@ -18,6 +18,7 @@ message Session {
   int64 updated = 10;
   optional string parent_session_id = 11;
   string host = 12; // SSH destination, empty for this machine
+  bool chrome = 13; // enable Claude in Chrome for this invocation only
 }
 
 message Invocation {

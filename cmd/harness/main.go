@@ -30,19 +30,21 @@ const usage = `harness - one command for every agent CLI, at one tier ladder (ea
   harness update [--check]                      fast-forward a clean main checkout and rebuild, or only check for an update
   harness history [query]                        search sessions by host, directory or text and select one to resume
   harness history --session <id>                 show delegation links, invocations, and the transcript as JSON
-  harness resume [--safe] <id>                     reopen a native conversation on its original machine
+  harness resume [--safe] [--chrome] <id>          reopen a native conversation on its original machine
   harness tiers [--refresh]                      table of every harness x tier, with the registry revision;
                                                  --refresh fetches the published registry through gh api
   harness resolve <harness> <tier|model>         model + effort + the local command line it maps to
-  harness [run] [--on <ssh-destination>] [--dir <path>] [--safe] [--tui] [harness] [tier|model] ["prompt"] [-- provider args]
+  harness [run] [--on <ssh-destination>] [--dir <path>] [--safe] [--tui] [--chrome] [harness] [tier|model] ["prompt"] [-- provider args]
                                                  run the native CLI locally or over SSH with the flags saved by remote setup.
                                                  Relative directories start at the current directory locally or the remote home.
                                                  harness: default a random installed one; tier: default hard;
                                                  no prompt (or --tui) opens the CLI's own TUI, a prompt runs it one-shot;
                                                  yolo by default: every permission prompt and sandbox skipped (each CLI's
                                                  own bypass flag); --safe keeps them (--yolo still accepted, a no-op).
+                                                 --chrome opts one local Claude invocation into Chrome; other providers and
+                                                 remote runs or continuations reject it
                                                  Each run names its session on stderr
-  harness [run] --continue <session> [--safe] ["prompt"]
+  harness [run] --continue <session> [--safe] [--chrome] ["prompt"]
                                                  continue with the saved machine, provider, model, directory and permissions.
                                                  --safe can reduce permissions. Omit the prompt to reopen a native TUI.
                                                  Remote delegations continue over ACP and require a prompt.
@@ -53,14 +55,14 @@ const usage = `harness - one command for every agent CLI, at one tier ladder (ea
   harness serve [--listen host:port|unix:path]
                                                  serve in the foreground instead, on 127.0.0.1:4222 by default; commands
                                                  use it only when $HARNESS_GRPC_ADDR names it
-  harness delegate [--on <ssh-destination>] [--dir <path>] [--safe] <harness> [tier|model] "prompt" [-- ssh flags]
+  harness delegate [--on <ssh-destination>] [--dir <path>] [--safe] [--chrome] <harness> [tier|model] "prompt" [-- ssh flags]
                                                  run the prompt on another harness through this machine's daemon and print
                                                  its reply. Every run gets the MCP server "harness mcp": a delegate tool,
                                                  and a recall tool that searches the Hindsight memory all harnesses save to. A delegated
                                                  agent recalls from the memory of the machine that delegated. --on runs it on a
                                                  machine set up with "harness remote setup", in --dir there (default its
                                                  home), starting that machine's daemon if it is not running
-  harness delegate --continue <session> [--safe] "prompt"
+  harness delegate --continue <session> [--safe] [--chrome] "prompt"
                                                  send another prompt to a delegated conversation, on the machine it ran on.
                                                  The delegate tool takes the same session
   harness skill                                  print the guide to using harness well: when to delegate, verify and
@@ -159,11 +161,11 @@ func run(args []string, stdout, stderr io.Writer) error {
 		case "history":
 			return cmdHistory(args[1:], stdout)
 		case "resume":
-			id, safe, err := parseResume(args[1:])
+			id, safe, chrome, err := parseResume(args[1:])
 			if err != nil {
 				return err
 			}
-			return continueSession(id, "", safe, false, stdout, stderr)
+			return continueSession(id, "", safe, false, chrome, stdout, stderr)
 		case "tiers":
 			return cmdTiers(args[1:], stdout)
 		case "resolve":
@@ -302,6 +304,7 @@ type execFlags struct {
 	continueID string
 	yolo       bool
 	tui        bool
+	chrome     bool
 	rest       []string
 	extra      []string
 	hasExtra   bool
@@ -314,8 +317,8 @@ type runTarget struct {
 	prompt  string
 }
 
-const runUsage = `usage: harness [run] [--on <ssh-destination>] [--dir <path>] [--safe] [--tui] [harness] [tier|model] ["prompt"] [-- extra CLI args]
-       harness [run] --continue <session> [--safe] ["prompt"]`
+const runUsage = `usage: harness [run] [--on <ssh-destination>] [--dir <path>] [--safe] [--tui] [--chrome] [harness] [tier|model] ["prompt"] [-- extra CLI args]
+       harness [run] --continue <session> [--safe] [--chrome] ["prompt"]`
 
 func parseExecFlags(args []string) (execFlags, error) {
 	out := execFlags{yolo: true}
@@ -344,6 +347,8 @@ func parseExecFlags(args []string) (execFlags, error) {
 			seenYolo = true
 		case "--tui":
 			out.tui = true
+		case "--chrome":
+			out.chrome = true
 		default:
 			if strings.HasPrefix(a, "--") && !strings.ContainsAny(a, " \t\n") {
 				return out, usageErr("unknown flag %s", a)
@@ -393,15 +398,15 @@ func parsePositionals(reg *harness.Registry, rest []string) (runTarget, error) {
 	return out, nil
 }
 
-func parseResume(args []string) (id string, safe bool, err error) {
+func parseResume(args []string) (id string, safe, chrome bool, err error) {
 	f, err := parseExecFlags(args)
 	if err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
 	if f.on != "" || f.dir != "" || f.continueID != "" || f.tui || f.hasExtra || len(f.rest) != 1 || f.rest[0] == "" {
-		return "", false, usageErr("usage: harness resume [--safe] <id>")
+		return "", false, false, usageErr("usage: harness resume [--safe] [--chrome] <id>")
 	}
-	return f.rest[0], !f.yolo, nil
+	return f.rest[0], !f.yolo, f.chrome, nil
 }
 
 func resolveLocalDir(dir string) (string, error) {
@@ -427,6 +432,9 @@ func cmdRun(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if f.chrome && f.on != "" {
+		return usageErr("chrome is only supported for local Claude sessions")
+	}
 	if f.continueID != "" {
 		if f.on != "" || f.dir != "" || f.hasExtra || len(f.rest) > 1 {
 			return usageErr(runUsage)
@@ -438,7 +446,7 @@ func cmdRun(args []string, stdout, stderr io.Writer) error {
 		if f.tui && prompt != "" {
 			return usageErr(runUsage)
 		}
-		return continueSession(f.continueID, prompt, !f.yolo, false, stdout, stderr)
+		return continueSession(f.continueID, prompt, !f.yolo, false, f.chrome, stdout, stderr)
 	}
 	if f.on != "" {
 		return runRemote(f, stdout, stderr)
@@ -463,10 +471,6 @@ func runHere(f execFlags, id, path string, stdout, stderr io.Writer) error {
 	if id != "" && tui != term.IsTerminal(int(os.Stdin.Fd())) {
 		return usageErr("remote provider selection disagrees with SSH terminal mode")
 	}
-	if err := prepare(context.Background()); err != nil {
-		return err
-	}
-	ensureDaemon(stderr)
 	if t.harness == "" {
 		if t.harness, err = (harness.RandomPicker{}).Pick(reg.InstalledIDs()); err != nil {
 			return err
@@ -476,6 +480,13 @@ func runHere(f execFlags, id, path string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if f.chrome && res.Harness != harness.Claude {
+		return usageErr("chrome is only supported for local Claude sessions")
+	}
+	if err := prepare(context.Background()); err != nil {
+		return err
+	}
+	ensureDaemon(stderr)
 	if reg.Agent(res.Harness) != nil {
 		if tui {
 			return usageErr("%s is an agent with no TUI: give it a prompt", res.Harness)
@@ -499,7 +510,7 @@ func runHere(f execFlags, id, path string, stdout, stderr io.Writer) error {
 	}
 	sayln(stderr, note)
 
-	opts := harness.Options{Dir: dir, Prompt: t.prompt, Extra: f.extra, Yolo: f.yolo}
+	opts := harness.Options{Dir: dir, Prompt: t.prompt, Extra: f.extra, Yolo: f.yolo, Chrome: f.chrome}
 	if res.Harness != harness.Antigravity { // agy takes per-run MCP servers only over ACP
 		opts.MCP = cli.ToolsMCP(f.yolo)
 	} else if !recallInstalled() {

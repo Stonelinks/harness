@@ -219,6 +219,9 @@ func (d *daemon) Run(stream pb.Delegation_RunServer) error {
 	if session == nil || uuid.Validate(session.Id) != nil || session.Provider == "" {
 		return status.Error(codes.InvalidArgument, "expected a start record with a history ID and provider")
 	}
+	if session.Chrome && (session.Host != "" || session.Provider != harness.Claude) {
+		return status.Error(codes.InvalidArgument, "chrome is only supported for local Claude sessions")
+	}
 	if start.Depth >= maxDelegateDepth {
 		return status.Errorf(codes.FailedPrecondition, "delegation is already %d harnesses deep", start.Depth)
 	}
@@ -305,7 +308,7 @@ func (d *daemon) Run(stream pb.Delegation_RunServer) error {
 	if self, err := os.Executable(); err == nil {
 		tools = map[string]harness.Server{"harness": {Command: self, Args: []string{"mcp", "--no-delegate"}, Env: route}}
 	}
-	stop, err := driveACP(ctx, start, harness.ACPRequest{Via: local, Approve: approve, MCP: tools}, func(u *pb.Update) error {
+	stop, err := driveACP(ctx, start, harness.ACPRequest{Via: local, Chrome: session.Chrome, Approve: approve, MCP: tools}, func(u *pb.Update) error {
 		return send(&pb.RunResponse{Value: &pb.RunResponse_Update{Update: u}})
 	})
 	if err != nil {

@@ -172,6 +172,57 @@ func TestReusableACPSession(t *testing.T) {
 	}
 }
 
+func TestACPChromeWire(t *testing.T) {
+	for _, resume := range []bool{false, true} {
+		t.Run(fmt.Sprintf("resume=%v", resume), func(t *testing.T) {
+			opts := harness.ACPSessionOptions{Harness: harness.Claude, Chrome: true, Via: scripted(t, func(p peer) {
+				p.respond(p.read("initialize"), `{}`)
+				method := "session/new"
+				if resume {
+					method = "session/resume"
+				}
+				f := p.read(method)
+				var params struct {
+					Meta struct {
+						ClaudeCode struct {
+							Options struct {
+								ExtraArgs map[string]any `json:"extraArgs"`
+							} `json:"options"`
+						} `json:"claudeCode"`
+					} `json:"_meta"`
+				}
+				if err := json.Unmarshal(f.Params, &params); err != nil {
+					t.Fatal(err)
+				}
+				if chrome, ok := params.Meta.ClaudeCode.Options.ExtraArgs["chrome"]; !ok || chrome != nil {
+					t.Errorf("chrome extraArg = %#v, present %v; want null", chrome, ok)
+				}
+				p.respond(f, `{"sessionId":"s","configOptions":[{"type":"select","id":"p","name":"Mode","category":"mode","currentValue":"auto","options":[]}]}`)
+				p.respond(p.read("session/set_config_option"), `{}`)
+				if !resume {
+					p.respond(p.read("session/prompt"), `{"stopReason":"end_turn"}`)
+				}
+			})}
+			if resume {
+				opts.ResumeID = "s"
+				s, err := harness.OpenACPSession(t.Context(), opts)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_ = s.Close()
+			} else {
+				_, err := harness.ACPPrompt(t.Context(), harness.ACPRequest{Harness: opts.Harness, Chrome: opts.Chrome, Via: opts.Via})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+	if _, err := harness.ACPPrompt(t.Context(), harness.ACPRequest{Harness: harness.Codex, Chrome: true}); err == nil || !strings.Contains(err.Error(), "local Claude") {
+		t.Errorf("chrome on codex: %v", err)
+	}
+}
+
 func TestACPSessionSteeringSupport(t *testing.T) {
 	for _, c := range []struct {
 		raw              string

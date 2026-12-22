@@ -28,6 +28,8 @@ type Options struct {
 	// Claude's TUI is the exception. It has no per-run switch, so building a
 	// yolo TUI command saves the trust in ~/.claude.json (see TrustClaude).
 	Yolo bool
+	// Chrome enables Claude in Chrome for this invocation only.
+	Chrome bool
 	// Probe restricts a one-shot run to what `check` needs: machine-readable
 	// output and only the probe's shell commands allowed.
 	Probe bool
@@ -139,6 +141,9 @@ func (o Options) extra(harnessID string, tui bool) []string {
 	if o.Yolo {
 		out = append(out, YoloFlags(harnessID, tui)...)
 	}
+	if o.Chrome {
+		out = append(out, "--chrome")
+	}
 	return append(out, o.Extra...)
 }
 
@@ -159,6 +164,9 @@ func Describe(res Resolution) (string, error) {
 }
 
 func build(res Resolution, opts Options, tui, dry bool) (*Cmd, error) {
+	if opts.Chrome && res.Harness != Claude {
+		return nil, errors.New("chrome is only supported for local Claude sessions")
+	}
 	// The delegate configuration is rendered again at launch, after the history ID is known.
 	if opts.MCP["harness"].Delegates {
 		servers := maps.Clone(opts.MCP)

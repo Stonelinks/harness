@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/Stonelinks/harness"
+	"github.com/Stonelinks/harness/internal/cli"
 )
 
 func TestParseRun(t *testing.T) {
@@ -46,11 +47,11 @@ func TestExecutionFlags(t *testing.T) {
 			t.Errorf("flags %q = %+v, %v", args, f, err)
 		}
 	}
-	if f, err := parseExecFlags([]string{"--yolo", "--tui", "claude", "hi"}); err != nil || !f.yolo || !f.tui {
+	if f, err := parseExecFlags([]string{"--yolo", "--tui", "--chrome", "claude", "hi"}); err != nil || !f.yolo || !f.tui || !f.chrome {
 		t.Errorf("flags = %+v, %v", f, err)
 	}
-	if id, safe, err := parseResume([]string{"id", "--safe"}); err != nil || !safe || id != "id" {
-		t.Errorf("resume = %q, %t, %v", id, safe, err)
+	if id, safe, chrome, err := parseResume([]string{"id", "--safe", "--chrome"}); err != nil || !safe || !chrome || id != "id" {
+		t.Errorf("resume = %q, %t, %t, %v", id, safe, chrome, err)
 	}
 	for _, args := range [][]string{{"--safe", "--yolo"}, {"--bogus"}, {"--on", "-bad"}, {"--dir", ""}, {"--continue", "id", "--on", "box"}, {"resume", "--dir", "x", "id"}, {"delegate", "--continue", "id", ""}} {
 		var e *exit
@@ -61,6 +62,23 @@ func TestExecutionFlags(t *testing.T) {
 	}
 	if _, err := resolveLocalDir(filepath.Join(t.TempDir(), "missing")); err == nil {
 		t.Fatal("accepted missing directory")
+	}
+}
+
+func TestChromeRejections(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(cli.MemoryOptionalEnv, "1")
+	for _, args := range [][]string{
+		{"--chrome", "codex", "hi"},
+		{"delegate", "--chrome", "codex", "hi"},
+		{"--chrome", "--on", "box", "claude", "hi"},
+		{"delegate", "--chrome", "--on", "box", "claude", "hi"},
+	} {
+		var e *exit
+		var out bytes.Buffer
+		if err := run(args, &out, &out); !errors.As(err, &e) || e.code != 2 || !strings.Contains(e.msg, "local Claude") {
+			t.Errorf("%q: %v", args, err)
+		}
 	}
 }
 
