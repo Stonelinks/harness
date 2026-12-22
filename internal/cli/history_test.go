@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Stonelinks/harness"
@@ -612,45 +613,76 @@ func TestRecall(t *testing.T) {
 }
 
 func TestRequireMemory(t *testing.T) {
-	t.Setenv(MemoryOptionalEnv, "")
-	t.Setenv(recallTurnEnv, "")
-	shortMemoryWait(t)
-	up, blips := true, 0
-	mockBank(t, func(*http.Request) (*http.Response, error) {
-		if blips > 0 {
-			blips--
-			return nil, errors.New("connection reset")
+	synctest.Test(t, func(t *testing.T) {
+		t.Setenv(MemoryBankEnv, "https://marker:marker@bank.test/marker")
+		t.Setenv(MemoryOptionalEnv, "")
+		t.Setenv(recallTurnEnv, "")
+		var latency time.Duration
+		calls, failures := 0, 0
+		mockBank(t, func(r *http.Request) (*http.Response, error) {
+			calls++
+			if r.Method != http.MethodGet || r.URL.Path != "/marker/stats" {
+				t.Fatal("unexpected readiness request")
+			}
+			if calls == 1 && failures == 1 {
+				return nil, errors.New("marker")
+			}
+			if calls <= failures {
+				return &http.Response{StatusCode: http.StatusServiceUnavailable, Status: "503 marker", Body: http.NoBody}, nil
+			}
+			select {
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			case <-time.After(latency):
+				return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody}, nil
+			}
+		})
+		check := func(ctx context.Context, wantCalls int, elapsed time.Duration, want error) string {
+			t.Helper()
+			calls = 0
+			start := time.Now()
+			err := RequireMemory(ctx)
+			if !errors.Is(err, want) || calls != wantCalls || time.Since(start) != elapsed {
+				t.Fatalf("calls=%d elapsed=%s err=%v", calls, time.Since(start), err)
+			}
+			if err == nil {
+				return ""
+			}
+			if strings.Contains(err.Error(), "marker") {
+				t.Fatal("readiness error exposed bank data")
+			}
+			return err.Error()
 		}
-		if !up {
-			return nil, errors.New("connection refused")
-		}
-		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
-	})
-	if err := RequireMemory(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	// A short outage, such as a reconnecting tunnel, is waited out.
-	blips = 1
-	if err := RequireMemory(t.Context()); err != nil || blips != 0 {
-		t.Fatalf("blip: %v", err)
-	}
-	up = false
-	if err := RequireMemory(t.Context()); err == nil || !strings.Contains(err.Error(), MemoryOptionalEnv) {
-		t.Fatalf("unreachable memory: %v", err)
-	}
-	// A delegated turn relies on its caller, and a machine may opt out.
-	for _, name := range []string{recallTurnEnv, MemoryOptionalEnv} {
-		t.Setenv(name, "1")
-		if err := RequireMemory(t.Context()); err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		t.Setenv(name, "")
-	}
-}
 
-// shortMemoryWait keeps a test with a down bank from waiting out the real budget.
-func shortMemoryWait(t *testing.T) {
-	wait := memoryWait
-	memoryWait = 50 * time.Millisecond
-	t.Cleanup(func() { memoryWait = wait })
+		check(t.Context(), 1, 0, nil)
+		latency = 4 * time.Second
+		check(t.Context(), 1, latency, nil)
+		latency = time.Minute
+		check(t.Context(), 1, 15*time.Second, context.DeadlineExceeded)
+		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+		defer cancel()
+		check(ctx, 1, 50*time.Millisecond, context.DeadlineExceeded)
+
+		failures = 1
+		check(t.Context(), 2, 15*time.Second, context.DeadlineExceeded)
+		latency = 0
+		check(t.Context(), 2, time.Second, nil)
+		ctx, stop := context.WithCancel(t.Context())
+		time.AfterFunc(10*time.Millisecond, stop)
+		check(ctx, 1, 10*time.Millisecond, context.Canceled)
+		check(ctx, 0, 0, context.Canceled)
+
+		failures = 15
+		msg := check(t.Context(), 15, 15*time.Second, context.DeadlineExceeded)
+		for _, part := range []string{MemoryOptionalEnv, "attempts=15", "15s", "HTTP 503"} {
+			if !strings.Contains(msg, part) {
+				t.Fatalf("missing %q in %s", part, msg)
+			}
+		}
+		for _, name := range []string{recallTurnEnv, MemoryOptionalEnv} {
+			t.Setenv(name, "1")
+			check(t.Context(), 0, 0, nil)
+			t.Setenv(name, "")
+		}
+	})
 }

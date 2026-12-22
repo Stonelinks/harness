@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Stonelinks/harness"
 	"github.com/Stonelinks/harness/internal/store"
@@ -55,7 +57,6 @@ func TestFromEnv(t *testing.T) {
 
 // A turn does exactly what its configuration says, and nothing by default.
 func TestConfiguredTurn(t *testing.T) {
-	shortMemoryWait(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv(recallTurnEnv, "")
@@ -128,7 +129,9 @@ func TestConfiguredTurn(t *testing.T) {
 	// A required bank that is down stops the turn before any agent starts.
 	up = false
 	_ = os.Remove(d.pidFile)
-	if _, _, err := cfg.Prompt(t.Context(), req); err == nil || !strings.Contains(err.Error(), "unreachable") {
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if _, _, err := cfg.Prompt(ctx, req); err == nil || !strings.Contains(err.Error(), "unreachable") {
 		t.Fatalf("a turn with its required bank down: %v", err)
 	}
 	if _, err := os.Stat(d.pidFile); !errors.Is(err, os.ErrNotExist) {

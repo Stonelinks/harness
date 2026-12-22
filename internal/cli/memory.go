@@ -51,7 +51,7 @@ func RequireMemory(ctx context.Context) error { return FromEnv().RequireMemory(c
 
 // memoryWait is how long RequireMemory keeps trying before it refuses, so a
 // bank behind a reconnecting tunnel does not block a run.
-var memoryWait = 15 * time.Second
+const memoryWait = 15 * time.Second
 
 // RequireMemory fails when a required bank cannot be reached from here, so no
 // turn starts without the memory it saves to and recalls from. A delegated
@@ -60,39 +60,59 @@ func (c Config) RequireMemory(ctx context.Context) error {
 	if !c.Required || c.RecallTurn != "" {
 		return nil
 	}
-	deadline := time.Now().Add(memoryWait)
-	err := c.probeBank(ctx)
-	if err != nil && memoryWait > 0 {
-		fmt.Fprintf(os.Stderr, "harness: waiting up to %s for the Hindsight memory at %s\n", memoryWait, c.Bank)
-	}
-	for err != nil && ctx.Err() == nil && time.Now().Before(deadline) {
+	start := time.Now()
+	ctx, cancel := context.WithDeadline(ctx, start.Add(memoryWait))
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	// The retry timer can fire before Done closes at the same deadline.
+	active := func() bool { return ctx.Err() == nil && time.Now().Before(deadline) }
+	attempts := 0
+	var last error
+	for active() {
+		attempts++
+		last = c.probeBank(ctx)
+		if !active() {
+			break
+		}
+		elapsed := time.Since(start).Round(time.Millisecond)
+		if last == nil {
+			if attempts > 1 || elapsed >= time.Second {
+				fmt.Fprintf(os.Stderr, "harness: Hindsight ready after %s (attempts=%d)\n", elapsed, attempts)
+			}
+			return nil
+		}
+		if attempts == 1 {
+			fmt.Fprintf(os.Stderr, "harness: waiting for Hindsight after %s (attempts=1, %v)\n", elapsed, last)
+		}
 		select {
 		case <-ctx.Done():
-		case <-time.After(min(time.Second, time.Until(deadline))):
+		case <-time.After(time.Second):
 		}
-		err = c.probeBank(ctx)
 	}
-	if err != nil {
-		return fmt.Errorf("the Hindsight memory at %s is unreachable (%w): start it, or set %s=1 to run without it", c.Bank, err, MemoryOptionalEnv)
+	if ctx.Err() == context.Canceled {
+		return context.Canceled
 	}
-	return nil
+	detail := ""
+	if last != nil {
+		detail = ", last=" + last.Error()
+	}
+	return fmt.Errorf("the Hindsight memory is unreachable after %s (attempts=%d%s, %w). Start it or set %s=1 to run without it",
+		time.Since(start).Round(time.Millisecond), attempts, detail, context.DeadlineExceeded, MemoryOptionalEnv)
 }
 
-// probeBank asks the bank for its stats once.
+// probeBank returns only safe diagnostics. HTTP errors can contain the bank URL.
 func (c Config) probeBank(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.Bank+"/stats", nil)
 	if err != nil {
-		return err
+		return errors.New("invalid bank URL")
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return err
+		return errors.New("stats request failed")
 	}
 	_ = resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
-		return errors.New(resp.Status)
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	return nil
 }
