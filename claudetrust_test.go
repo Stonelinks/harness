@@ -139,7 +139,10 @@ func TestTrustClaude(t *testing.T) {
 
 	// Only a yolo TUI run saves trust; one-shot and --safe runs do not.
 	res := Resolution{Harness: Claude, Model: "m"}
-	dir := t.TempDir()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, o := range []Options{{Prompt: "hi", Yolo: true, Dir: dir}} {
 		if c, err := Command(res, o); err != nil || len(c.Notes) != 0 {
 			t.Errorf("one-shot: notes %v, err %v", c.Notes, err)
@@ -148,14 +151,17 @@ func TestTrustClaude(t *testing.T) {
 	if c, err := TUICommand(res, Options{Dir: dir}); err != nil || len(c.Notes) != 0 {
 		t.Errorf("safe TUI: notes %v, err %v", c.Notes, err)
 	}
-	if strings.Contains(string(read(t, config)), filepath.Base(dir)) {
-		t.Error("a one-shot or --safe run saved trust")
+	if string(read(t, config)) != string(before) {
+		t.Error("a one-shot or --safe run changed the config")
 	}
 	c, err := TUICommand(res, Options{Yolo: true, Dir: dir})
 	if err != nil || len(c.Notes) != 1 || !strings.Contains(c.Notes[0], "marked") {
 		t.Errorf("yolo TUI: notes %v, err %v", c.Notes, err)
 	}
-	if !strings.Contains(string(read(t, config)), filepath.Base(dir)) {
-		t.Error("a yolo TUI run did not save trust")
+	var got struct {
+		Projects map[string]map[string]json.RawMessage `json:"projects"`
+	}
+	if err := json.Unmarshal(read(t, config), &got); err != nil || string(got.Projects[dir][trustKey]) != "true" {
+		t.Errorf("yolo TUI trust for %q: %s, err %v", dir, got.Projects[dir][trustKey], err)
 	}
 }
