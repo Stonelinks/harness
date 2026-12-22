@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -227,8 +228,12 @@ func TestCommandArgv(t *testing.T) {
 
 func TestKimiCommand(t *testing.T) {
 	fakeHome(t)
+	t.Setenv("KIMI_CODE_HOME", t.TempDir())
+	t.Setenv("KIMI_CODE_TRUST_WORKSPACE", "")
+	t.Setenv("KIMI_MCP_STARTUP_WAIT_MS", "")
 	envOf := func(c *Cmd, key string) string {
-		for _, kv := range c.Env {
+		// Like os/exec, use the last value when the command overrides a variable.
+		for _, kv := range slices.Backward(c.Env) {
 			if v, ok := strings.CutPrefix(kv, key+"="); ok {
 				return v
 			}
@@ -244,7 +249,7 @@ func TestKimiCommand(t *testing.T) {
 	home := envOf(c, "KIMI_CODE_HOME")
 	cfg := read(t, filepath.Join(home, "config.toml"))
 	if !strings.Contains(string(cfg), `default_effort = "max"`) || !strings.Contains(string(cfg), "default_model") {
-		t.Errorf("config.toml = %q", cfg)
+		t.Error("missing expected effort or default model in config.toml")
 	}
 	if _, err := os.Stat(filepath.Join(home, "mcp.json")); err != nil {
 		t.Errorf("mcp.json not linked: %v", err)
@@ -305,14 +310,14 @@ func TestKimiCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	if mcp.Servers["real"]["url"] != "http://x" || mcp.Servers["hello"]["command"] != "/x/hello" {
-		t.Errorf("merged mcp.json = %s", data)
+		t.Error("missing expected servers in merged mcp.json")
 	}
 	if info, err := os.Lstat(filepath.Join(home, "mcp.json")); err != nil || info.Mode()&os.ModeSymlink != 0 {
 		t.Error("merged mcp.json must be a real file, not a link to the user's")
 	}
 	cfg = read(t, filepath.Join(home, "config.toml"))
 	if !strings.Contains(string(cfg), `default_effort = "high"`) {
-		t.Errorf("no effort asked, config should be unchanged: %q", cfg)
+		t.Error("default effort changed without an override")
 	}
 }
 
