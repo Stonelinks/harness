@@ -153,6 +153,9 @@ func delegate(ctx context.Context, to target, harnessID, pin, prompt string, yol
 	if chrome && harnessID != harness.Claude {
 		return "", usageErr("chrome is only supported for local Claude sessions")
 	}
+	if to.on != "" && os.Getenv(cli.ProjectManifestEnv) != "" {
+		return "", usageErr("project manifests are local only")
+	}
 	if err := prepare(ctx); err != nil {
 		return "", err
 	}

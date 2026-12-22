@@ -71,7 +71,7 @@ func TestGRPCTurnMatchesLocal(t *testing.T) {
 	}
 	start := newTurn(harness.Resolution{Harness: "fake", Model: req.Model}, req.Dir, req.Prompt, false)
 	remote, err := recordTurn(t.Context(), start, false, nil, func(emit emitUpdate) (acp.StopReason, error) {
-		return remoteTurn(t.Context(), d.addr, start, req.Approve, emit)
+		return remoteTurn(t.Context(), d.addr, start, req.Approve, nil, emit)
 	})
 	if err != nil || remote != local || remote.Text != "model=m1 good=yes evil=no unsupported=refused" {
 		t.Fatalf("remote %+v local %+v: %v", remote, local, err)
@@ -214,7 +214,7 @@ func TestHealthAndDrain(t *testing.T) {
 	start := newTurn(harness.Resolution{Harness: "fake", Model: "m1"}, t.TempDir(), "go", false)
 	rejected := func(code codes.Code) {
 		t.Helper()
-		_, err := remoteTurn(ctx, d.addr, start, func(string) bool { return false }, func(*pb.Update) error { return nil })
+		_, err := remoteTurn(ctx, d.addr, start, func(string) bool { return false }, nil, func(*pb.Update) error { return nil })
 		if status.Code(err) != code {
 			t.Fatalf("admission: %v", err)
 		}

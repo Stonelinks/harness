@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -18,25 +19,44 @@ import (
 // skills. `check --tools` offers the servers to each run and asks for one
 // read-only call per server.
 type Manifest struct {
-	Servers map[string]harness.Server `json:"servers"`
-	Skills  []string                  `json:"skills,omitempty"`
+	Servers  map[string]harness.Server `json:"servers"`
+	Skills   []string                  `json:"skills,omitempty"`
+	ReadOnly ReadPolicy                `json:"allow_read,omitempty"`
 }
 
 // ParseManifest decodes and validates a manifest.
 func ParseManifest(data []byte) (*Manifest, error) {
 	var m Manifest
-	if err := json.Unmarshal(data, &m); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields() // a misspelled allow_read must not enable bypass
+	if err := decoder.Decode(&m); err != nil {
 		return nil, fmt.Errorf("manifest: %w", err)
+	}
+	if len(bytes.TrimSpace(data[decoder.InputOffset():])) != 0 {
+		return nil, fmt.Errorf("manifest: unexpected data after object")
 	}
 	if len(m.Servers) == 0 && len(m.Skills) == 0 {
 		return nil, fmt.Errorf("manifest: no servers or skills")
 	}
 	for name, s := range m.Servers {
+		if name == "harness" || name == "claude-in-chrome" || name == "computer-use" {
+			return nil, fmt.Errorf("manifest: reserved server %q", name)
+		}
 		if !toolName.MatchString(name) {
 			return nil, fmt.Errorf("manifest: server name %q must match %s", name, toolName)
 		}
 		if (s.Command == "") == (s.URL == "") {
 			return nil, fmt.Errorf("manifest: server %s needs exactly one of command and url", name)
+		}
+	}
+	for server, tools := range m.ReadOnly {
+		if _, ok := m.Servers[server]; !ok {
+			return nil, fmt.Errorf("manifest: unknown server %q", server)
+		}
+		for i, tool := range tools {
+			if !readTool.MatchString(tool) || strings.Contains(tool, "__") || slices.Contains(tools[:i], tool) {
+				return nil, fmt.Errorf("manifest: invalid or duplicate tool %q on %s", tool, server)
+			}
 		}
 	}
 	return &m, nil
@@ -147,6 +167,9 @@ func (m *Manifest) prompt() string {
 // server in the manifest and report which skills it cannot load. The servers
 // are offered to that run only; no user configuration is changed.
 func ToolsCheck(ctx context.Context, reg *harness.Registry, harnessID, tier string, m *Manifest, opts ToolsOptions) (ToolsResult, error) {
+	if m.ReadOnly != nil {
+		return ToolsResult{}, fmt.Errorf("check --tools cannot run a restricted allow_read manifest")
+	}
 	start := time.Now()
 	res, err := reg.Resolve(harnessID, tier)
 	if err != nil {

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/Stonelinks/harness"
 	pb "github.com/Stonelinks/harness/harness/v1"
+	acp "github.com/coder/acp-go-sdk"
 	"github.com/google/uuid"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -222,6 +224,17 @@ func (d *daemon) Run(stream pb.Delegation_RunServer) error {
 	if session.Chrome && (session.Host != "" || session.Provider != harness.Claude) {
 		return status.Error(codes.InvalidArgument, "chrome is only supported for local Claude sessions")
 	}
+	tools := map[string]harness.Server{}
+	if len(start.ProjectManifest) != 0 {
+		if session.Host != "" || !strings.HasPrefix(d.addr, "unix:") {
+			return status.Error(codes.InvalidArgument, "project manifests require a local Unix socket")
+		}
+		m, err := ParseManifest(start.ProjectManifest)
+		if err != nil || len(m.Servers) == 0 {
+			return status.Error(codes.InvalidArgument, "invalid project manifest")
+		}
+		tools = m.Servers
+	}
 	if start.Depth >= maxDelegateDepth {
 		return status.Errorf(codes.FailedPrecondition, "delegation is already %d harnesses deep", start.Depth)
 	}
@@ -240,28 +253,38 @@ func (d *daemon) Run(stream pb.Delegation_RunServer) error {
 	// at a time and accept only the decision for the current request.
 	var asking sync.Mutex
 	var next uint64
-	approve := func(command string) bool {
+	permission := func(_ context.Context, p acp.RequestPermissionRequest) acp.RequestPermissionOutcome {
 		asking.Lock()
 		defer asking.Unlock()
+		deny := acp.NewRequestPermissionOutcomeCancelled()
 		if ctx.Err() != nil {
-			return false
+			return deny
 		}
-		next++
-		err := send(&pb.RunResponse{Value: &pb.RunResponse_Permission{Permission: &pb.PermissionRequest{Id: next, Command: command}}})
+		raw, err := json.Marshal(p)
 		if err != nil {
 			cancel(err)
-			return false
+			return deny
+		}
+		next++
+		q := &pb.PermissionRequest{Id: next, Command: harness.PermissionCommand(p), AcpRequest: raw}
+		err = send(&pb.RunResponse{Value: &pb.RunResponse_Permission{Permission: q}})
+		if err != nil {
+			cancel(err)
+			return deny
 		}
 		select {
 		case <-ctx.Done():
-			return false
+			return deny
 		case req := <-requests:
 			decision := req.GetDecision()
 			if decision == nil || decision.Id != next {
 				cancel(status.Error(codes.InvalidArgument, "unexpected permission decision"))
-				return false
+				return deny
 			}
-			return decision.Allow
+			if decision.Cancel {
+				return deny
+			}
+			return harness.PermissionOutcome(decision.Allow, p)
 		}
 	}
 	var recallID uint64
@@ -298,8 +321,10 @@ func (d *daemon) Run(stream pb.Delegation_RunServer) error {
 	if env == nil {
 		env = os.Environ()
 	}
-	// History is each caller's choice per turn, not that of whoever started this daemon.
-	env = slices.DeleteFunc(slices.Clone(env), func(kv string) bool { return strings.HasPrefix(kv, HistoryEnv+"=") })
+	// Both the project manifest and history are selected per turn.
+	env = slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
+		return strings.HasPrefix(kv, HistoryEnv+"=") || strings.HasPrefix(kv, ProjectManifestEnv+"=")
+	})
 	// The agent's own harness commands and its recall tool find this turn
 	// through the environment. A provider may start MCP servers without it.
 	route := map[string]string{GRPCAddrEnv: d.addr, recallTurnEnv: session.Id}
@@ -310,11 +335,10 @@ func (d *daemon) Run(stream pb.Delegation_RunServer) error {
 	local.Env = slices.Concat(env, []string{fmt.Sprintf("%s=%d", delegateDepthEnv, start.Depth+1), GRPCAddrEnv + "=" + d.addr, recallTurnEnv + "=" + session.Id})
 	// A delegated agent hands work on with the harness CLI, as before, not a
 	// second delegate tool.
-	var tools map[string]harness.Server
 	if self, err := os.Executable(); err == nil {
-		tools = map[string]harness.Server{"harness": {Command: self, Args: []string{"mcp", "--no-delegate"}, Env: route}}
+		tools["harness"] = harness.Server{Command: self, Args: []string{"mcp", "--no-delegate"}, Env: route}
 	}
-	stop, err := driveACP(ctx, start, harness.ACPRequest{Via: local, Chrome: session.Chrome, Approve: approve, MCP: tools}, func(u *pb.Update) error {
+	stop, err := driveACP(ctx, start, harness.ACPRequest{Via: local, Chrome: session.Chrome, RequestPermission: permission, MCP: tools}, func(u *pb.Update) error {
 		return send(&pb.RunResponse{Value: &pb.RunResponse_Update{Update: u}})
 	})
 	if err != nil {

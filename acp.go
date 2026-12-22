@@ -41,7 +41,7 @@ var acpAdapters = map[string]struct{ bin, cliEnv string }{
 
 // acpModes is the permission mode a harness's ACP sessions are put in. Claude's
 // adapter starts in a mode that asks nothing; "default" sends every tool call
-// to ACPRequest.Approve, as the other harnesses do.
+// to the permission callback.
 var acpModes = map[string]string{Claude: "default"}
 
 // ACPCommand is the command line of a harness's ACP server, and what to add to
@@ -219,8 +219,10 @@ type ACPRequest struct {
 	// ResumeID continues the provider session an earlier turn reported.
 	ResumeID string
 	// Approve decides each permission request from the shell command it is
-	// for (empty when the request is not a command). nil refuses everything.
+	// for (empty for non-commands). With neither callback, all requests are denied.
 	Approve func(command string) bool
+	// RequestPermission takes precedence over Approve. See ACPSessionOptions.
+	RequestPermission func(context.Context, acp.RequestPermissionRequest) acp.RequestPermissionOutcome
 	// OnUpdate, when set, sees each of the session's updates as it arrives.
 	OnUpdate func(acp.SessionUpdate)
 }
@@ -265,9 +267,11 @@ func driveACPTurn(ctx context.Context, req ACPRequest, observer ACPObserver) (AC
 		Via: req.Via, Harness: req.Harness, Dir: req.Dir, Model: req.Model, Effort: req.Effort,
 		MCP: req.MCP, Chrome: req.Chrome, ResumeID: req.ResumeID, OnUpdate: req.OnUpdate, OnRawUpdate: observer.Update,
 	}
-	if req.Approve != nil {
+	if req.RequestPermission != nil {
+		opts.RequestPermission = req.RequestPermission
+	} else if req.Approve != nil {
 		opts.RequestPermission = func(_ context.Context, p acp.RequestPermissionRequest) acp.RequestPermissionOutcome {
-			return commandPermission(req.Approve, p)
+			return PermissionOutcome(req.Approve(PermissionCommand(p)), p)
 		}
 	}
 	s, err := openACPSession(ctx, opts, &observer)

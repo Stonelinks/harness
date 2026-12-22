@@ -331,26 +331,37 @@ func (s *ACPSession) request(method string, raw json.RawMessage) (any, *wire.Err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	outcome := commandPermission(nil, p)
+	outcome := PermissionOutcome(false, p)
 	if s.ctx.Err() == nil && s.session != nil && string(p.SessionId) == s.ID && s.opts.RequestPermission != nil {
 		outcome = s.opts.RequestPermission(s.ctx, p)
 	}
 	return acp.RequestPermissionResponse{Outcome: outcome}, nil
 }
 
-func commandPermission(approve func(string) bool, p acp.RequestPermissionRequest) acp.RequestPermissionOutcome {
-	var command string
-	if input, ok := p.ToolCall.RawInput.Value(); ok && approve != nil {
+// PermissionCommand extracts the shell command for legacy approval callbacks.
+func PermissionCommand(p acp.RequestPermissionRequest) string {
+	if input, ok := p.ToolCall.RawInput.Value(); ok {
 		var raw map[string]any
 		_ = json.Unmarshal(input, &raw)
 		for _, key := range []string{"command", "cmd", "CommandLine"} {
 			if v, ok := raw[key].(string); ok && v != "" {
-				command = strings.TrimSpace(v)
-				break
+				return strings.TrimSpace(v)
 			}
 		}
 	}
-	allow := approve != nil && approve(command)
+	return ""
+}
+
+// PermissionOutcome maps a legacy decision to a single use or rejection.
+func PermissionOutcome(allow bool, p acp.RequestPermissionRequest) acp.RequestPermissionOutcome {
+	// A shared ID could turn even a rejection into persistent approval.
+	seen := make(map[acp.PermissionOptionId]bool)
+	for _, o := range p.Options {
+		if seen[o.OptionId] {
+			return acp.NewRequestPermissionOutcomeCancelled()
+		}
+		seen[o.OptionId] = true
+	}
 	for _, o := range p.Options {
 		if o.OptionId != "" && ((allow && o.Kind == acp.PermissionOptionKindAllowOnce) ||
 			(!allow && (o.Kind == acp.PermissionOptionKindRejectOnce || o.Kind == acp.PermissionOptionKindRejectAlways))) {

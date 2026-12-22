@@ -3,6 +3,7 @@ package cli
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -83,13 +84,30 @@ func delegateTurn(ctx context.Context, addr string, start *pb.Start, resumed boo
 	}
 	start.Depth = uint32(depth)
 	start.NoHistory = FromEnv().History == ""
+	addr = cmp.Or(addr, grpcAddr())
+	m, err := ProjectManifest()
+	if err != nil {
+		return harness.ACPReply{}, err
+	}
+	if len(m.Servers) != 0 {
+		if start.Session.Host != "" || !strings.HasPrefix(addr, "unix:") {
+			return harness.ACPReply{}, errors.New("project manifests require a local Unix socket")
+		}
+		start.ProjectManifest, err = json.Marshal(Manifest{Servers: m.Servers})
+		if err != nil {
+			return harness.ACPReply{}, err
+		}
+	}
+	if m.ReadOnly != nil {
+		start.Session.Yolo = false
+	}
 	yolo := start.Session.Yolo
 	return recordTurn(ctx, start, resumed, observe, func(emit emitUpdate) (acp.StopReason, error) {
-		return remoteTurn(ctx, cmp.Or(addr, grpcAddr()), start, func(string) bool { return yolo }, emit)
+		return remoteTurn(ctx, addr, start, func(string) bool { return yolo }, m.ReadOnly, emit)
 	})
 }
 
-func remoteTurn(ctx context.Context, addr string, start *pb.Start, approve func(string) bool, emit emitUpdate) (acp.StopReason, error) {
+func remoteTurn(ctx context.Context, addr string, start *pb.Start, approve func(string) bool, policy ReadPolicy, emit emitUpdate) (acp.StopReason, error) {
 	conn, err := dialDaemon(addr)
 	if err != nil {
 		return "", err
@@ -128,7 +146,14 @@ func remoteTurn(ctx context.Context, addr string, start *pb.Start, approve func(
 				return "", err
 			}
 		case *pb.RunResponse_Permission:
-			decision := &pb.PermissionDecision{Id: v.Permission.Id, Allow: approve(v.Permission.Command)}
+			q := v.Permission
+			decision := &pb.PermissionDecision{Id: q.Id}
+			if policy == nil {
+				decision.Allow = approve(q.Command)
+			} else {
+				decision.Allow = start.Session.Provider == harness.Claude && policy.remoteAllow(ctx, q.Command, q.AcpRequest)
+				decision.Cancel = !decision.Allow
+			}
 			if err := stream.Send(&pb.RunRequest{Value: &pb.RunRequest_Decision{Decision: decision}}); err != nil && !errors.Is(err, io.EOF) {
 				return "", err
 			}

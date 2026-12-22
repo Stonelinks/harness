@@ -69,7 +69,7 @@ const usage = `harness - one command for every agent CLI, at one tier ladder (ea
                                                  continue, with these commands, the tier table and the tools. Each run
                                                  keeps it installed as the "harness" skill of every agent CLI
   harness mcp install                            save those tools in Antigravity's own configuration: its CLI takes
-                                                 MCP servers for a single run only when delegated to
+                                                 MCP servers for a single run only over ACP
   harness remote list                            every machine set up from here: its daemon, and each CLI's version and sign-in
   harness remote setup <ssh-destination> [--harness h,..] [--no-login] [--use-home] [-- ssh flags]
                                                  make another machine ready to run the harnesses: upload harness, install each
@@ -99,6 +99,9 @@ Agents: $HARNESS_AGENTS names a JSON file, {"agents": [{"id": "name", "acp": ["c
 that serve ACP on their standard streams, such as a bot. An agent takes a prompt wherever a harness does (run,
 --continue, delegate) and ignores the tier. It has no TUI, and delegating to one needs the daemon started with
 the same $HARNESS_AGENTS.
+
+$HARNESS_MCP_MANIFEST names a trusted local JSON file of extra MCP servers. Use allow_read to restrict
+ACP approvals to listed tools. Restricted turns and Antigravity manifests need a prompt. See README.md.
 
 Memory: turns are saved to, and recalled from, a Hindsight bank on this machine. $HARNESS_MEMORY_BANK names
 another bank by URL, or is "off" for none. Runs, resumes and delegations wait up to 15s for
@@ -451,6 +454,9 @@ func cmdRun(args []string, stdout, stderr io.Writer) error {
 		return continueSession(f.continueID, prompt, !f.yolo, false, f.chrome, stdout, stderr)
 	}
 	if f.on != "" {
+		if os.Getenv(cli.ProjectManifestEnv) != "" {
+			return usageErr("project manifests are local only")
+		}
 		return runRemote(f, stdout, stderr)
 	}
 	return runHere(f, "", "", stdout, stderr)
@@ -485,15 +491,25 @@ func runHere(f execFlags, id, path string, stdout, stderr io.Writer) error {
 	if f.chrome && res.Harness != harness.Claude {
 		return usageErr("chrome is only supported for local Claude sessions")
 	}
+	m, err := cli.ProjectManifest()
+	if err != nil {
+		return err
+	}
+	if len(m.Servers) > 0 && id != "" {
+		return usageErr("project manifests are local only")
+	}
+	if m.NeedsACP(res.Harness) && (tui || f.hasExtra) {
+		return usageErr("this manifest requires an ACP prompt without native CLI arguments")
+	}
 	if err := prepare(context.Background()); err != nil {
 		return err
 	}
 	ensureDaemon(stderr)
-	if reg.Agent(res.Harness) != nil {
+	if reg.Agent(res.Harness) != nil || m.NeedsACP(res.Harness) {
 		if tui {
 			return usageErr("%s is an agent with no TUI: give it a prompt", res.Harness)
 		}
-		return agentTurn(nil, res, dir, t.prompt, f.yolo, stdout, stderr)
+		return agentTurn(m, nil, res, dir, t.prompt, f.yolo, f.chrome, stdout, stderr)
 	}
 	note := fmt.Sprintf("harness: %s %s -> ", res.Harness, t.pin)
 	if res.Model == "" {
@@ -514,7 +530,7 @@ func runHere(f execFlags, id, path string, stdout, stderr io.Writer) error {
 
 	opts := harness.Options{Dir: dir, Prompt: t.prompt, Extra: f.extra, Yolo: f.yolo, Chrome: f.chrome}
 	if res.Harness != harness.Antigravity { // agy takes per-run MCP servers only over ACP
-		opts.MCP = cli.ToolsMCP(f.yolo)
+		opts.MCP = m.Tools(f.yolo)
 	} else if !recallInstalled() {
 		sayln(stderr, "harness: antigravity has no harness tools here; run: harness mcp install")
 	}
@@ -545,11 +561,11 @@ func runHere(f execFlags, id, path string, stdout, stderr io.Writer) error {
 	return nil
 }
 
-// agentTurn prints one turn of a registry agent, new or continued.
-func agentTurn(session *pb.Session, res harness.Resolution, dir, prompt string, yolo bool, stdout, stderr io.Writer) error {
+// agentTurn prints one ACP turn, new or continued.
+func agentTurn(m cli.Manifest, session *pb.Session, res harness.Resolution, dir, prompt string, yolo, chrome bool, stdout, stderr io.Writer) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	id, _, err := cli.AgentTurn(ctx, session, res, cmp.Or(dir, "."), prompt, yolo, func(u *pb.Update) {
+	id, _, err := m.AgentTurn(ctx, session, res, cmp.Or(dir, "."), prompt, yolo, chrome, func(u *pb.Update) {
 		if u.Append != nil {
 			sayf(stdout, "%s", u.Append.Body)
 		}

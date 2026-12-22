@@ -375,16 +375,17 @@ cat "$HOME/turn" >> "$CLAUDE_CONFIG_DIR/projects/work/$id.jsonl"
 			return args
 		}
 		i := slices.Index(args, "--mcp-config")
-		if i < 0 || i+1 >= len(args) || !strings.Contains(args[i+1], `"--no-delegate"`) {
-			t.Fatalf("resumed without the recall server: %q", args)
+		if i < 0 || i+1 >= len(args) || !strings.Contains(args[i+1], `"--no-delegate"`) || !strings.Contains(args[i+1], `"docs"`) {
+			t.Fatalf("resumed without the recall and project servers: %q", args)
 		}
 		return slices.Delete(args, i, i+2)
 	}
 	res := harness.Resolution{Harness: harness.Claude, Model: "m"}
+	m := Manifest{Servers: map[string]harness.Server{"docs": {Command: "docs"}}}
 	resume := func(id, text string) {
 		t.Helper()
 		write(t, filepath.Join(home, "turn"), line("user", text))
-		if code, err := Resume(id, "", true, false); err != nil || code != 0 {
+		if code, err := m.Resume(id, "", true, false); err != nil || code != 0 {
 			t.Fatalf("resume %d: %v", code, err)
 		}
 	}
@@ -444,7 +445,7 @@ cat "$HOME/turn" >> "$CLAUDE_CONFIG_DIR/projects/work/$id.jsonl"
 		if prompt != "" {
 			// A prompt continues the same conversation in one-shot mode.
 			write(t, filepath.Join(home, "turn"), line("user", "one-shot"))
-			if code, err := Resume(args[1], "one-shot", true, true); err != nil || code != 0 {
+			if code, err := m.Resume(args[1], "one-shot", true, true); err != nil || code != 0 {
 				t.Fatalf("one-shot continue %d: %v", code, err)
 			}
 			if oneShot := launched(true); !reflect.DeepEqual(oneShot, []string{"-p", "--model", "m", "--chrome", "--resume", args[1], "one-shot"}) {
@@ -490,7 +491,7 @@ cat "$HOME/turn" >> "$CLAUDE_CONFIG_DIR/projects/work/$id.jsonl"
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Resume(acp.Id, "", true, false); err == nil {
+	if _, err := (Manifest{}).Resume(acp.Id, "", true, false); err == nil {
 		t.Fatal("resumed a missing transcript")
 	}
 	runs := sessionDetail(t, acp.Id).Invocations
@@ -501,7 +502,7 @@ cat "$HOME/turn" >> "$CLAUDE_CONFIG_DIR/projects/work/$id.jsonl"
 	if _, err := db.Exec("UPDATE sessions SET host='box' WHERE id=?", acp.Id); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Resume(acp.Id, "hi", true, false); err == nil || !strings.Contains(err.Error(), "harness --continue") {
+	if _, err := (Manifest{}).Resume(acp.Id, "hi", true, false); err == nil || !strings.Contains(err.Error(), "harness --continue") {
 		t.Fatalf("local continue of a remote session: %v", err)
 	}
 }

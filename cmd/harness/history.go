@@ -32,6 +32,9 @@ func continueSession(id, prompt string, safe, viaDelegate, chrome bool, stdout, 
 		return usageErr("chrome is only supported for local Claude sessions")
 	}
 	session.Chrome = chrome
+	if session.Host != "" && os.Getenv(cli.ProjectManifestEnv) != "" {
+		return usageErr("project manifests are local only")
+	}
 	if viaDelegate {
 		return delegateOut(target{session: session}, "", "", prompt, session.Yolo, chrome, stdout, stderr)
 	}
@@ -52,17 +55,21 @@ func continueSession(id, prompt string, safe, viaDelegate, chrome bool, stdout, 
 		}
 		return delegateOut(target{session: session}, "", "", prompt, session.Yolo, chrome, stdout, stderr)
 	}
+	m, err := cli.ProjectManifest()
+	if err != nil {
+		return err
+	}
 	if err := prepare(context.Background()); err != nil {
 		return err
 	}
-	if _, err := harness.Embedded().Harness(session.Provider); err != nil {
+	if _, err := harness.Embedded().Harness(session.Provider); err != nil || m.NeedsACP(session.Provider) {
 		if prompt == "" {
 			return usageErr("%s is an agent with no TUI: give it a prompt", session.Provider)
 		}
-		return agentTurn(session, harness.Resolution{}, "", prompt, session.Yolo, stdout, stderr)
+		return agentTurn(m, session, harness.Resolution{}, "", prompt, session.Yolo, chrome, stdout, stderr)
 	}
 	ensureDaemon(stderr)
-	code, err := cli.Resume(id, prompt, safe, chrome)
+	code, err := m.Resume(id, prompt, safe, chrome)
 	if err == nil && code != 0 {
 		return &exit{code: code}
 	}

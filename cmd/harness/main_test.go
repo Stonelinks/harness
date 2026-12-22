@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -77,6 +78,27 @@ func TestChromeRejections(t *testing.T) {
 		var e *exit
 		var out bytes.Buffer
 		if err := run(args, &out, &out); !errors.As(err, &e) || e.code != 2 || !strings.Contains(e.msg, "local Claude") {
+			t.Errorf("%q: %v", args, err)
+		}
+	}
+}
+
+func TestProjectManifestRejections(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	path := filepath.Join(t.TempDir(), "tools.json")
+	t.Setenv(cli.ProjectManifestEnv, path)
+	if err := os.WriteFile(path, []byte(`{"servers":{"docs":{"command":"docs"}},"allow_read":{}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"--tui", "claude"},
+		{"antigravity"},
+		{"codex", "hi", "--", "--verbose"},
+		{"--on", "box", "claude", "hi"},
+		{"delegate", "--on", "box", "kimi", "hi"},
+	} {
+		var out bytes.Buffer
+		if err := run(args, &out, &out); err == nil || !strings.Contains(err.Error(), "manifest") {
 			t.Errorf("%q: %v", args, err)
 		}
 	}

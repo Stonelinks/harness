@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"os/exec"
 	"path/filepath"
 
@@ -114,10 +115,10 @@ func (c Config) acpPrompt(ctx context.Context, req harness.ACPRequest, recall bo
 	return start.Session.Id, reply, err
 }
 
-// AgentTurn runs one turn of a registry agent over ACP in this process,
+// AgentTurn runs one turn of an agent over ACP in this process,
 // recorded in history. A nil session starts a conversation; one from
 // SavedSession continues it. yolo approves what the agent asks.
-func AgentTurn(ctx context.Context, session *pb.Session, res harness.Resolution, dir, prompt string, yolo bool, observe func(*pb.Update)) (string, harness.ACPReply, error) {
+func (m Manifest) AgentTurn(ctx context.Context, session *pb.Session, res harness.Resolution, dir, prompt string, yolo, chrome bool, observe func(*pb.Update)) (string, harness.ACPReply, error) {
 	start := &pb.Start{Session: session, Prompt: prompt}
 	if session == nil {
 		dir, err := filepath.Abs(dir)
@@ -126,9 +127,24 @@ func AgentTurn(ctx context.Context, session *pb.Session, res harness.Resolution,
 		}
 		start = newTurn(res, dir, prompt, yolo)
 	}
-	yolo = start.Session.Yolo
+	if m.ReadOnly != nil {
+		start.Session.Yolo = false
+	}
+	req := harness.ACPRequest{Chrome: chrome, Approve: func(string) bool { return start.Session.Yolo }}
+	if len(m.Servers) > 0 {
+		req.MCP = m.Tools(start.Session.Yolo)
+		req.Via = harness.Local{Dir: start.Session.Dir, Env: withoutManifest(os.Environ())}
+	}
+	if m.ReadOnly != nil {
+		req.RequestPermission = func(ctx context.Context, p acp.RequestPermissionRequest) acp.RequestPermissionOutcome {
+			if start.Session.Provider != harness.Claude {
+				return acp.NewRequestPermissionOutcomeCancelled()
+			}
+			return m.ReadOnly.permission(ctx, p)
+		}
+	}
 	reply, err := recordTurn(ctx, start, session != nil, observe, func(emit emitUpdate) (acp.StopReason, error) {
-		return driveACP(ctx, start, harness.ACPRequest{Approve: func(string) bool { return yolo }}, emit)
+		return driveACP(ctx, start, req, emit)
 	})
 	if FromEnv().History == "" { // nothing was saved to continue
 		return "", reply, err

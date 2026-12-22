@@ -51,7 +51,7 @@ func TestHistoryOff(t *testing.T) {
 	_, listErr := History("")
 	_, showErr := SessionDetails(id)
 	_, savedErr := SavedSession(id, false)
-	_, resumeErr := Resume(id, "again", false, false)
+	_, resumeErr := (Manifest{}).Resume(id, "again", false, false)
 	_, nativeErr := IsNative(id)
 	for _, err := range []error{listErr, showErr, savedErr, resumeErr, nativeErr} {
 		if !errors.Is(err, errNoHistory) {

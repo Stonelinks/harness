@@ -27,6 +27,7 @@ func command(res harness.Resolution, opts harness.Options, build func(harness.Re
 	if err != nil {
 		return nil, err
 	}
+	c.Env = withoutManifest(c.Env)
 	cmd := &Cmd{Cmd: c}
 	if !opts.Probe {
 		cmd.record = &sessionLaunch{Session: newSession(res, opts.Dir, opts.Prompt, opts.Yolo), extra: opts.Extra}

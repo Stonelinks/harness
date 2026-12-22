@@ -267,6 +267,7 @@ func TestHelperProcess(t *testing.T) {
 		return resp.Result.Outcome.OptionID
 	}
 	model, mode, resumed, chrome := "", "", false, false
+	var servers []string
 	for {
 		var req struct {
 			ID     int             `json:"id"`
@@ -279,7 +280,8 @@ func TestHelperProcess(t *testing.T) {
 		switch req.Method {
 		case "session/new", "session/resume":
 			var options struct {
-				Meta struct {
+				Servers []struct{ Name string } `json:"mcpServers"`
+				Meta    struct {
 					ClaudeCode struct {
 						Options struct {
 							ExtraArgs map[string]any `json:"extraArgs"`
@@ -288,6 +290,9 @@ func TestHelperProcess(t *testing.T) {
 				} `json:"_meta"`
 			}
 			_ = json.Unmarshal(req.Params, &options)
+			for _, server := range options.Servers {
+				servers = append(servers, server.Name)
+			}
 			value, present := options.Meta.ClaudeCode.Options.ExtraArgs["chrome"]
 			chrome = present && value == nil
 			if req.Method == "session/resume" {
@@ -360,6 +365,17 @@ func TestHelperProcess(t *testing.T) {
 			}
 			if model == "chrome" {
 				text += fmt.Sprintf(" chrome=%v", chrome)
+			}
+			if model == "project" {
+				send(object{"id": 903, "method": "session/request_permission", "params": json.RawMessage(readRequest)})
+				var answer struct {
+					Result acp.RequestPermissionResponse
+				}
+				_ = dec.Decode(&answer)
+				text += " servers=" + strings.Join(servers, ",")
+				if selected := answer.Result.Outcome.Selected; selected != nil {
+					text += " read=" + string(selected.OptionId)
+				}
 			}
 			if model == "recall" {
 				// The agent's recall tool: answered by whoever delegated this turn.
@@ -534,7 +550,7 @@ func TestAgentTurn(t *testing.T) {
 			streamed.WriteString(u.Append.Body)
 		}
 	}
-	id, reply, err := AgentTurn(t.Context(), nil, res, t.TempDir(), "go", true, observe)
+	id, reply, err := (Manifest{}).AgentTurn(t.Context(), nil, res, t.TempDir(), "go", true, false, observe)
 	if err != nil || reply.Session != "s1" || reply.Text == "" || streamed.String() != reply.Text {
 		t.Fatalf("AgentTurn = %q, %+v, %v, streamed %q", id, reply, err, streamed.String())
 	}
@@ -543,7 +559,7 @@ func TestAgentTurn(t *testing.T) {
 		t.Fatalf("SavedSession = %+v, %v", session, err)
 	}
 	// The helper exits 3 unless the continued turn resumes session s1.
-	if _, reply, err = AgentTurn(t.Context(), session, harness.Resolution{}, "", "again", false, nil); err != nil || reply.Text == "" {
+	if _, reply, err = (Manifest{}).AgentTurn(t.Context(), session, harness.Resolution{}, "", "again", false, false, nil); err != nil || reply.Text == "" {
 		t.Fatalf("continued AgentTurn = %+v, %v", reply, err)
 	}
 }

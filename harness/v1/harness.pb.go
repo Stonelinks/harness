@@ -771,9 +771,10 @@ type Start struct {
 	Depth   uint32                 `protobuf:"varint,3,opt,name=depth,proto3" json:"depth,omitempty"`
 	// no_history passes the caller's HARNESS_HISTORY=off to this turn's agent
 	// and its delegations, without changing the daemon's other turns.
-	NoHistory     bool `protobuf:"varint,4,opt,name=no_history,json=noHistory,proto3" json:"no_history,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	NoHistory       bool   `protobuf:"varint,4,opt,name=no_history,json=noHistory,proto3" json:"no_history,omitempty"`
+	ProjectManifest []byte `protobuf:"bytes,5,opt,name=project_manifest,json=projectManifest,proto3" json:"project_manifest,omitempty"` // local Unix socket only, never stored on Session
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *Start) Reset() {
@@ -834,10 +835,18 @@ func (x *Start) GetNoHistory() bool {
 	return false
 }
 
+func (x *Start) GetProjectManifest() []byte {
+	if x != nil {
+		return x.ProjectManifest
+	}
+	return nil
+}
+
 type PermissionRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Id            uint64                 `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
 	Command       string                 `protobuf:"bytes,2,opt,name=command,proto3" json:"command,omitempty"`
+	AcpRequest    []byte                 `protobuf:"bytes,3,opt,name=acp_request,json=acpRequest,proto3" json:"acp_request,omitempty"` // JSON of the complete ACP RequestPermissionRequest
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -886,10 +895,18 @@ func (x *PermissionRequest) GetCommand() string {
 	return ""
 }
 
+func (x *PermissionRequest) GetAcpRequest() []byte {
+	if x != nil {
+		return x.AcpRequest
+	}
+	return nil
+}
+
 type PermissionDecision struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Id            uint64                 `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
 	Allow         bool                   `protobuf:"varint,2,opt,name=allow,proto3" json:"allow,omitempty"`
+	Cancel        bool                   `protobuf:"varint,3,opt,name=cancel,proto3" json:"cancel,omitempty"` // decline without selecting any offered option
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -934,6 +951,13 @@ func (x *PermissionDecision) GetId() uint64 {
 func (x *PermissionDecision) GetAllow() bool {
 	if x != nil {
 		return x.Allow
+	}
+	return false
+}
+
+func (x *PermissionDecision) GetCancel() bool {
+	if x != nil {
+		return x.Cancel
 	}
 	return false
 }
@@ -1299,19 +1323,23 @@ const file_harness_v1_harness_proto_rawDesc = "" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x12\n" +
 	"\x04text\x18\x02 \x01(\tR\x04text\x12\x19\n" +
 	"\x05error\x18\x03 \x01(\tH\x00R\x05error\x88\x01\x01B\b\n" +
-	"\x06_error\"\x83\x01\n" +
+	"\x06_error\"\xae\x01\n" +
 	"\x05Start\x12-\n" +
 	"\asession\x18\x01 \x01(\v2\x13.harness.v1.SessionR\asession\x12\x16\n" +
 	"\x06prompt\x18\x02 \x01(\tR\x06prompt\x12\x14\n" +
 	"\x05depth\x18\x03 \x01(\rR\x05depth\x12\x1d\n" +
 	"\n" +
-	"no_history\x18\x04 \x01(\bR\tnoHistory\"=\n" +
+	"no_history\x18\x04 \x01(\bR\tnoHistory\x12)\n" +
+	"\x10project_manifest\x18\x05 \x01(\fR\x0fprojectManifest\"^\n" +
 	"\x11PermissionRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x18\n" +
-	"\acommand\x18\x02 \x01(\tR\acommand\":\n" +
+	"\acommand\x18\x02 \x01(\tR\acommand\x12\x1f\n" +
+	"\vacp_request\x18\x03 \x01(\fR\n" +
+	"acpRequest\"R\n" +
 	"\x12PermissionDecision\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x14\n" +
-	"\x05allow\x18\x02 \x01(\bR\x05allow\"\xd9\x01\n" +
+	"\x05allow\x18\x02 \x01(\bR\x05allow\x12\x16\n" +
+	"\x06cancel\x18\x03 \x01(\bR\x06cancel\"\xd9\x01\n" +
 	"\x06Update\x12\x16\n" +
 	"\x06native\x18\x01 \x01(\tR\x06native\x12)\n" +
 	"\x06append\x18\x02 \x01(\v2\x11.harness.v1.EventR\x06append\x12+\n" +

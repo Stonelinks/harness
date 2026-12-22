@@ -101,16 +101,19 @@ message Start {
   // no_history passes the caller's HARNESS_HISTORY=off to this turn's agent
   // and its delegations, without changing the daemon's other turns.
   bool no_history = 4;
+  bytes project_manifest = 5; // local Unix socket only, never stored on Session
 }
 
 message PermissionRequest {
   uint64 id = 1;
   string command = 2;
+  bytes acp_request = 3; // JSON of the complete ACP RequestPermissionRequest
 }
 
 message PermissionDecision {
   uint64 id = 1;
   bool allow = 2;
+  bool cancel = 3; // decline without selecting any offered option
 }
 
 // Apply one update atomically. Append extends an assistant message. Replace
