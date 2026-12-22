@@ -162,7 +162,7 @@ func runSSH(ctx context.Context, cmd *exec.Cmd, tui bool, stdin io.Reader, stdou
 }
 
 // cmdNative runs inside the SSH session, in the provisioned home.
-func cmdNative(args []string, stdout, stderr io.Writer) error {
+func cmdNative(args []string, stdout, stderr io.Writer) (err error) {
 	if len(args) < 2 {
 		return errors.New("missing native callback")
 	}
@@ -178,9 +178,20 @@ func cmdNative(args []string, stdout, stderr io.Writer) error {
 	if err := os.Setenv(cli.MemoryBankEnv, "off"); err != nil {
 		return err
 	}
-	if err := watchDisconnect(path); err != nil {
+	disconnected, err := watchDisconnect(path)
+	if err != nil {
 		return err
 	}
+	// The provider can exit successfully before our SIGTERM handler runs.
+	defer func() {
+		select {
+		case <-disconnected:
+			if err == nil {
+				err = &exit{code: 143}
+			}
+		default:
+		}
+	}()
 	if err := cli.UseNativeRecall(id, path); err != nil {
 		return err
 	}
@@ -202,13 +213,13 @@ func cmdNative(args []string, stdout, stderr io.Writer) error {
 
 // OpenSSH owns the terminal. For a one-shot command its stdin stays open
 // solely as a liveness signal. The helper exits immediately after the run.
-func watchDisconnect(path string) error {
+func watchDisconnect(path string) (<-chan struct{}, error) {
 	tty := term.IsTerminal(int(os.Stdin.Fd()))
 	// A non-interactive shell can leave us in its own process group.
 	// Isolate the helper and all provider descendants before launching.
 	if !tty && syscall.Getpgrp() != os.Getpid() {
 		if err := syscall.Setpgid(0, 0); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	lost := make(chan os.Signal, 1)
@@ -216,8 +227,12 @@ func watchDisconnect(path string) error {
 	if !tty {
 		go func() { _, _ = io.Copy(io.Discard, os.Stdin); lost <- syscall.SIGHUP }()
 	}
+	disconnected := make(chan struct{})
 	go func() {
 		<-lost
+		if !tty {
+			close(disconnected)
+		}
 		sshremote.RemoveCallback(path)
 		pid := os.Getpid()
 		if syscall.Getpgrp() == pid {
@@ -225,5 +240,5 @@ func watchDisconnect(path string) error {
 		}
 		_ = syscall.Kill(pid, syscall.SIGTERM)
 	}()
-	return nil
+	return disconnected, nil
 }

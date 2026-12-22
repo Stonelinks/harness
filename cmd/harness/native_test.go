@@ -227,7 +227,7 @@ func TestOneShotDisconnectKillsProvider(t *testing.T) {
 		os.Exit(0)
 	}
 
-	t.Run("default", func(t *testing.T) { checkOneShot(t, 0, 0) })
+	t.Run("default", func(t *testing.T) { checkOneShot(t, 0, 143) })
 	t.Run("timeout", func(t *testing.T) { checkOneShot(t, 2*time.Second, 124) })
 	t.Run("disconnect", func(t *testing.T) { checkOneShot(t, time.Minute, 143) })
 }
@@ -254,7 +254,7 @@ func checkOneShot(t *testing.T, limit time.Duration, want int) {
 	t.Setenv("TEST_ID", id)
 	t.Setenv("TEST_PATH", strings.TrimPrefix(flags[len(flags)-1], remote+":"))
 	pidFile := filepath.Join(home, "provider.pid")
-	claude := "#!/bin/sh\ntrap 'wait; exit 143' TERM\nsleep 30 & echo $! > " + strconv.Quote(pidFile) + "\nwait\n"
+	claude := "#!/bin/sh\ntrap 'wait; exit 0' TERM\nsleep 30 & echo $! > " + strconv.Quote(pidFile) + "\nwait\n"
 	if limit > 0 {
 		claude = `#!/bin/sh
 trap 'exit 0' TERM
@@ -313,11 +313,11 @@ wait
 		if err == nil {
 			t.Fatal("helper exited 0 after disconnect, want non-zero")
 		}
-		if want != 0 {
+		if got := cmd.ProcessState.ExitCode(); got != want {
+			t.Fatalf("exit %d, want %d: %s", got, want, out.String())
+		}
+		if limit > 0 {
 			// Wait drains both pipes. A surviving sleep would keep them open.
-			if got := cmd.ProcessState.ExitCode(); got != want {
-				t.Fatalf("exit %d, want %d: %s", got, want, out.String())
-			}
 			return
 		}
 	case <-time.After(5 * time.Second):
