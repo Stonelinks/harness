@@ -38,7 +38,7 @@ func cmdACP(args []string, in io.Reader, out io.Writer) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
-	conn, err := harness.Local{}.Connect(ctx, args[1])
+	conn, err := harness.Local{Stderr: os.Stderr}.Connect(ctx, args[1])
 	if err != nil {
 		return err
 	}

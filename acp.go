@@ -30,6 +30,15 @@ type Local struct {
 	Env     []string // nil means this process's environment
 	Dir     string   // the child's working directory; empty means the current one
 	Runtime string   // optional harness build dir (dist, dist/<id>, or dist/bin) for bundled adapters and Kimi
+	// Wrap, when set, sees the command harness resolved (Path, Args, Dir and a
+	// complete Env including the adapter's variables) before it starts, and may
+	// change it: prefix it with a sandbox, add variables, set SysProcAttr or
+	// ExtraFiles. To prefix, set Path and Args together. Leave the stdio unset.
+	// An error is returned from Connect and nothing starts.
+	Wrap func(*exec.Cmd) error
+	// Stderr receives the agent's standard error; nil discards it. Writes come
+	// from one goroutine and stop before the connection's Close returns.
+	Stderr io.Writer
 }
 
 // acpAdapters serve ACP for the CLIs that have no ACP server of their own. Each
@@ -116,7 +125,19 @@ func (l Local) Connect(ctx context.Context, harnessID string) (io.ReadWriteClose
 	if id, ok := ctx.Value(sessionContextKey{}).(string); ok {
 		cmd.Env = append(cmd.Environ(), sessionEnv+"="+id)
 	}
-	return startConn(ctx, cmd, io.Discard)
+	if l.Wrap != nil {
+		if cmd.Env == nil {
+			cmd.Env = cmd.Environ() // so the hook can append without dropping the inherited environment
+		}
+		if err := l.Wrap(cmd); err != nil {
+			return nil, err
+		}
+	}
+	stderr := l.Stderr
+	if stderr == nil {
+		stderr = io.Discard
+	}
+	return startConn(ctx, cmd, stderr)
 }
 
 // startConn runs cmd as an ACP connection. Closing it ends and reaps cmd's group.

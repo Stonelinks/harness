@@ -668,3 +668,29 @@ func TestTierOverride(t *testing.T) {
 		t.Errorf("a blank override applied: %+v", got)
 	}
 }
+
+func TestLocalWrapKeepsRuntime(t *testing.T) {
+	rt, pathDir := t.TempDir(), t.TempDir()
+	for _, f := range []string{filepath.Join(rt, "claude-agent-acp"), filepath.Join(pathDir, "claude")} {
+		if err := os.WriteFile(f, nil, 0o755); err != nil { //nolint:gosec // an executable stub
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", pathDir)
+	resolved, err := filepath.EvalSymlinks(rt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop := errors.New("stop")
+	var seen *exec.Cmd
+	_, err = Local{Runtime: rt, Wrap: func(cmd *exec.Cmd) error { seen = cmd; return stop }}.Connect(t.Context(), Claude)
+	if !errors.Is(err, stop) || seen == nil {
+		t.Fatalf("Connect = %v, wrapped %v", err, seen)
+	}
+	if want := filepath.Join(resolved, "claude-agent-acp"); seen.Args[0] != want {
+		t.Errorf("argv = %q, want %q", seen.Args, want)
+	}
+	if want := "CLAUDE_CODE_EXECUTABLE=" + filepath.Join(pathDir, "claude"); !slices.Contains(seen.Env, want) {
+		t.Errorf("env lacks %s", want)
+	}
+}

@@ -1,6 +1,7 @@
 package harness_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -143,5 +144,39 @@ func TestLocalSessionTeardown(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestLocalWrapAndStderr(t *testing.T) {
+	t.Setenv("HARNESS_TEST_SESSION_AGENT", "") // only Wrap may select the fixture
+	dir := t.TempDir()
+	var stderr bytes.Buffer // read only after Close, which waits for the copy
+	local := harness.Local{Dir: dir, Argv: []string{os.Args[0], "-test.run=^TestLocalSessionAgent$"},
+		Env: append(os.Environ(), "GORACE=atexit_sleep_ms=0"), Stderr: &stderr,
+		Wrap: func(cmd *exec.Cmd) error {
+			sh, err := exec.LookPath("sh")
+			cmd.Path, cmd.Args = sh, append([]string{"sh", "-c", `echo wrapped >&2; exec "$@"`, "sh"}, cmd.Args...)
+			cmd.Env = append(cmd.Env, "HARNESS_TEST_SESSION_AGENT=orderly")
+			return err
+		}}
+	s, err := harness.OpenACPSession(t.Context(), harness.ACPSessionOptions{Harness: "fixture", Dir: dir, Via: local})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, err := s.Prompt(t.Context(), "go")
+	if err != nil || turn.StopReason != "end_turn" {
+		t.Fatalf("turn = %q, %v", turn.StopReason, err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if out := stderr.String(); !strings.HasPrefix(out, "wrapped\n") || !strings.Contains(out, "diagnostic") {
+		t.Errorf("stderr = %.40q (%d bytes)", out, len(out))
+	}
+
+	stop := errors.New("refused")
+	local.Wrap = func(*exec.Cmd) error { return stop }
+	if _, err := harness.OpenACPSession(t.Context(), harness.ACPSessionOptions{Harness: "fixture", Dir: dir, Via: local}); !errors.Is(err, stop) {
+		t.Errorf("open with a failing Wrap = %v", err)
 	}
 }
