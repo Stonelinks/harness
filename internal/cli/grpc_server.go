@@ -369,7 +369,7 @@ func (d *daemon) Run(stream pb.Delegation_RunServer) error {
 	if self, err := os.Executable(); err == nil {
 		tools["harness"] = harness.Server{Command: self, Args: []string{"mcp", "--no-delegate"}, Env: route}
 	}
-	stop, err := driveACP(ctx, start, harness.ACPRequest{Via: local, Chrome: session.Chrome, RequestPermission: permission, MCP: tools}, func(u *pb.Update) error {
+	stop, err := driveACP(ctx, start, harness.ACPRequest{Via: local, Chrome: session.Chrome, RequestPermission: permission, MCP: tools, SystemPrompt: start.SystemPrompt}, func(u *pb.Update) error {
 		return send(&pb.RunResponse{Value: &pb.RunResponse_Update{Update: u}})
 	})
 	if err != nil {

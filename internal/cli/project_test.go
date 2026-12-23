@@ -196,28 +196,28 @@ func TestProjectTurns(t *testing.T) {
 		MCP: turn.Tools(false), Approve: func(string) bool { return true }, RequestPermission: policy.permission,
 	})
 	check(direct, err)
-	id, first, err := Delegate(t.Context(), d.addr, "", res, dir, "one", true, false, nil)
+	id, first, err := Delegate(t.Context(), d.addr, "", res, dir, "one", true, false, "", nil)
 	check(first, err)
 	saved, err := SavedSession(id, false)
 	if err != nil || saved.Yolo {
 		t.Fatalf("restricted session: %+v, %v", saved, err)
 	}
-	check(Continue(t.Context(), d.addr, saved, "two", nil))
+	check(Continue(t.Context(), d.addr, saved, "two", "", nil))
 	// Even perfect Claude-shaped metadata cannot authorize a different adapter.
 	for _, provider := range []string{harness.Codex, harness.Kimi, harness.Antigravity} {
 		other := harness.Resolution{Harness: provider, Model: "project"}
-		_, reply, err := Delegate(t.Context(), d.addr, "", other, dir, "one", true, false, nil)
+		_, reply, err := Delegate(t.Context(), d.addr, "", other, dir, "one", true, false, "", nil)
 		if err != nil || !strings.Contains(reply.Text, "servers=docs-") || strings.Contains(reply.Text, "allow-once") {
 			t.Errorf("%s accepted an unverified identity: %q, %v", provider, reply.Text, err)
 		}
 	}
 	for _, tc := range []struct{ addr, host string }{{"127.0.0.1:1", ""}, {d.addr, "remote"}} {
-		if _, _, err := Delegate(t.Context(), tc.addr, tc.host, res, dir, "one", false, false, nil); err == nil || !strings.Contains(err.Error(), "local Unix") {
+		if _, _, err := Delegate(t.Context(), tc.addr, tc.host, res, dir, "one", false, false, "", nil); err == nil || !strings.Contains(err.Error(), "local Unix") {
 			t.Errorf("manifest permitted outside a local socket: %v", err)
 		}
 	}
 	t.Setenv(ProjectManifestEnv, "")
-	reply, err := Continue(t.Context(), d.addr, saved, "three", nil)
+	reply, err := Continue(t.Context(), d.addr, saved, "three", "", nil)
 	if err != nil || strings.Contains(reply.Text, "allow-once") || !strings.Contains(reply.Text, "servers=harness") {
 		t.Fatalf("inherited another turn's policy: %q, %v", reply.Text, err)
 	}

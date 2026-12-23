@@ -38,6 +38,11 @@ type Options struct {
 	Runtime string
 	// MCP servers offered to this run only; no user config is changed.
 	MCP map[string]Server
+	// SystemPrompt is appended to the CLI's system prompt for this run only
+	// and never passed on argv. Claude reads it from a temporary file, Kimi
+	// from its throwaway home's AGENTS.md. Codex and Antigravity take it only
+	// over ACP (ACPRequest.SystemPrompt).
+	SystemPrompt string
 }
 
 // Server is one MCP server: a stdio command, or a URL.
@@ -253,6 +258,22 @@ func build(res Resolution, opts Options, tui, dry bool) (*Cmd, error) {
 		if effort != "" {
 			argv = append(argv, "--effort", effort)
 		}
+		if opts.SystemPrompt != "" {
+			f, err := os.CreateTemp("", "harness-claude-prompt-")
+			if err != nil {
+				return nil, err
+			}
+			c.cleanup = sync.OnceFunc(func() { _ = os.Remove(f.Name()) })
+			_, err = f.WriteString(opts.SystemPrompt)
+			if cerr := f.Close(); err == nil {
+				err = cerr
+			}
+			if err != nil {
+				c.Cleanup()
+				return nil, err
+			}
+			argv = append(argv, "--append-system-prompt-file", f.Name())
+		}
 		if opts.Probe {
 			argv = append(argv, "--output-format", "json", "--allowedTools=Bash(printf:*),Bash(shasum:*),Bash(sha1sum:*),Bash(cut:*)")
 		}
@@ -267,6 +288,9 @@ func build(res Resolution, opts Options, tui, dry bool) (*Cmd, error) {
 			}
 		}
 	case Codex:
+		if opts.SystemPrompt != "" {
+			return nil, errors.New("codex takes a system prompt only over ACP")
+		}
 		argv = []string{bin}
 		if !tui {
 			argv = append(argv, "exec", "--skip-git-repo-check")
@@ -299,6 +323,9 @@ func build(res Resolution, opts Options, tui, dry bool) (*Cmd, error) {
 	case Antigravity:
 		if len(opts.MCP) > 0 {
 			return nil, errors.New("antigravity takes per-run MCP servers only over ACP")
+		}
+		if opts.SystemPrompt != "" {
+			return nil, errors.New("antigravity takes a system prompt only over ACP")
 		}
 		c.safeAgy = !tui && !opts.Yolo && !opts.Probe
 		argv = []string{bin, "--model", model}
@@ -342,12 +369,12 @@ func build(res Resolution, opts Options, tui, dry bool) (*Cmd, error) {
 		if !tui {
 			argv = append(argv, "-p", prompt) // -p takes the prompt as its value
 		}
-		if effort != "" || len(opts.MCP) > 0 {
+		if effort != "" || len(opts.MCP) > 0 || opts.SystemPrompt != "" {
 			if dry {
 				argv = append([]string{"KIMI_CODE_HOME=<copy with default_effort=" + effort + ">"}, argv...)
 				break
 			}
-			home, err := kimiHome(effort, tui, opts.MCP)
+			home, err := kimiHome(effort, tui, opts.MCP, opts.SystemPrompt)
 			if err != nil {
 				return nil, err
 			}
@@ -356,7 +383,7 @@ func build(res Resolution, opts Options, tui, dry bool) (*Cmd, error) {
 			if opts.MCP["harness"].Delegates {
 				// Each execution needs its own file even when two launches share a Cmd.
 				c.bindSession = func(cmd *exec.Cmd, id string) (func(), error) {
-					home, err := kimiHome(effort, tui, withDelegateSession(opts.MCP, id))
+					home, err := kimiHome(effort, tui, withDelegateSession(opts.MCP, id), opts.SystemPrompt)
 					if err != nil {
 						return nil, err
 					}

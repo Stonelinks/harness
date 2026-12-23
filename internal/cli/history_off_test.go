@@ -51,7 +51,7 @@ func TestHistoryOff(t *testing.T) {
 	_, listErr := History("")
 	_, showErr := SessionDetails(id)
 	_, savedErr := SavedSession(id, false)
-	_, resumeErr := (Manifest{}).Resume(id, "again", false, false)
+	_, resumeErr := (Manifest{}).Resume(id, "again", false, false, "")
 	_, nativeErr := IsNative(id)
 	for _, err := range []error{listErr, showErr, savedErr, resumeErr, nativeErr} {
 		if !errors.Is(err, errNoHistory) {
@@ -80,11 +80,11 @@ func TestHistoryOffDelegation(t *testing.T) {
 	d := testDaemon(t)
 	t.Setenv(GRPCAddrEnv, d.addr)
 	dir := t.TempDir()
-	id, reply, err := Delegate(t.Context(), "", "", harness.Resolution{Harness: "fake", Model: "branch"}, dir, "branch", false, false, nil)
+	id, reply, err := Delegate(t.Context(), "", "", harness.Resolution{Harness: "fake", Model: "branch"}, dir, "branch", false, false, "", nil)
 	if err != nil || id != "" || !strings.HasPrefix(reply.Text, "model=branch") {
 		t.Fatalf("delegation with history off: %q %+v, %v", id, reply, err)
 	}
-	_, reply, err = Delegate(t.Context(), "", "", harness.Resolution{Harness: "fake", Model: "recall"}, dir, "go", true, false, nil)
+	_, reply, err = Delegate(t.Context(), "", "", harness.Resolution{Harness: "fake", Model: "recall"}, dir, "go", true, false, "", nil)
 	if err != nil || !strings.Contains(reply.Text, "recall is not configured") {
 		t.Fatalf("recall with history off: %+v, %v", reply, err)
 	}
@@ -94,7 +94,7 @@ func TestHistoryOffDelegation(t *testing.T) {
 	mockBank(t, func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody}, nil
 	})
-	if id, _, err := Delegate(t.Context(), "", "", harness.Resolution{Harness: "fake", Model: "branch"}, dir, "branch", false, false, nil); err != nil || id == "" {
+	if id, _, err := Delegate(t.Context(), "", "", harness.Resolution{Harness: "fake", Model: "branch"}, dir, "branch", false, false, "", nil); err != nil || id == "" {
 		t.Fatalf("delegation with history on: %q, %v", id, err)
 	}
 	if sessions, err := History(""); err != nil || len(sessions) != 3 {

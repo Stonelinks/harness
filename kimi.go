@@ -16,7 +16,9 @@ var defaultEffortLine = regexp.MustCompile(`(?m)^default_effort\s*=.*$`)
 // MCP servers are given, an mcp.json with them merged in. share links
 // everything else to the real home, so the TUI keeps trust, sessions and
 // history; one-shot runs carry over mcp.json and the native sessions directory.
-func kimiHome(effort string, share bool, mcp map[string]Server) (dir string, err error) {
+// A non-empty agents is appended to a copy of the user's AGENTS.md, which Kimi
+// reads into its system prompt.
+func kimiHome(effort string, share bool, mcp map[string]Server, agents string) (dir string, err error) {
 	userHome, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
@@ -50,7 +52,7 @@ func kimiHome(effort string, share bool, mcp map[string]Server) (dir string, err
 	}
 	for _, e := range entries {
 		name := e.Name()
-		if name == "config.toml" || (name == "mcp.json" && len(mcp) > 0) {
+		if name == "config.toml" || (name == "mcp.json" && len(mcp) > 0) || (name == "AGENTS.md" && agents != "") {
 			continue
 		}
 		if share || name == "sessions" || name == "mcp.json" { // one-shot conversations must remain resumable
@@ -85,6 +87,14 @@ func kimiHome(effort string, share bool, mcp map[string]Server) (dir string, err
 			return "", marshalErr
 		}
 		if err = os.WriteFile(filepath.Join(dir, "mcp.json"), data, 0o600); err != nil {
+			return "", err
+		}
+	}
+	if agents != "" {
+		if own, readErr := os.ReadFile(filepath.Join(realHome, "AGENTS.md")); readErr == nil { //nolint:gosec // the user's own Kimi instructions
+			agents = string(own) + "\n\n" + agents
+		}
+		if err = os.WriteFile(filepath.Join(dir, "AGENTS.md"), []byte(agents), 0o600); err != nil { //nolint:gosec // dir is our own temp dir
 			return "", err
 		}
 	}

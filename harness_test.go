@@ -236,7 +236,7 @@ func TestCommandArgv(t *testing.T) {
 }
 
 func TestKimiCommand(t *testing.T) {
-	fakeHome(t)
+	userHome := fakeHome(t)
 	t.Setenv("KIMI_CODE_HOME", t.TempDir())
 	t.Setenv("KIMI_CODE_TRUST_WORKSPACE", "")
 	t.Setenv("KIMI_MCP_STARTUP_WAIT_MS", "")
@@ -328,6 +328,28 @@ func TestKimiCommand(t *testing.T) {
 	if !strings.Contains(string(cfg), `default_effort = "high"`) {
 		t.Error("default effort changed without an override")
 	}
+
+	// A system prompt is appended to a copy of the user's AGENTS.md, even with
+	// no effort or MCP servers to carry.
+	own := filepath.Join(userHome, ".kimi-code", "AGENTS.md")
+	write(t, own, "mine")
+	for _, build := range []func(Resolution, Options) (*Cmd, error){Command, TUICommand} {
+		c, err := build(Resolution{Harness: Kimi}, Options{Prompt: "hi", SystemPrompt: "be brief"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		agents := filepath.Join(envOf(c, "KIMI_CODE_HOME"), "AGENTS.md")
+		if got := string(read(t, agents)); got != "mine\n\nbe brief" {
+			t.Errorf("AGENTS.md = %q", got)
+		}
+		if info, err := os.Lstat(agents); err != nil || info.Mode()&os.ModeSymlink != 0 {
+			t.Error("AGENTS.md must be a real file, not a link to the user's")
+		}
+		c.Cleanup()
+	}
+	if got := string(read(t, own)); got != "mine" {
+		t.Errorf("the user's AGENTS.md changed: %q", got)
+	}
 }
 
 func TestKimiHomeCleanupOnInvalidMCP(t *testing.T) {
@@ -336,7 +358,7 @@ func TestKimiHomeCleanupOnInvalidMCP(t *testing.T) {
 	t.Setenv("TMPDIR", tmp)
 	for _, data := range []string{"{", "null"} {
 		write(t, filepath.Join(home, ".kimi-code", "mcp.json"), data)
-		if _, err := kimiHome("", true, map[string]Server{"hello": {Command: "hello-mcp"}}); err == nil {
+		if _, err := kimiHome("", true, map[string]Server{"hello": {Command: "hello-mcp"}}, ""); err == nil {
 			t.Fatalf("expected MCP config %q to fail", data)
 		}
 	}
@@ -402,6 +424,34 @@ func TestMCPInjection(t *testing.T) {
 	}
 	if _, err := Command(Resolution{Harness: Codex, Model: "m"}, Options{Chrome: true}); err == nil || !strings.Contains(err.Error(), "local Claude") {
 		t.Errorf("chrome on codex: %v", err)
+	}
+	for _, h := range []string{Codex, Antigravity} {
+		if _, err := Command(Resolution{Harness: h, Model: "m"}, Options{Prompt: "hi", SystemPrompt: "be brief"}); err == nil || !strings.Contains(err.Error(), "only over ACP") {
+			t.Errorf("system prompt on %s: %v", h, err)
+		}
+	}
+}
+
+// Claude reads the system prompt from a file of the run's own.
+func TestClaudeSystemPrompt(t *testing.T) {
+	fakeHome(t)
+	for _, build := range []func(Resolution, Options) (*Cmd, error){Command, TUICommand} {
+		c, err := build(Resolution{Harness: Claude, Model: "m"}, Options{Prompt: "hi", SystemPrompt: "be brief"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := slices.Index(c.Argv, "--append-system-prompt-file")
+		if i < 0 || i+2 >= len(c.Argv) || c.Argv[len(c.Argv)-1] != "hi" {
+			t.Fatalf("argv = %q", c.Argv)
+		}
+		path := c.Argv[i+1]
+		if got := string(read(t, path)); got != "be brief" {
+			t.Errorf("prompt file = %q", got)
+		}
+		c.Cleanup()
+		if _, err := os.Stat(path); err == nil {
+			t.Error("Cleanup left the prompt file")
+		}
 	}
 }
 

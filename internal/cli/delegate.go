@@ -56,10 +56,11 @@ func dialDaemon(addr string) (*grpc.ClientConn, error) {
 // daemon runs on, empty for this machine. Records, permission decisions and
 // streamed output belong to the caller. The returned ID names the
 // conversation for Continue.
-func Delegate(ctx context.Context, addr, host string, res harness.Resolution, dir, prompt string, yolo, chrome bool, observe func(*pb.Update)) (string, harness.ACPReply, error) {
+func Delegate(ctx context.Context, addr, host string, res harness.Resolution, dir, prompt string, yolo, chrome bool, systemPrompt string, observe func(*pb.Update)) (string, harness.ACPReply, error) {
 	start := newTurn(res, dir, prompt, yolo)
 	start.Session.Host = host
 	start.Session.Chrome = chrome
+	start.SystemPrompt = systemPrompt
 	if parent, err := uuid.Parse(os.Getenv(sessionEnv)); err == nil && parent != uuid.Nil {
 		id := parent.String()
 		start.Session.ParentSessionId = &id
@@ -73,8 +74,8 @@ func Delegate(ctx context.Context, addr, host string, res harness.Resolution, di
 
 // Continue runs another turn of a conversation from SavedSession, through the
 // daemon on the machine it lives on.
-func Continue(ctx context.Context, addr string, session *pb.Session, prompt string, observe func(*pb.Update)) (harness.ACPReply, error) {
-	return delegateTurn(ctx, addr, &pb.Start{Session: session, Prompt: prompt}, true, observe)
+func Continue(ctx context.Context, addr string, session *pb.Session, prompt, systemPrompt string, observe func(*pb.Update)) (harness.ACPReply, error) {
+	return delegateTurn(ctx, addr, &pb.Start{Session: session, Prompt: prompt, SystemPrompt: systemPrompt}, true, observe)
 }
 
 func delegateTurn(ctx context.Context, addr string, start *pb.Start, resumed bool, observe func(*pb.Update)) (harness.ACPReply, error) {

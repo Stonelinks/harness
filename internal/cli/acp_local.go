@@ -118,7 +118,7 @@ func (c Config) acpPrompt(ctx context.Context, req harness.ACPRequest, recall bo
 // AgentTurn runs one turn of an agent over ACP in this process,
 // recorded in history. A nil session starts a conversation; one from
 // SavedSession continues it. yolo approves what the agent asks.
-func (m Manifest) AgentTurn(ctx context.Context, session *pb.Session, res harness.Resolution, dir, prompt string, yolo, chrome bool, observe func(*pb.Update)) (string, harness.ACPReply, error) {
+func (m Manifest) AgentTurn(ctx context.Context, session *pb.Session, res harness.Resolution, dir, prompt string, yolo, chrome bool, systemPrompt string, observe func(*pb.Update)) (string, harness.ACPReply, error) {
 	start := &pb.Start{Session: session, Prompt: prompt}
 	if session == nil {
 		dir, err := filepath.Abs(dir)
@@ -131,7 +131,7 @@ func (m Manifest) AgentTurn(ctx context.Context, session *pb.Session, res harnes
 	if policy != nil {
 		start.Session.Yolo = false
 	}
-	req := harness.ACPRequest{Chrome: chrome, Approve: func(string) bool { return start.Session.Yolo }}
+	req := harness.ACPRequest{Chrome: chrome, SystemPrompt: systemPrompt, Approve: func(string) bool { return start.Session.Yolo }}
 	if len(turn.Servers) > 0 {
 		req.MCP = turn.Tools(start.Session.Yolo)
 		req.Via = harness.Local{Dir: start.Session.Dir, Env: withoutManifest(os.Environ())}

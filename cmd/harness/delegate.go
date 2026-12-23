@@ -91,8 +91,8 @@ func cmdServe(args []string, stdout, stderr io.Writer) error {
 	})
 }
 
-const delegateUsage = `usage: harness delegate [--on <ssh-destination>] [--dir <path>] [--safe] [--chrome] <harness> [tier|model] "prompt" [-- ssh flags]
-       harness delegate --continue <session> [--safe] [--chrome] "prompt"`
+const delegateUsage = `usage: harness delegate [--on <ssh-destination>] [--dir <path>] [--safe] [--chrome] [--system-prompt-file <path>] <harness> [tier|model] "prompt" [-- ssh flags]
+       harness delegate --continue <session> [--safe] [--chrome] [--system-prompt-file <path>] "prompt"`
 
 func saySession(stderr io.Writer, id string) {
 	if id != "" {
@@ -113,7 +113,7 @@ type target struct {
 // delegate runs prompt on another harness through `harness serve`, sending
 // the reply to out as it arrives and tool calls to progress. It returns the
 // session ID that continues the conversation.
-func delegate(ctx context.Context, to target, harnessID, pin, prompt string, yolo, chrome bool, out, progress io.Writer) (string, error) {
+func delegate(ctx context.Context, to target, harnessID, pin, prompt string, yolo, chrome bool, systemPrompt string, out, progress io.Writer) (string, error) {
 	session := to.session
 	var res harness.Resolution
 	if chrome && to.on != "" {
@@ -179,10 +179,10 @@ func delegate(ctx context.Context, to target, harnessID, pin, prompt string, yol
 		}
 	}
 	if session != nil {
-		_, err = cli.Continue(ctx, addr, session, prompt, observe)
+		_, err = cli.Continue(ctx, addr, session, prompt, systemPrompt, observe)
 		return session.Id, err
 	}
-	id, _, err := cli.Delegate(ctx, addr, to.on, res, dir, prompt, yolo, chrome, observe)
+	id, _, err := cli.Delegate(ctx, addr, to.on, res, dir, prompt, yolo, chrome, systemPrompt, observe)
 	return id, err
 }
 
@@ -201,7 +201,7 @@ func cmdDelegate(args []string, stdout, stderr io.Writer) error {
 		if f.on != "" || f.dir != "" || f.hasExtra || len(f.rest) != 1 || f.rest[0] == "" {
 			return usageErr(delegateUsage)
 		}
-		return continueSession(f.continueID, f.rest[0], !f.yolo, true, f.chrome, stdout, stderr)
+		return continueSession(f.continueID, f.rest[0], !f.yolo, true, f.chrome, f.systemPrompt, stdout, stderr)
 	}
 	if f.hasExtra && f.on == "" {
 		return usageErr(delegateUsage)
@@ -226,15 +226,15 @@ func cmdDelegate(args []string, stdout, stderr io.Writer) error {
 	if to.on != "" && !f.hasExtra {
 		to.sshArgs = cli.SavedSSHArgs(to.on)
 	}
-	return delegateOut(to, t.harness, t.pin, t.prompt, f.yolo, f.chrome, stdout, stderr)
+	return delegateOut(to, t.harness, t.pin, t.prompt, f.yolo, f.chrome, f.systemPrompt, stdout, stderr)
 }
 
 // delegateOut runs delegate for the command line: the reply to stdout, the
 // session to stderr and a failure as exit status 1.
-func delegateOut(to target, harnessID, pin, prompt string, yolo, chrome bool, stdout, stderr io.Writer) error {
+func delegateOut(to target, harnessID, pin, prompt string, yolo, chrome bool, systemPrompt string, stdout, stderr io.Writer) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	id, err := delegate(ctx, to, harnessID, pin, prompt, yolo, chrome, stdout, stderr)
+	id, err := delegate(ctx, to, harnessID, pin, prompt, yolo, chrome, systemPrompt, stdout, stderr)
 	sayln(stdout)
 	saySession(stderr, id)
 	if err != nil {
@@ -416,7 +416,7 @@ func mcpCall(method string, params json.RawMessage, yolo, delegates bool) (resul
 		}
 		var reply strings.Builder
 		to := target{continueID: p.Arguments.Session, on: p.Arguments.Host, dir: p.Arguments.Dir, sshArgs: cli.SavedSSHArgs(p.Arguments.Host)}
-		id, err := delegate(context.Background(), to, p.Arguments.Harness, p.Arguments.Tier, p.Arguments.Prompt, yolo, false, &reply, io.Discard)
+		id, err := delegate(context.Background(), to, p.Arguments.Harness, p.Arguments.Tier, p.Arguments.Prompt, yolo, false, "", &reply, io.Discard)
 		if err != nil {
 			fmt.Fprintf(&reply, "\ndelegation failed: %v", err)
 		}

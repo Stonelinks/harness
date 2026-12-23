@@ -140,6 +140,15 @@ func TestLiveDelegate(t *testing.T) {
 		if err := db.QueryRow("SELECT (SELECT count(*) FROM events WHERE session=?1 AND role='user'), (SELECT count(*) FROM invocations WHERE session=?1)", id).Scan(&users, &runs); err != nil || users != 2 || runs != 2 {
 			t.Fatalf("delegate --continue %s: %d prompts and %d invocations in SQLite, %v", p, users, runs, err)
 		}
+		// A run's system prompt file reaches the agent: natively for Claude and
+		// Kimi, over ACP for Codex and Antigravity.
+		prompt := filepath.Join(work, "sp-"+p+".md")
+		if err := os.WriteFile(prompt, []byte("The code word is "+word+"sp. When asked for the code word, reply with only that word."), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if out := run("run", "--system-prompt-file", prompt, p, "easy", "Reply with only the code word from your instructions."); !strings.EqualFold(strings.Trim(out, " \r\n.!*`•"), word+"sp") { // Kimi's one-shot output bullets the reply
+			t.Fatalf("run --system-prompt-file %s printed %q, want %ssp", p, out, word)
+		}
 	}
 	if len(served) == 0 {
 		t.Skip("none of the selected providers has an ACP server")

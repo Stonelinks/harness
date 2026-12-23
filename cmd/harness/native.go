@@ -68,7 +68,7 @@ func runRemote(f execFlags, stdout, stderr io.Writer) error {
 			return usageErr("%s is an agent and does not take extra CLI arguments", t.harness)
 		}
 		to := target{on: f.on, dir: f.dir, sshArgs: cli.SavedSSHArgs(f.on)}
-		return delegateOut(to, t.harness, t.pin, t.prompt, f.yolo, false, stdout, stderr)
+		return delegateOut(to, t.harness, t.pin, t.prompt, f.yolo, false, "", stdout, stderr)
 	}
 	return nativeSSH(f, nil, tui, stdout, stderr)
 }

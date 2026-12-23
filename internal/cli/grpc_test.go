@@ -94,7 +94,7 @@ func TestGRPCTurnMatchesLocal(t *testing.T) {
 		t.Fatalf("daemon opened an extra session: %d %v", count, err)
 	}
 
-	_, partial, err := Delegate(t.Context(), d.addr, "", harness.Resolution{Harness: "fake", Model: "interrupt"}, req.Dir, "stop", false, false, nil)
+	_, partial, err := Delegate(t.Context(), d.addr, "", harness.Resolution{Harness: "fake", Model: "interrupt"}, req.Dir, "stop", false, false, "", nil)
 	if err == nil || !strings.HasPrefix(partial.Text, "model=interrupt") {
 		t.Fatalf("lost partial reply: %q, %v", partial.Text, err)
 	}
@@ -116,7 +116,7 @@ func TestNestedDelegateHistory(t *testing.T) {
 	t.Setenv(GRPCAddrEnv, d.addr)
 	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
 	defer cancel()
-	if _, _, err := Delegate(ctx, "", "", harness.Resolution{Harness: "fake", Model: "branch"}, home, "branch", false, false, nil); err != nil {
+	if _, _, err := Delegate(ctx, "", "", harness.Resolution{Harness: "fake", Model: "branch"}, home, "branch", false, false, "", nil); err != nil {
 		t.Fatal(err)
 	}
 	sessions, err := History("")
@@ -160,7 +160,7 @@ func TestLargeDelegation(t *testing.T) {
 	})
 	d := testDaemon(t)
 	prompt := strings.Repeat("12345678", 700<<10)
-	_, r, err := Delegate(t.Context(), d.addr, "", harness.Resolution{Harness: "fake", Model: "large"}, t.TempDir(), prompt, false, false, nil)
+	_, r, err := Delegate(t.Context(), d.addr, "", harness.Resolution{Harness: "fake", Model: "large"}, t.TempDir(), prompt, false, false, "", nil)
 	if err != nil || r.Text != prompt {
 		t.Fatalf("large round trip: %d bytes, %v", len(r.Text), err)
 	}
@@ -323,7 +323,7 @@ func TestLocalUpgradeWaitsForParentAndChild(t *testing.T) {
 			t.Fatalf("deployment lock: %q %v", line, err)
 		}
 		go func() { done <- upgrade.Wait() }()
-		_, reply, err := Delegate(ctx, "", "", res, t.TempDir(), "child", true, false, nil)
+		_, reply, err := Delegate(ctx, "", "", res, t.TempDir(), "child", true, false, "", nil)
 		if err != nil || !strings.HasPrefix(reply.Text, "model=m1") {
 			t.Fatalf("nested delegation: %+v, %v", reply, err)
 		}
@@ -393,7 +393,7 @@ func TestContinueDelegation(t *testing.T) {
 		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
 	})
 	d := testDaemon(t)
-	id, first, err := Delegate(t.Context(), d.addr, "", harness.Resolution{Harness: "fake", Model: "m1"}, t.TempDir(), "one", true, false, nil)
+	id, first, err := Delegate(t.Context(), d.addr, "", harness.Resolution{Harness: "fake", Model: "m1"}, t.TempDir(), "one", true, false, "", nil)
 	if err != nil || strings.Contains(first.Text, "resumed") {
 		t.Fatalf("first turn: %+v, %v", first, err)
 	}
@@ -404,7 +404,7 @@ func TestContinueDelegation(t *testing.T) {
 	if err != nil || saved.Yolo || saved.Native != first.Session {
 		t.Fatalf("saved session: %+v, %v", saved, err)
 	}
-	second, err := Continue(t.Context(), d.addr, saved, "two", nil)
+	second, err := Continue(t.Context(), d.addr, saved, "two", "", nil)
 	// --safe on the follow-up withdrew the first turn's approval.
 	if err != nil || second.Text != "model=m1 good=no evil=no unsupported=refused resumed=yes" {
 		t.Fatalf("continued turn: %+v, %v", second, err)
@@ -449,7 +449,7 @@ func TestChromeDelegation(t *testing.T) {
 	if err != nil || !strings.Contains(direct.Text, "chrome=true") {
 		t.Fatalf("configured chrome turn: %+v, %v", direct, err)
 	}
-	id, first, err := Delegate(t.Context(), d.addr, "", harness.Resolution{Harness: harness.Claude, Model: "chrome"}, t.TempDir(), "one", false, true, nil)
+	id, first, err := Delegate(t.Context(), d.addr, "", harness.Resolution{Harness: harness.Claude, Model: "chrome"}, t.TempDir(), "one", false, true, "", nil)
 	if err != nil || !strings.Contains(first.Text, "chrome=true") || strings.Contains(first.Text, "resumed") {
 		t.Fatalf("first chrome turn: %+v, %v", first, err)
 	}
@@ -458,14 +458,39 @@ func TestChromeDelegation(t *testing.T) {
 		t.Fatalf("chrome persisted beyond its invocation: %+v, %v", saved, err)
 	}
 	saved.Chrome = true // the current --chrome, not the first turn's setting
-	second, err := Continue(t.Context(), d.addr, saved, "two", nil)
+	second, err := Continue(t.Context(), d.addr, saved, "two", "", nil)
 	if err != nil || !strings.Contains(second.Text, "chrome=true") || !strings.Contains(second.Text, "resumed=yes") {
 		t.Fatalf("continued chrome turn: %+v, %v", second, err)
 	}
 	saved.Chrome = false
-	third, err := Continue(t.Context(), d.addr, saved, "three", nil)
+	third, err := Continue(t.Context(), d.addr, saved, "three", "", nil)
 	if err != nil || !strings.Contains(third.Text, "chrome=false") {
 		t.Fatalf("chrome was inherited by another invocation: %+v, %v", third, err)
+	}
+}
+
+// A system prompt reaches the agent for its own turn only.
+func TestSystemPromptDelegation(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	mockBank(t, func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	})
+	d := testDaemon(t)
+	id, first, err := Delegate(t.Context(), d.addr, "", harness.Resolution{Harness: harness.Claude, Model: "system"}, t.TempDir(), "one", false, false, "be brief", nil)
+	if err != nil || !strings.Contains(first.Text, "system=be brief") {
+		t.Fatalf("first turn: %+v, %v", first, err)
+	}
+	saved, err := SavedSession(id, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := Continue(t.Context(), d.addr, saved, "two", "be brief", nil)
+	if err != nil || !strings.Contains(second.Text, "system=be brief") || !strings.Contains(second.Text, "resumed=yes") {
+		t.Fatalf("continued turn: %+v, %v", second, err)
+	}
+	third, err := Continue(t.Context(), d.addr, saved, "three", "", nil)
+	if err != nil || strings.Contains(third.Text, "be brief") {
+		t.Fatalf("the system prompt was stored: %+v, %v", third, err)
 	}
 }
 
@@ -484,16 +509,16 @@ func TestDelegatedRecall(t *testing.T) {
 		return &http.Response{StatusCode: status, Status: http.StatusText(status), Body: io.NopCloser(strings.NewReader(`{"results":[{"text":"Tabs, not spaces"}]}`))}, nil
 	})
 	d := testDaemon(t)
-	_, reply, err := Delegate(t.Context(), d.addr, "", harness.Resolution{Harness: "fake", Model: "recall"}, t.TempDir(), "go", true, false, nil)
+	_, reply, err := Delegate(t.Context(), d.addr, "", harness.Resolution{Harness: "fake", Model: "recall"}, t.TempDir(), "go", true, false, "", nil)
 	if err != nil || reply.Text != `model=recalled="- Tabs, not spaces ()\n" err=<nil>` {
 		t.Fatalf("delegated recall: %+v, %v", reply, err)
 	}
 	status = http.StatusBadGateway
-	_, reply, err = Delegate(t.Context(), d.addr, "", harness.Resolution{Harness: "fake", Model: "recall"}, t.TempDir(), "go", true, false, nil)
+	_, reply, err = Delegate(t.Context(), d.addr, "", harness.Resolution{Harness: "fake", Model: "recall"}, t.TempDir(), "go", true, false, "", nil)
 	if err != nil || !strings.HasPrefix(reply.Text, `model=recalled="" err=`) || !strings.Contains(reply.Text, "Bad Gateway") {
 		t.Fatalf("failed delegated recall: %+v, %v", reply, err)
 	}
-	_, reply, err = Delegate(t.Context(), d.addr, "box", harness.Resolution{Harness: "fake", Model: "recall"}, t.TempDir(), "go", true, false, nil)
+	_, reply, err = Delegate(t.Context(), d.addr, "box", harness.Resolution{Harness: "fake", Model: "recall"}, t.TempDir(), "go", true, false, "", nil)
 	if err != nil || !strings.Contains(reply.Text, "caller recall unavailable") || strings.Contains(reply.Text, "Bad Gateway") {
 		t.Fatalf("remote recall exposed bank error: %+v, %v", reply, err)
 	}
@@ -547,7 +572,7 @@ func TestLocalDaemonAddress(t *testing.T) {
 	}
 	// With no address in the environment, commands reach that daemon.
 	t.Setenv(GRPCAddrEnv, "")
-	_, reply, err := Delegate(t.Context(), "", "", harness.Resolution{Harness: "fake", Model: "m1"}, t.TempDir(), "go", true, false, nil)
+	_, reply, err := Delegate(t.Context(), "", "", harness.Resolution{Harness: "fake", Model: "m1"}, t.TempDir(), "go", true, false, "", nil)
 	if err != nil || !strings.HasPrefix(reply.Text, "model=m1") {
 		t.Fatalf("delegation over the socket: %+v, %v", reply, err)
 	}

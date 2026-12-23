@@ -45,6 +45,12 @@ func TestContinueOnSavedHost(t *testing.T) {
 	if err == nil {
 		err = store.New(db).CreateSession(t.Context(), &pb.Session{Id: "remote-2", Provider: harness.Claude, Dir: "/srv", Native: "n2", Host: "box", Updated: 1})
 	}
+	if err == nil {
+		err = store.New(db).CreateSession(t.Context(), &pb.Session{Id: "remote-3", Provider: harness.Claude, Dir: "/srv", Native: "n3", Host: "box", Updated: 1})
+	}
+	if err == nil {
+		_, err = store.New(db).StartInvocation(t.Context(), &pb.Invocation{Session: "remote-3", Kind: "run", StartedAt: 1})
+	}
 	_ = db.Close()
 	if err != nil {
 		t.Fatal(err)
@@ -61,6 +67,13 @@ func TestContinueOnSavedHost(t *testing.T) {
 		if err := run(args, &out, &out); !errors.As(err, &e) || e.code != 2 || !strings.Contains(e.msg, "local Claude") {
 			t.Errorf("%q: %v", args, err)
 		}
+	}
+	prompt := filepath.Join(t.TempDir(), "prompt.md")
+	if err := os.WriteFile(prompt, []byte("be brief"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"--continue", "remote-3", "--system-prompt-file", prompt, "hi"}, &out, &out); !errors.As(err, &e) || e.code != 2 || !strings.Contains(e.msg, "native session on box") {
+		t.Errorf("native continuation with a system prompt: %v", err)
 	}
 }
 

@@ -102,6 +102,7 @@ message Start {
   // and its delegations, without changing the daemon's other turns.
   bool no_history = 4;
   bytes project_manifest = 5; // local Unix socket only, never stored on Session
+  string system_prompt = 6; // appended for this turn only, never stored on Session
 }
 
 message PermissionRequest {

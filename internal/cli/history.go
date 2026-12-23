@@ -111,7 +111,7 @@ func SavedSession(id string, safe bool) (*pb.Session, error) {
 
 // Resume continues a conversation with its original provider in its working
 // directory: one-shot with a prompt, otherwise in the provider's TUI.
-func (m Manifest) Resume(id, prompt string, safe, chrome bool) (code int, err error) {
+func (m Manifest) Resume(id, prompt string, safe, chrome bool, systemPrompt string) (code int, err error) {
 	db, err := historyDB()
 	if err != nil {
 		return 1, err
@@ -154,10 +154,10 @@ func (m Manifest) Resume(id, prompt string, safe, chrome bool) (code int, err er
 			record = nil
 		}
 	}
-	return r.resumeNative(prompt, record, db, chrome, m)
+	return r.resumeNative(prompt, record, db, chrome, systemPrompt, m)
 }
 
-func (r *sessionLaunch) resumeNative(prompt string, record *sessionLaunch, db *sql.DB, chrome bool, m Manifest) (int, error) {
+func (r *sessionLaunch) resumeNative(prompt string, record *sessionLaunch, db *sql.DB, chrome bool, systemPrompt string, m Manifest) (int, error) {
 	if m.NeedsACP(r.Provider) {
 		return 1, errors.New("this manifest requires an ACP prompt")
 	}
@@ -168,7 +168,7 @@ func (r *sessionLaunch) resumeNative(prompt string, record *sessionLaunch, db *s
 		return 1, fmt.Errorf("session directory: %w", err)
 	}
 	flag := map[string]string{harness.Claude: "--resume", harness.Codex: "resume", harness.Kimi: "--session", harness.Antigravity: "--conversation"}[r.Provider]
-	opts := harness.Options{Dir: r.Dir, Yolo: r.Yolo, Chrome: chrome, Extra: []string{flag, r.Native}, Prompt: prompt}
+	opts := harness.Options{Dir: r.Dir, Yolo: r.Yolo, Chrome: chrome, Extra: []string{flag, r.Native}, Prompt: prompt, SystemPrompt: systemPrompt}
 	if r.Provider != harness.Antigravity {
 		opts.MCP = m.Tools(r.Yolo)
 	}

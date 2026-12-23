@@ -773,6 +773,7 @@ type Start struct {
 	// and its delegations, without changing the daemon's other turns.
 	NoHistory       bool   `protobuf:"varint,4,opt,name=no_history,json=noHistory,proto3" json:"no_history,omitempty"`
 	ProjectManifest []byte `protobuf:"bytes,5,opt,name=project_manifest,json=projectManifest,proto3" json:"project_manifest,omitempty"` // local Unix socket only, never stored on Session
+	SystemPrompt    string `protobuf:"bytes,6,opt,name=system_prompt,json=systemPrompt,proto3" json:"system_prompt,omitempty"`          // appended for this turn only, never stored on Session
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -840,6 +841,13 @@ func (x *Start) GetProjectManifest() []byte {
 		return x.ProjectManifest
 	}
 	return nil
+}
+
+func (x *Start) GetSystemPrompt() string {
+	if x != nil {
+		return x.SystemPrompt
+	}
+	return ""
 }
 
 type PermissionRequest struct {
@@ -1323,14 +1331,15 @@ const file_harness_v1_harness_proto_rawDesc = "" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x12\n" +
 	"\x04text\x18\x02 \x01(\tR\x04text\x12\x19\n" +
 	"\x05error\x18\x03 \x01(\tH\x00R\x05error\x88\x01\x01B\b\n" +
-	"\x06_error\"\xae\x01\n" +
+	"\x06_error\"\xd3\x01\n" +
 	"\x05Start\x12-\n" +
 	"\asession\x18\x01 \x01(\v2\x13.harness.v1.SessionR\asession\x12\x16\n" +
 	"\x06prompt\x18\x02 \x01(\tR\x06prompt\x12\x14\n" +
 	"\x05depth\x18\x03 \x01(\rR\x05depth\x12\x1d\n" +
 	"\n" +
 	"no_history\x18\x04 \x01(\bR\tnoHistory\x12)\n" +
-	"\x10project_manifest\x18\x05 \x01(\fR\x0fprojectManifest\"^\n" +
+	"\x10project_manifest\x18\x05 \x01(\fR\x0fprojectManifest\x12#\n" +
+	"\rsystem_prompt\x18\x06 \x01(\tR\fsystemPrompt\"^\n" +
 	"\x11PermissionRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x18\n" +
 	"\acommand\x18\x02 \x01(\tR\acommand\x12\x1f\n" +

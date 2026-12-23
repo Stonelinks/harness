@@ -60,8 +60,34 @@ func TestExecutionFlags(t *testing.T) {
 	if f, err := parseExecFlags([]string{"--yolo", "--tui", "--chrome", "claude", "hi"}); err != nil || !f.yolo || !f.tui || !f.chrome {
 		t.Errorf("flags = %+v, %v", f, err)
 	}
-	if id, safe, chrome, err := parseResume([]string{"id", "--safe", "--chrome"}); err != nil || !safe || !chrome || id != "id" {
-		t.Errorf("resume = %q, %t, %t, %v", id, safe, chrome, err)
+	if f, err := parseResume([]string{"id", "--safe", "--chrome"}); err != nil || f.yolo || !f.chrome || f.rest[0] != "id" {
+		t.Errorf("resume = %+v, %v", f, err)
+	}
+	dir := t.TempDir()
+	file := func(name, text string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	prompt := file("prompt.md", "be brief\n")
+	if f, err := parseResume([]string{"--system-prompt-file", prompt, "id"}); err != nil || f.systemPrompt != "be brief\n" {
+		t.Errorf("system prompt = %+v, %v", f, err)
+	}
+	if _, err := parseExecFlags([]string{"--system-prompt-file", filepath.Join(dir, "missing")}); err == nil {
+		t.Error("accepted a missing system prompt file")
+	}
+	for _, args := range [][]string{
+		{"--system-prompt-file", file("empty.md", " \n")},
+		{"--system-prompt-file", file("binary.md", "\xff\xfe")},
+		{"--system-prompt-file", prompt, "--system-prompt-file", prompt},
+		{"--system-prompt-file"},
+	} {
+		var e *exit
+		if _, err := parseExecFlags(args); !errors.As(err, &e) || e.code != 2 {
+			t.Errorf("%q: %v", args, err)
+		}
 	}
 	for _, args := range [][]string{{"--safe", "--yolo"}, {"--bogus"}, {"--on", "-bad"}, {"--dir", ""}, {"--continue", "id", "--on", "box"}, {"resume", "--dir", "x", "id"}, {"delegate", "--continue", "id", ""}} {
 		var e *exit
@@ -130,6 +156,27 @@ func TestChromeRejections(t *testing.T) {
 		var e *exit
 		var out bytes.Buffer
 		if err := run(args, &out, &out); !errors.As(err, &e) || e.code != 2 || !strings.Contains(e.msg, "local Claude") {
+			t.Errorf("%q: %v", args, err)
+		}
+	}
+}
+
+func TestSystemPromptRejections(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(cli.MemoryOptionalEnv, "1")
+	prompt := filepath.Join(t.TempDir(), "prompt.md")
+	if err := os.WriteFile(prompt, []byte("be brief"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"--system-prompt-file", prompt, "--tui", "codex"},
+		{"--system-prompt-file", prompt, "antigravity"},
+		{"--system-prompt-file", prompt, "codex", "hi", "--", "-x"},
+		{"--system-prompt-file", prompt, "--on", "box", "claude", "hi"},
+	} {
+		var e *exit
+		var out bytes.Buffer
+		if err := run(args, &out, &out); !errors.As(err, &e) || e.code != 2 || !strings.Contains(e.msg, "--system-prompt-file") {
 			t.Errorf("%q: %v", args, err)
 		}
 	}
