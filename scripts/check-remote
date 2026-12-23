@@ -119,7 +119,8 @@ if harness delegate --on "$dest" claude easy hi -- "${flags[@]}" >"$tmp/delegate
     exit 1
 fi
 grep -q "bringing it up to date" "$tmp/delegate"
-if grep -Eq "no daemon|readiness handshake failed|connection refused" "$tmp/delegate"; then
+# A history upload to a bank that is not running is refused too, and is not the daemon.
+if grep -Eq "no daemon|readiness handshake failed|connection refused" <<<"$(grep -v "history upload pending" "$tmp/delegate")"; then
     cat "$tmp/delegate" >&2
     exit 1
 fi

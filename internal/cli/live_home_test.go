@@ -118,7 +118,9 @@ func liveHome(t *testing.T, providers []string, work string) {
 			cfg := settings(filepath.Join(root, "settings.json"), "gcp")
 			cfg["trustedWorkspaces"] = []string{work}
 			putJSON(".gemini/antigravity-cli/settings.json", cfg)
-			for _, name := range []string{".gemini/antigravity-cli/jetski_state.pbtxt", ".gemini/antigravity-cli/cache/onboarding.json", "Library/Application Support/antigravity/credential-user-scope", ".config/antigravity/credential-user-scope"} {
+			// Without a keychain (Linux, or any SSH session) agy keeps its OAuth
+			// token in a file under its config directory.
+			for _, name := range []string{".gemini/antigravity-cli/antigravity-oauth-token", ".gemini/antigravity-cli/jetski_state.pbtxt", ".gemini/antigravity-cli/cache/onboarding.json", "Library/Application Support/antigravity/credential-user-scope", ".config/antigravity/credential-user-scope"} {
 				copyFile(filepath.Join(source, name), name)
 			}
 		}
