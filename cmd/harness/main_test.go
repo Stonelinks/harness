@@ -13,6 +13,15 @@ import (
 	"github.com/Stonelinks/harness/internal/cli"
 )
 
+// A tier override in the developer's environment would change the tiers the tests expect.
+func init() {
+	for _, kv := range os.Environ() {
+		if name, _, _ := strings.Cut(kv, "="); strings.HasPrefix(name, harness.TierEnvPrefix) {
+			_ = os.Unsetenv(name)
+		}
+	}
+}
+
 func TestParseRun(t *testing.T) {
 	reg := harness.Embedded()
 	for _, tc := range []struct {
@@ -163,11 +172,30 @@ func TestTiersAndResolve(t *testing.T) {
 	if err := run([]string{"resolve", "agy", "opus"}, &out, &errOut); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`"harness": "antigravity"`, `"tier": "hard"`, `"effort": null`, `"command": "agy --model gemini-4-neon-high -p <prompt>"`} {
+	for _, want := range []string{`"harness": "antigravity"`, `"tier": "hard"`, `"effort": null`, `"command": "agy --model gemini-4-neon-high -p <prompt>"`, `"override": null`} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("resolve lacks %s:\n%s", want, out.String())
 		}
 	}
+	t.Setenv("HARNESS_TIER_CODEX_HARD", "gpt-next xhigh")
+	out.Reset()
+	if err := run([]string{"tiers"}, &out, &errOut); err != nil || !strings.Contains(out.String(), "gpt-next xhigh (override)") {
+		t.Errorf("tiers with an override: %v\n%s", err, out.String())
+	}
+	out.Reset()
+	if err := run([]string{"resolve", "codex", "hard"}, &out, &errOut); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"model": "gpt-next"`, `"effort": "xhigh"`, `"override": "HARNESS_TIER_CODEX_HARD"`} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("resolve lacks %s:\n%s", want, out.String())
+		}
+	}
+	t.Setenv("HARNESS_TIER_CODEX_HUGE", "x")
+	if err := run([]string{"tiers"}, &out, &errOut); err == nil || !strings.Contains(err.Error(), "HARNESS_TIER_CODEX_HUGE") {
+		t.Errorf("tiers with an unknown override: %v", err)
+	}
+	t.Setenv("HARNESS_TIER_CODEX_HUGE", "")
 	var e *exit
 	if err := run([]string{"resolve", "codex"}, &out, &errOut); !errors.As(err, &e) || e.code != 2 {
 		t.Errorf("resolve with one argument: %v", err)

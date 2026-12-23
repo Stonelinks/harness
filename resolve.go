@@ -82,10 +82,11 @@ func (h *Harness) HasModel(id string) bool {
 
 // Resolution is what a pin means for one harness.
 type Resolution struct {
-	Harness string
-	Tier    string // empty when the pin was a model id
-	Model   string // empty for a fixed-model harness
-	Effort  string // empty when the tier sets none
+	Harness  string
+	Tier     string // empty when the pin was a model id
+	Model    string // empty for a fixed-model harness
+	Effort   string // empty when the tier sets none
+	Override string // the environment variable that set this tier, if any
 }
 
 // Resolve turns a tier, an old tier name or an explicit model id into a model
@@ -116,7 +117,7 @@ func (r *Registry) Resolve(harnessID, pin string) (Resolution, error) {
 			}
 			t = next
 		}
-		return Resolution{Harness: h.ID, Tier: tier, Model: t.Model, Effort: t.Effort}, nil
+		return Resolution{Harness: h.ID, Tier: tier, Model: t.Model, Effort: t.Effort, Override: t.Override}, nil
 	}
 	if h.HasModel(pin) {
 		return Resolution{Harness: h.ID, Model: pin}, nil

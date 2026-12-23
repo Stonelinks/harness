@@ -99,6 +99,7 @@ const usage = `harness - one command for every agent CLI, at one tier ladder (ea
 
 Tiers: easy, medium, hard, max (old names haiku, sonnet, opus, fable work too). Harnesses: claude, codex, kimi, antigravity (alias: agy).
 The registry is compiled in; $HARNESS_REGISTRY names a file to use instead, and tiers --refresh caches the published one.
+$HARNESS_TIER_<HARNESS>_<TIER>="model [effort]" overrides one tier, e.g. HARNESS_TIER_CODEX_HARD="<model> high"; Kimi takes an effort alone.
 
 Agents: $HARNESS_AGENTS names a JSON file, {"agents": [{"id": "name", "acp": ["command", "arg"]}]}, of other programs
 that serve ACP on their standard streams, such as a bot. An agent takes a prompt wherever a harness does (run,
@@ -263,6 +264,9 @@ func tierTable(reg *harness.Registry) (string, error) {
 			if alias := h.Tiers[t].AliasOf; alias != "" {
 				cell += " (=" + alias + ")"
 			}
+			if res.Override != "" {
+				cell += " (override)"
+			}
 			row = append(row, cell)
 		}
 		rows = append(rows, row)
@@ -320,7 +324,8 @@ func cmdResolve(args []string, stdout io.Writer) error {
 		Command  string  `json:"command"`
 		Registry *string `json:"registry"`
 		Source   string  `json:"source"`
-	}{res.Harness, orNull(res.Tier), orNull(res.Model), orNull(res.Effort), command, orNull(src.Revision), src.Origin})
+		Override *string `json:"override"`
+	}{res.Harness, orNull(res.Tier), orNull(res.Model), orNull(res.Effort), command, orNull(src.Revision), src.Origin, orNull(res.Override)})
 }
 
 // execFlags are the options shared by run, delegate and resume, parsed in one

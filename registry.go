@@ -31,6 +31,10 @@ const (
 	// AgentsEnv names a JSON file, {"agents": [...]}, whose agents are added
 	// to whichever registry Load returns.
 	AgentsEnv = "HARNESS_AGENTS"
+	// TierEnvPrefix starts the variables that override one tier of one harness,
+	// HARNESS_TIER_<HARNESS>_<TIER>="model [effort]" (a fixed-model harness takes
+	// the effort alone), applied by Load and Refresh.
+	TierEnvPrefix = "HARNESS_TIER_"
 )
 
 // Tiers is the ladder, lowest first.
@@ -74,6 +78,8 @@ type Tier struct {
 	Model   string `json:"model,omitempty"`
 	Effort  string `json:"effort,omitempty"`
 	AliasOf string `json:"alias_of,omitempty"`
+	// Override is the environment variable that set this tier, if any.
+	Override string `json:"-"`
 }
 
 // Source says where a loaded registry came from.
@@ -174,12 +180,19 @@ func Embedded() *Registry {
 
 // Load returns the registry from, in order: opts.File (or $HARNESS_REGISTRY),
 // the cache a Refresh wrote, or the embedded copy, with the agents of
-// $HARNESS_AGENTS added. It never uses the network.
+// $HARNESS_AGENTS added and the tiers of $HARNESS_TIER_* overridden. It never
+// uses the network.
 func Load(opts LoadOptions) (*Registry, Source, error) {
 	r, src, err := load(opts)
+	if err == nil {
+		err = r.overrideTiers()
+	}
+	if err != nil {
+		return nil, Source{}, err
+	}
 	file := os.Getenv(AgentsEnv)
-	if err != nil || file == "" {
-		return r, src, err
+	if file == "" {
+		return r, src, nil
 	}
 	data, err := os.ReadFile(file) //nolint:gosec // the agents file the caller named
 	if err != nil {
@@ -305,7 +318,51 @@ func Refresh(ctx context.Context, opts LoadOptions) (*Registry, Source, error) {
 	if err := os.WriteFile(cache, out, 0o600); err != nil {
 		return nil, Source{}, err
 	}
+	if err := r.overrideTiers(); err != nil {
+		return nil, Source{}, err
+	}
 	return r, Source{Origin: "cache", Path: cache, Revision: rev, FetchedAt: now}, nil
+}
+
+// overrideTiers replaces each tier a HARNESS_TIER_<HARNESS>_<TIER> variable
+// names, and fails on a malformed value or a variable that names no tier.
+func (r *Registry) overrideTiers() error {
+	known := map[string]bool{}
+	for i := range r.Harnesses {
+		h := &r.Harnesses[i]
+		for _, tier := range Tiers {
+			name := TierEnvPrefix + strings.ToUpper(h.ID+"_"+tier)
+			known[name] = true
+			value := os.Getenv(name)
+			f := strings.Fields(value)
+			var t Tier
+			switch {
+			case len(f) == 0:
+				continue
+			case h.FixedModel != "" && len(f) == 1:
+				t.Effort = f[0]
+			case h.FixedModel != "":
+				return fmt.Errorf("%s: %s has a fixed model; give an effort alone", name, h.ID)
+			case len(f) > 2:
+				return fmt.Errorf("%s: want \"model [effort]\", got %q", name, value)
+			case h.ID == Antigravity && len(f) == 2:
+				return fmt.Errorf("%s: antigravity takes no effort; pick a model id that carries it", name)
+			default:
+				t.Model = f[0]
+				if len(f) == 2 {
+					t.Effort = f[1]
+				}
+			}
+			t.Override = name
+			h.Tiers[tier] = t
+		}
+	}
+	for _, kv := range os.Environ() {
+		if name, value, _ := strings.Cut(kv, "="); strings.HasPrefix(name, TierEnvPrefix) && strings.TrimSpace(value) != "" && !known[name] {
+			return fmt.Errorf("%s: no such harness tier; set %s<HARNESS>_<TIER> for a harness (%s) and a tier (%s)", name, TierEnvPrefix, strings.Join(r.IDs(), ", "), strings.Join(Tiers, ", "))
+		}
+	}
+	return nil
 }
 
 func short(sha string) string {

@@ -19,6 +19,15 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 )
 
+// A tier override in the developer's environment would change the tiers the tests expect.
+func init() {
+	for _, kv := range os.Environ() {
+		if name, _, _ := strings.Cut(kv, "="); strings.HasPrefix(name, harness.TierEnvPrefix) {
+			_ = os.Unsetenv(name)
+		}
+	}
+}
+
 // fakeHome points HOME at a temp dir holding a Kimi config, and empties PATH
 // so no real CLI is found.
 func fakeHome(t *testing.T) string {

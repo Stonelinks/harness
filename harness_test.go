@@ -19,6 +19,15 @@ import (
 	"github.com/creack/pty"
 )
 
+// A tier override in the developer's environment would change the tiers the tests expect.
+func init() {
+	for _, kv := range os.Environ() {
+		if name, _, _ := strings.Cut(kv, "="); strings.HasPrefix(name, TierEnvPrefix) {
+			_ = os.Unsetenv(name)
+		}
+	}
+}
+
 // fakeHome points HOME at a temp dir holding a Kimi config, and empties PATH
 // so no real CLI is found.
 func fakeHome(t *testing.T) string {
@@ -80,12 +89,12 @@ func TestResolve(t *testing.T) {
 		want         Resolution
 		errPart      string
 	}{
-		{"claude", "easy", Resolution{"claude", "easy", "claude-haiku-5-5", ""}, ""},
-		{"claude", "fable", Resolution{"claude", "max", "claude-fable-5-2", ""}, ""},
-		{"codex", "opus", Resolution{"codex", "hard", "gpt-6.3-astra", "high"}, ""},
-		{"codex", "gpt-6-luna", Resolution{"codex", "", "gpt-6-luna", ""}, ""},
-		{"kimi", "medium", Resolution{"kimi", "medium", "", "low"}, ""},
-		{"agy", "max", Resolution{"antigravity", "max", "gemini-4-neon-xhigh", ""}, ""},
+		{"claude", "easy", Resolution{"claude", "easy", "claude-haiku-5-5", "", ""}, ""},
+		{"claude", "fable", Resolution{"claude", "max", "claude-fable-5-2", "", ""}, ""},
+		{"codex", "opus", Resolution{"codex", "hard", "gpt-6.3-astra", "high", ""}, ""},
+		{"codex", "gpt-6-luna", Resolution{"codex", "", "gpt-6-luna", "", ""}, ""},
+		{"kimi", "medium", Resolution{"kimi", "medium", "", "low", ""}, ""},
+		{"agy", "max", Resolution{"antigravity", "max", "gemini-4-neon-xhigh", "", ""}, ""},
 		{"claude", "gpt-6-luna", Resolution{}, "is not a tier"},
 		{"nope", "easy", Resolution{}, "unknown harness"},
 	}
@@ -577,5 +586,85 @@ func TestAgents(t *testing.T) {
 		if _, _, err := Load(LoadOptions{CacheDir: t.TempDir()}); err == nil {
 			t.Errorf("Load accepted %s", bad)
 		}
+	}
+}
+
+func TestTierOverride(t *testing.T) {
+	fakeHome(t)
+	t.Setenv("HARNESS_TIER_CODEX_HARD", "gpt-next xhigh")
+	t.Setenv("HARNESS_TIER_CLAUDE_EASY", "claude-next")
+	t.Setenv("HARNESS_TIER_KIMI_EASY", "max")
+	t.Setenv("HARNESS_TIER_KIMI_HARD", "low")
+	opts := LoadOptions{CacheDir: t.TempDir()}
+	reg, _, err := Load(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolve := func(h, pin string) Resolution {
+		t.Helper()
+		res, err := reg.Resolve(h, pin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	if got, want := resolve("codex", "hard"), (Resolution{"codex", "hard", "gpt-next", "xhigh", "HARNESS_TIER_CODEX_HARD"}); got != want {
+		t.Errorf("codex hard = %+v, want %+v", got, want)
+	}
+	if got := resolve("claude", "easy"); got.Model != "claude-next" || got.Effort != "" || got.Override != "HARNESS_TIER_CLAUDE_EASY" {
+		t.Errorf("claude easy = %+v", got)
+	}
+	if got, want := resolve("kimi", "medium"), (Resolution{"kimi", "medium", "", "max", "HARNESS_TIER_KIMI_EASY"}); got != want {
+		t.Errorf("kimi medium (alias of easy) = %+v, want %+v", got, want)
+	}
+	if got := resolve("codex", "easy"); got.Override != "" {
+		t.Errorf("codex easy = %+v, want no override", got)
+	}
+	if res, err := Embedded().Resolve("codex", "hard"); err != nil || res.Model == "gpt-next" {
+		t.Errorf("Embedded() saw the override: %+v %v", res, err)
+	}
+
+	t.Setenv("HARNESS_TIER_KIMI_MEDIUM", "high")
+	if reg, _, err = Load(opts); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := resolve("kimi", "medium"), (Resolution{"kimi", "medium", "", "high", "HARNESS_TIER_KIMI_MEDIUM"}); got != want {
+		t.Errorf("kimi medium = %+v, want %+v", got, want)
+	}
+	if h, err := reg.Harness("kimi"); err != nil || h.Tiers["medium"].AliasOf != "" {
+		t.Errorf("an overridden alias tier keeps its alias: %v", err)
+	}
+
+	for name, value := range map[string]string{
+		"HARNESS_TIER_KIMI_HARD":        "k3 max",
+		"HARNESS_TIER_CODEX_HARD":       "a b c",
+		"HARNESS_TIER_ANTIGRAVITY_EASY": "m low",
+		"HARNESS_TIER_CLAUD_EASY":       "x",
+		"HARNESS_TIER_CODEX_OPUS":       "x",
+		"HARNESS_TIER_AGY_EASY":         "x",
+	} {
+		t.Setenv(name, value)
+		if _, _, err := Load(opts); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("%s=%q: %v", name, value, err)
+		}
+		t.Setenv(name, "")
+	}
+	t.Setenv("HARNESS_TIER_CODEX_HARD", "gpt-next xhigh")
+
+	agents := filepath.Join(t.TempDir(), "agents.json")
+	write(t, agents, `{"agents":[{"id":"bot","acp":["x"]}]}`)
+	t.Setenv(AgentsEnv, agents)
+	t.Setenv("HARNESS_TIER_BOT_EASY", "x")
+	if _, _, err := Load(opts); err == nil || !strings.Contains(err.Error(), "HARNESS_TIER_BOT_EASY") {
+		t.Errorf("an agent tier override: %v", err)
+	}
+	t.Setenv("HARNESS_TIER_BOT_EASY", "")
+
+	t.Setenv("HARNESS_TIER_CODEX_HARD", "   ")
+	if reg, _, err = Load(opts); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolve("codex", "hard"); got.Override != "" {
+		t.Errorf("a blank override applied: %+v", got)
 	}
 }
