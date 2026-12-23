@@ -73,7 +73,10 @@ func TestDelegateWithoutServe(t *testing.T) {
 	t.Setenv(cli.GRPCAddrEnv, l.Addr().String())
 	_ = l.Close()
 	t.Setenv(cli.MemoryOptionalEnv, "1") // the memory gate has its own test
-	home := t.TempDir()                  // a delegation records history and refreshes the skill
+	// Not in init: this package's test binary is the live suite's CLI, and its
+	// MCP servers are passed the bank setting on purpose.
+	t.Setenv(cli.MemoryBankEnv, "")
+	home := t.TempDir() // a delegation records history and refreshes the skill
 	t.Setenv("HOME", home)
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
 

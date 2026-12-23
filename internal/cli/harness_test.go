@@ -19,10 +19,11 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 )
 
-// A tier override in the developer's environment would change the tiers the tests expect.
+// A tier override or a memory bank setting in the developer's
+// environment would change what the tests expect.
 func init() {
 	for _, kv := range os.Environ() {
-		if name, _, _ := strings.Cut(kv, "="); strings.HasPrefix(name, harness.TierEnvPrefix) {
+		if name, _, _ := strings.Cut(kv, "="); strings.HasPrefix(name, harness.TierEnvPrefix) || name == MemoryBankEnv {
 			_ = os.Unsetenv(name)
 		}
 	}
