@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+#MISE description="Build the runtime bundle with bin/runtime from a read-only copy of the module and run it"
+set -euo pipefail
+# Under dist, not /tmp: /tmp may be a small tmpfs and the bundle is over a gigabyte.
+mkdir -p dist
+stage=$(mktemp -d "$PWD/dist/.check-runtime.XXXXXXXX")
+trap 'chmod -R u+w "$stage"; rm -rf "$stage"' EXIT
+# Copy the working tree as Go's module cache holds it: no symlinks, no exec bits, read-only.
+mkdir "$stage/src"
+git ls-files -z --cached --others --exclude-standard | tar --null -T - -cf - | tar -C "$stage/src" -xf -
+find "$stage/src" -type l -delete
+find "$stage/src" -type f -exec chmod 444 {} +
+find "$stage/src" -type d -exec chmod 555 {} +
+before=$(cd "$stage/src" && find . -exec ls -ld {} + | LC_ALL=C sort | cksum)
+out=$stage/out
+bash "$stage/src/bin/runtime" "$out"
+"$out/bin/harness" resolve codex easy >/dev/null
+for cli in claude agy codex; do DISABLE_AUTOUPDATER=1 AGY_CLI_DISABLE_AUTO_UPDATE=1 "$out/bin/$cli" --version; done
+id=$(readlink "$out/bin")
+clis=$(ls "$out/cli")
+bash "$stage/src/bin/runtime" "$out"
+test "$(readlink "$out/bin")" = "$id"
+test "$(ls "$out/cli")" = "$clis"
+test "$(cd "$stage/src" && find . -exec ls -ld {} + | LC_ALL=C sort | cksum)" = "$before"

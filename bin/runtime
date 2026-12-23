@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Build the runtime bundle (the harness CLI, ACP adapters, Kimi, the pinned
+# provider CLIs and the SSH payloads) of this source tree into DIR, installing
+# only Go and Bun. Runs from a read-only module cache copy, so it invokes every
+# script with bash. Re-running is safe: the same revision keeps its DIR/<id>
+# and skips the provider CLIs, though the Go builds and Bun tarballs are redone.
+set -euo pipefail
+if (($# != 1)); then
+    echo "usage: bin/runtime DIR" >&2
+    exit 2
+fi
+out=$(mkdir -p "$1" && cd "$1" && pwd)
+src=$(cd "$(dirname "$0")/.." && pwd)
+# Build in a writable copy on DIR's filesystem: Bun's links need one filesystem.
+work=$(mktemp -d "$out/.src.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+tar -C "$src" --exclude=./.git --exclude=./dist --exclude=./node_modules -cf - . | tar -C "$work" -xf -
+chmod -R u+w "$work"
+cd "$work"
+bash bin/bootstrap install --locked go bun
+HARNESS_BUILD_DIR=$out bash bin/bootstrap exec go bun -- bash scripts/build

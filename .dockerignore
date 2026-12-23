@@ -1,6 +1,7 @@
 **
 !bin/
 !bin/bootstrap
+!bin/runtime
 !bin/harness
 !mise.toml
 !mise.lock

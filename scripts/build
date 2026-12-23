@@ -2,8 +2,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD
-mkdir -p dist
-work=$(mktemp -d "$root/dist/.build.XXXXXXXX")
+# The output directory: dist in this checkout, or the absolute path bin/runtime
+# sets. Not an argument: mise passes its own flags (`mise run build --force`) through.
+dist=${HARNESS_BUILD_DIR:-$root/dist}
+mkdir -p "$dist"
+work=$(mktemp -d "$dist/.build.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 tree="$work/tree"
 host=$(go env GOHOSTOS)-$(go env GOHOSTARCH)
@@ -64,7 +67,7 @@ ln -s "remote/$host/lib" "$tree/lib"
 # bun.lock pins for the adapters, agy at the version and checksum in
 # scripts/agy-sha512 (bump it from Google's manifest,
 # https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/<goos>_<goarch>.json).
-# Each version gets one read-only directory in dist/cli, shared by every build
+# Each version gets one read-only directory in $dist/cli, shared by every build
 # and made only when missing; nothing prunes old ones.
 case "$host" in
     linux-amd64) plat=linux-x64 ;;
@@ -74,14 +77,14 @@ case "$host" in
         exit 1
         ;;
 esac
-mkdir -p dist/cli
+mkdir -p "$dist/cli"
 version() { bun -p "require('./node_modules/$1/package.json').version"; }
 read -r agy_digest _ agy_path < <(grep "  $host  " scripts/agy-sha512)
 agy_version=${agy_path%%-*}
 clis=("claude-$(version "@anthropic-ai/claude-agent-sdk-$plat")-$plat" "codex-$(version @openai/codex)-$plat" "agy-$agy_version-$host")
 for dir in "${clis[@]}"; do
-    [[ -d "dist/cli/$dir" ]] && continue
-    new=$(mktemp -d "$root/dist/cli/.new.XXXXXXXX")
+    [[ -d "$dist/cli/$dir" ]] && continue
+    new=$(mktemp -d "$dist/cli/.new.XXXXXXXX")
     case "$dir" in
         claude-*) install -m 755 "node_modules/@anthropic-ai/claude-agent-sdk-$plat/claude" "$new/" ;;
         codex-*) cp -R "node_modules/@openai/codex-$plat/vendor/"*/. "$new/" ;;
@@ -93,7 +96,7 @@ for dir in "${clis[@]}"; do
             ;;
     esac
     chmod -R a+rX,a-w "$new"
-    mv "$new" "dist/cli/$dir" || [[ -d "dist/cli/$dir" ]]
+    mv "$new" "$dist/cli/$dir" || [[ -d "$dist/cli/$dir" ]]
 done
 ln -s "../../cli/${clis[0]}/claude" "$tree/bin/claude"
 ln -s "../../cli/${clis[1]}/bin/codex" "$tree/bin/codex"
@@ -101,7 +104,7 @@ ln -s "../../cli/${clis[2]}/agy" "$tree/bin/agy"
 
 "$tree/bin/harness" resolve codex easy >/dev/null
 for tool in claude-agent-acp codex-acp kimi; do "$tree/bin/$tool" --version >/dev/null; done
-ln -s ../cli "$work/cli" # so the links resolve before the tree moves into dist
+ln -s ../cli "$work/cli" # so the links resolve before the tree moves into $dist
 for cli in claude codex agy; do
     out=$(AGY_CLI_DISABLE_AUTO_UPDATE=1 DISABLE_AUTOUPDATER=1 "$tree/bin/$cli" --version)
     [[ $cli != agy || $out == *"$agy_version"* ]] || {
@@ -111,14 +114,15 @@ for cli in claude codex agy; do
 done
 
 # Switch only after the whole build passes. Running commands keep their original files.
+# A rebuild of the same sources keeps the existing $dist/<id> and only re-points bin.
 id=$host-$({
     cat "$tree"/remote/*/sha256
     printf '%s\n' "${clis[@]}"
 } | "${sha256[@]}" | cut -d' ' -f1)
-if [[ ! -d "dist/$id" ]]; then
+if [[ ! -d "$dist/$id" ]]; then
     mv "$tree" "$work/$id"
-    mv "$work/$id" dist/ || [[ -d "dist/$id" ]]
+    mv "$work/$id" "$dist/" || [[ -d "$dist/$id" ]]
 fi
 ln -s "$id/bin" "$work/bin"
-mv -f "$work/bin" dist/
-echo "Built $root/dist/bin/harness"
+mv -f "$work/bin" "$dist/"
+echo "Built $dist/bin/harness"

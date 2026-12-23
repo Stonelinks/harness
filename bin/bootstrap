@@ -58,4 +58,6 @@ fi
 "$mise" trust --quiet "$PWD/mise.toml"
 ln -sfn "${mise##*/}" dist/tools/mise
 export PATH="$PWD/dist/tools:$PATH"
+# With arguments, run mise with them (bin/runtime installs only Go and Bun).
+if (($#)); then exec "$mise" "$@"; fi
 exec "$mise" run setup

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #MISE description="Check Bash and POSIX shell scripts and verify task formatting"
 set -euo pipefail
-files=(bin/bootstrap mise-tasks/* env.sh .envrc)
+files=(bin/bootstrap bin/runtime mise-tasks/* env.sh .envrc)
 for script in scripts/*; do
     if grep -Eq '^#!.*(ba)?sh$' <<<"$(head -1 "$script")"; then files+=("$script"); fi
 done
