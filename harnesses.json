@@ -1,5 +1,5 @@
 {
-  "_revision": "d52805c317f7",
+  "_revision": "3b2e32f500ab",
   "harnesses": [
     {
       "id": "claude",
@@ -9,10 +9,10 @@
           "id": "claude-haiku-5-5"
         },
         {
-          "id": "claude-sonnet-5-5"
+          "id": "claude-sonnet-5-6"
         },
         {
-          "id": "claude-opus-5-5"
+          "id": "claude-opus-5-6"
         },
         {
           "id": "claude-fable-5-2"
@@ -23,10 +23,10 @@
           "model": "claude-haiku-5-5"
         },
         "medium": {
-          "model": "claude-sonnet-5-5"
+          "model": "claude-sonnet-5-6"
         },
         "hard": {
-          "model": "claude-opus-5-5"
+          "model": "claude-opus-5-6"
         },
         "max": {
           "model": "claude-fable-5-2"
