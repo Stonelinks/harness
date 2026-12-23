@@ -471,9 +471,44 @@ func TestACPCommand(t *testing.T) {
 		}
 	}
 	argv, env, err := ACPCommand(Codex)
-	if err != nil || !reflect.DeepEqual(argv, []string{filepath.Join(bin, "codex-acp")}) || !reflect.DeepEqual(env, []string{"CODEX_PATH=" + filepath.Join(bin, "codex")}) {
+	if err != nil || !reflect.DeepEqual(argv, []string{filepath.Join(bin, "codex-acp")}) || !reflect.DeepEqual(env, append([]string{"CODEX_PATH=" + filepath.Join(bin, "codex")}, cliEnv...)) {
 		t.Errorf("ACPCommand(codex) = %v, %v, %v", argv, env, err)
 	}
+
+	// A Runtime's CLIs beat PATH, and a Runtime without one is an error.
+	write(t, filepath.Join(bin, "agy"), "#!/bin/sh\n")
+	rt := filepath.Join(t.TempDir(), "bin")
+	for _, name := range []string{"codex-acp", "codex", "agy", "claude"} {
+		write(t, filepath.Join(rt, name), "#!/bin/sh\n")
+	}
+	cli := func(id, want string) {
+		t.Helper()
+		argv, env, err := acpCommand(id, rt)
+		got := ""
+		if err == nil && id == Codex {
+			got = strings.TrimPrefix(env[0], "CODEX_PATH=")
+		} else if err == nil {
+			got = argv[0]
+		}
+		if got != want {
+			t.Errorf("acpCommand(%s, runtime) uses %q (%v), want %q", id, got, err, want)
+		}
+	}
+	cli(Codex, filepath.Join(rt, "codex"))
+	cli(Antigravity, filepath.Join(rt, "agy"))
+	c, err := Command(Resolution{Harness: Claude, Model: "m"}, Options{Prompt: "x", Runtime: rt})
+	if err != nil || c.Argv[0] != filepath.Join(rt, "claude") {
+		t.Errorf("Command(claude, runtime) = %v, %v", c, err)
+	}
+	if err := os.Remove(filepath.Join(rt, "codex")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := acpCommand(Codex, rt); err == nil || !strings.Contains(err.Error(), "HARNESS_PATH_CLIS") {
+		t.Errorf("runtime without codex: %v", err)
+	}
+	t.Setenv("HARNESS_PATH_CLIS", "1")
+	cli(Codex, filepath.Join(bin, "codex"))
+	cli(Antigravity, "agy")
 }
 
 // brokenPipe is an agent that stays silent and whose input is already closed.
@@ -671,7 +706,7 @@ func TestTierOverride(t *testing.T) {
 
 func TestLocalWrapKeepsRuntime(t *testing.T) {
 	rt, pathDir := t.TempDir(), t.TempDir()
-	for _, f := range []string{filepath.Join(rt, "claude-agent-acp"), filepath.Join(pathDir, "claude")} {
+	for _, f := range []string{filepath.Join(rt, "claude-agent-acp"), filepath.Join(rt, "claude"), filepath.Join(pathDir, "claude")} {
 		if err := os.WriteFile(f, nil, 0o755); err != nil { //nolint:gosec // an executable stub
 			t.Fatal(err)
 		}
@@ -690,7 +725,7 @@ func TestLocalWrapKeepsRuntime(t *testing.T) {
 	if want := filepath.Join(resolved, "claude-agent-acp"); seen.Args[0] != want {
 		t.Errorf("argv = %q, want %q", seen.Args, want)
 	}
-	if want := "CLAUDE_CODE_EXECUTABLE=" + filepath.Join(pathDir, "claude"); !slices.Contains(seen.Env, want) {
+	if want := "CLAUDE_CODE_EXECUTABLE=" + filepath.Join(resolved, "claude"); !slices.Contains(seen.Env, want) {
 		t.Errorf("env lacks %s", want)
 	}
 }

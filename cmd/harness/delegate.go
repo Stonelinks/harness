@@ -265,7 +265,7 @@ func installMCP(stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command("agy", "mcp", "add", "harness", "--", self, "mcp") //nolint:gosec // this binary's own path
+	cmd := exec.Command(harness.Binary(harness.Antigravity), "mcp", "add", "harness", "--", self, "mcp") //nolint:gosec // this binary's own path
 	cmd.Stdout, cmd.Stderr = stderr, stderr
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("agy mcp add: %w", err)

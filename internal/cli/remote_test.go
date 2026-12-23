@@ -143,6 +143,9 @@ func TestPrivateBundleAndRuntime(t *testing.T) {
 		if got := harness.ResolveCommand("harness"); got != filepath.Join(wantBin, "harness") {
 			t.Fatalf("ResolveCommand(harness) = %q, want %q", got, filepath.Join(wantBin, "harness"))
 		}
+		if got := harness.Binary(harness.Claude); got != filepath.Join(wantBin, "claude") {
+			t.Fatalf("Binary(claude) = %q, want %q", got, filepath.Join(wantBin, "claude"))
+		}
 		if _, sum, err := sshremote.Build("Linux arm64"); err != nil || sum != "private" {
 			t.Fatalf("sshremote.Build = %q, %v; want private", sum, err)
 		}
@@ -155,13 +158,14 @@ func TestPrivateBundleAndRuntime(t *testing.T) {
 	write(t, filepath.Join(pathCLI, "bin", "harness"), "#!/bin/sh\n")
 	write(t, filepath.Join(pathCLI, "bin", "codex-acp"), "#!/bin/sh\n")
 	write(t, filepath.Join(pathCLI, "bin", "codex"), "#!/bin/sh\n")
+	write(t, filepath.Join(pathCLI, "bin", "claude"), "#!/bin/sh\n")
 	write(t, filepath.Join(pathCLI, "remote", "linux-arm64", "sha256"), "path-cli\n")
 
 	// Private bundle laid out like scripts/build dist/ (with dist/bin -> <id>/bin).
 	dist := filepath.Join(root, "private-dist")
 	release := filepath.Join(dist, "darwin-arm64-priv")
 	privBin := filepath.Join(release, "bin")
-	for _, name := range []string{"harness", "codex-acp", "kimi"} {
+	for _, name := range []string{"harness", "codex-acp", "kimi", "claude"} {
 		write(t, filepath.Join(privBin, name), "#!/bin/sh\n")
 	}
 	write(t, filepath.Join(release, "remote", "linux-arm64", "sha256"), "private\n")

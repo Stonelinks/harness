@@ -116,15 +116,44 @@ func kimiBin() string {
 	return filepath.Join(home, ".kimi-code", "bin", "kimi")
 }
 
-// Binary is the executable a harness runs.
+// cliEnv stops the bundled CLIs from replacing themselves; it is harmless for
+// a user's own copies.
+var cliEnv = []string{"DISABLE_AUTOUPDATER=1", "AGY_CLI_DISABLE_AUTO_UPDATE=1"}
+
+// pathCLIs reports the HARNESS_PATH_CLIS=1 opt-out: run claude, codex and agy
+// from PATH even when a bundle or Runtime has its own copies.
+func pathCLIs() bool { return os.Getenv("HARNESS_PATH_CLIS") == "1" }
+
+// Binary is the executable a harness runs: the bundled copy when there is one,
+// otherwise the CLI on PATH.
 func Binary(harnessID string) string {
+	name := harnessID
 	switch harnessID {
 	case Antigravity:
-		return "agy"
+		name = "agy"
 	case Kimi:
 		return kimiBin()
 	}
-	return harnessID
+	if pathCLIs() {
+		return name
+	}
+	return ResolveCommand(name)
+}
+
+// binary is Binary, but an explicit runtime must hold the executable.
+func binary(harnessID, runtime string) (string, error) {
+	if runtime == "" || (pathCLIs() && harnessID != Kimi) {
+		return Binary(harnessID), nil
+	}
+	name := harnessID
+	if harnessID == Antigravity {
+		name = "agy"
+	}
+	bin, err := resolveInRuntime(runtime, name)
+	if err != nil && harnessID != Kimi {
+		err = fmt.Errorf("%w (set HARNESS_PATH_CLIS=1 to use the one on PATH)", err)
+	}
+	return bin, err
 }
 
 // Installed reports whether the harness's CLI is on this machine.
@@ -181,7 +210,11 @@ func build(res Resolution, opts Options, tui, dry bool) (*Cmd, error) {
 	}
 	model, effort, prompt := res.Model, res.Effort, opts.Prompt
 	extra := opts.extra(res.Harness, tui)
-	c := &Cmd{Env: os.Environ(), Dir: opts.Dir}
+	c := &Cmd{Env: append(os.Environ(), cliEnv...), Dir: opts.Dir}
+	bin, err := binary(res.Harness, opts.Runtime)
+	if err != nil {
+		return nil, err
+	}
 	var argv []string
 	withPrompt := func() {
 		if prompt != "" || !tui {
@@ -190,7 +223,7 @@ func build(res Resolution, opts Options, tui, dry bool) (*Cmd, error) {
 	}
 	switch res.Harness {
 	case Claude:
-		argv = []string{"claude"}
+		argv = []string{bin}
 		if !tui {
 			argv = append(argv, "-p")
 		}
@@ -234,7 +267,7 @@ func build(res Resolution, opts Options, tui, dry bool) (*Cmd, error) {
 			}
 		}
 	case Codex:
-		argv = []string{"codex"}
+		argv = []string{bin}
 		if !tui {
 			argv = append(argv, "exec", "--skip-git-repo-check")
 		}
@@ -268,7 +301,7 @@ func build(res Resolution, opts Options, tui, dry bool) (*Cmd, error) {
 			return nil, errors.New("antigravity takes per-run MCP servers only over ACP")
 		}
 		c.safeAgy = !tui && !opts.Yolo && !opts.Probe
-		argv = []string{"agy", "--model", model}
+		argv = []string{bin, "--model", model}
 		settings := map[string]any{} // for this session only, never saved
 		if opts.Probe {
 			settings["permissions"] = map[string]any{"allow": []string{"command(printf *)"}}
@@ -298,14 +331,7 @@ func build(res Resolution, opts Options, tui, dry bool) (*Cmd, error) {
 			// not seen. Trust is for this run only; nothing is remembered.
 			c.Env = append(c.Env, kimiTrustEnv)
 		}
-		kimi := kimiBin()
-		if opts.Runtime != "" {
-			var err error
-			if kimi, err = resolveInRuntime(opts.Runtime, "kimi"); err != nil {
-				return nil, err
-			}
-		}
-		argv = append([]string{kimi}, extra...)
+		argv = append([]string{bin}, extra...)
 		if tui && prompt != "" {
 			prompt = strings.ReplaceAll(prompt, "\r\n", "\n")
 			if controlChars.MatchString(prompt) {

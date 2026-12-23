@@ -29,7 +29,7 @@ type Local struct {
 	Argv    []string // replaces the harness's own ACP command
 	Env     []string // nil means this process's environment
 	Dir     string   // the child's working directory; empty means the current one
-	Runtime string   // optional harness build dir (dist, dist/<id>, or dist/bin) for bundled adapters and Kimi
+	Runtime string   // optional harness build dir (dist, dist/<id>, or dist/bin) for bundled adapters, Kimi and the provider CLIs
 	// Wrap, when set, sees the command harness resolved (Path, Args, Dir and a
 	// complete Env including the adapter's variables) before it starts, and may
 	// change it: prefix it with a sandbox, add variables, set SysProcAttr or
@@ -62,17 +62,12 @@ func ACPCommand(harnessID string) (argv, env []string, err error) {
 func acpCommand(harnessID, runtime string) (argv, env []string, err error) {
 	id := CanonicalID(harnessID)
 	switch id {
-	case Antigravity:
-		return []string{"agy", "acp"}, nil, nil
-	case Kimi:
-		if runtime != "" {
-			bin, err := resolveInRuntime(runtime, "kimi")
-			if err != nil {
-				return nil, nil, fmt.Errorf("%s: %w", id, err)
-			}
-			return []string{bin, "acp"}, nil, nil
+	case Antigravity, Kimi:
+		bin, err := binary(id, runtime)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%s: %w", id, err)
 		}
-		return []string{kimiBin(), "acp"}, nil, nil
+		return []string{bin, "acp"}, cliEnv, nil
 	}
 	adapter, ok := acpAdapters[id]
 	if !ok {
@@ -94,11 +89,14 @@ func acpCommand(harnessID, runtime string) (argv, env []string, err error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s: missing ACP adapter %s: %w", id, adapter.bin, err)
 	}
-	cli, err := exec.LookPath(Binary(id))
+	cli, err := binary(id, runtime)
 	if err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", id, err)
+	}
+	if cli, err = exec.LookPath(cli); err != nil {
 		return nil, nil, fmt.Errorf("%s: %w", id, ErrNotInstalled)
 	}
-	return []string{bin}, []string{adapter.cliEnv + "=" + cli}, nil
+	return []string{bin}, append([]string{adapter.cliEnv + "=" + cli}, cliEnv...), nil
 }
 
 // Connect implements Transport. Closing the connection ends and reaps the agent.

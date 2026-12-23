@@ -72,9 +72,9 @@ const usage = `harness - one command for every agent CLI, at one tier ladder (ea
   harness mcp install                            save those tools in Antigravity's own configuration: its CLI takes
                                                  MCP servers for a single run only over ACP
   harness setup [--harness h,..] [--no-login]    make this machine ready to run the harnesses, as remote setup does there:
-                                                 install each missing CLI with its vendor's installer, open the sign-in of
-                                                 each CLI that needs one, then run harness check. Repeats only what is
-                                                 missing. --no-login stops after installing
+                                                 use the CLIs built with harness, install any the build lacks with its
+                                                 vendor's installer, open the sign-in of each CLI that needs one, then run
+                                                 harness check. Repeats only what is missing. --no-login stops after installing
   harness remote list                            every machine set up from here: its daemon, and each CLI's version and sign-in
   harness remote setup <ssh-destination> [--harness h,..] [--no-login] [--use-home] [-- ssh flags]
                                                  make another machine ready to run the harnesses: upload harness, install each

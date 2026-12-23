@@ -13,7 +13,7 @@ for shell in bash zsh; do
             for tool in bun go protoc sqlc shellcheck hadolint shfmt golangci-lint govulncheck; do
                 test "$(command -v "$tool")" = "$(mise which "$tool")"
             done
-            for tool in harness kimi claude-agent-acp codex-acp; do
+            for tool in harness kimi claude-agent-acp codex-acp claude codex agy; do
                 test "$(command -v "$tool")" = "$PWD/dist/bin/$tool"
             done'
 done

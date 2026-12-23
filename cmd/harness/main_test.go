@@ -158,6 +158,7 @@ func TestProjectManifestRejections(t *testing.T) {
 
 func TestTiersAndResolve(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PATH", t.TempDir()) // the command shows the bare CLI name when none is installed
 	t.Setenv(harness.RegistryEnv, "")
 	var out, errOut bytes.Buffer
 	if err := run([]string{"tiers"}, &out, &errOut); err != nil {
