@@ -246,6 +246,10 @@ type ACPRequest struct {
 	RequestPermission func(context.Context, acp.RequestPermissionRequest) acp.RequestPermissionOutcome
 	// OnUpdate, when set, sees each of the session's updates as it arrives.
 	OnUpdate func(acp.SessionUpdate)
+	// Meta, ClientCapabilities and PermissionMode: see ACPSessionOptions.
+	Meta               map[string]any
+	ClientCapabilities map[string]any
+	PermissionMode     string
 }
 
 // ACPReply is what one ACP turn produced.
@@ -287,6 +291,7 @@ func driveACPTurn(ctx context.Context, req ACPRequest, observer ACPObserver) (AC
 	opts := ACPSessionOptions{
 		Via: req.Via, Harness: req.Harness, Dir: req.Dir, Model: req.Model, Effort: req.Effort,
 		MCP: req.MCP, Chrome: req.Chrome, ResumeID: req.ResumeID, OnUpdate: req.OnUpdate, OnRawUpdate: observer.Update,
+		Meta: req.Meta, ClientCapabilities: req.ClientCapabilities, PermissionMode: req.PermissionMode,
 	}
 	if req.RequestPermission != nil {
 		opts.RequestPermission = req.RequestPermission

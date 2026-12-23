@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -408,3 +409,218 @@ func TestACPPublicPackageDependencies(t *testing.T) {
 		}
 	}
 }
+
+func TestACPSessionMetaWire(t *testing.T) {
+	original := func() map[string]any {
+		return map[string]any{"claudeCode": map[string]any{
+			"options":            map[string]any{"allowedTools": []any{"Read"}, "extraArgs": map[string]any{"x": "1"}},
+			"emitRawSDKMessages": true,
+		}, "other": 1}
+	}
+	for _, resume := range []bool{false, true} {
+		t.Run(fmt.Sprintf("resume=%v", resume), func(t *testing.T) {
+			meta := original()
+			opts := harness.ACPSessionOptions{Harness: harness.Claude, Chrome: true, Meta: meta, Via: scripted(t, func(p peer) {
+				p.respond(p.read("initialize"), `{}`)
+				method := "session/new"
+				if resume {
+					method = "session/resume"
+				}
+				f := p.read(method)
+				var params struct {
+					Meta map[string]any `json:"_meta"`
+				}
+				if err := json.Unmarshal(f.Params, &params); err != nil {
+					t.Fatal(err)
+				}
+				want := map[string]any{"claudeCode": map[string]any{
+					"options":            map[string]any{"allowedTools": []any{"Read"}, "extraArgs": map[string]any{"x": "1", "chrome": nil}},
+					"emitRawSDKMessages": true,
+				}, "other": float64(1)}
+				if !reflect.DeepEqual(params.Meta, want) {
+					t.Errorf("_meta = %#v", params.Meta)
+				}
+				p.respond(f, `{"sessionId":"s","configOptions":[`+modeOption+`]}`)
+				p.respond(p.read("session/set_config_option"), `{}`)
+			})}
+			if resume {
+				opts.ResumeID = "s"
+			}
+			s, err := harness.OpenACPSession(t.Context(), opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = s.Close()
+			if !reflect.DeepEqual(meta, original()) {
+				t.Errorf("caller's Meta changed: %#v", meta)
+			}
+		})
+	}
+	_, err := harness.OpenACPSession(t.Context(), harness.ACPSessionOptions{Harness: harness.Claude, Chrome: true,
+		Meta: map[string]any{"claudeCode": "oops"}, Via: refuseConnect{t}})
+	if err == nil || !strings.Contains(err.Error(), `Meta["claudeCode"]`) {
+		t.Errorf("bad Meta = %v", err)
+	}
+}
+
+type refuseConnect struct{ t *testing.T }
+
+func (r refuseConnect) Connect(context.Context, string) (io.ReadWriteCloser, error) {
+	r.t.Error("connected")
+	return nil, errors.New("connected")
+}
+
+func TestACPSessionClientCapabilities(t *testing.T) {
+	for _, c := range []struct {
+		caps map[string]any
+		want string
+	}{
+		{nil, `{}`},
+		{map[string]any{"session": map[string]any{"notices": map[string]any{}}}, `{"session":{"notices":{}}}`},
+	} {
+		s, err := harness.OpenACPSession(t.Context(), harness.ACPSessionOptions{ClientCapabilities: c.caps, Via: scripted(t, func(p peer) {
+			f := p.read("initialize")
+			var params struct {
+				Caps json.RawMessage `json:"clientCapabilities"`
+			}
+			if err := json.Unmarshal(f.Params, &params); err != nil || string(params.Caps) != c.want {
+				t.Errorf("clientCapabilities = %s, %v; want %s", params.Caps, err, c.want)
+			}
+			p.respond(f, `{}`)
+			p.respond(p.read("session/new"), `{"sessionId":"s"}`)
+		})})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = s.Close()
+	}
+}
+
+// configured opens a session whose open result is configOptions and returns
+// each set_config_option the peer receives as "configId=value".
+func configured(t *testing.T, opts harness.ACPSessionOptions, configOptions string) (*harness.ACPSession, <-chan string, error) {
+	t.Helper()
+	sets := make(chan string, 8)
+	opts.Via = scripted(t, func(p peer) {
+		p.respond(p.read("initialize"), `{}`)
+		p.respond(p.read("session/new"), `{"sessionId":"s","configOptions":`+configOptions+`}`)
+		for {
+			var f packet
+			if p.in.Decode(&f) != nil {
+				return
+			}
+			var params struct{ ConfigID, Value string }
+			_ = json.Unmarshal(f.Params, &params)
+			sets <- params.ConfigID + "=" + params.Value
+			p.respond(f, `{}`)
+		}
+	})
+	s, err := harness.OpenACPSession(t.Context(), opts)
+	return s, sets, err
+}
+
+const modeOption = `{"type":"select","id":"p","name":"Mode","category":"mode","currentValue":"x","options":[]}`
+
+func TestACPSessionPermissionMode(t *testing.T) {
+	for _, c := range []struct {
+		harness, mode, want string
+	}{
+		{harness.Claude, "", "p=default"},
+		{harness.Claude, "bypassPermissions", "p=bypassPermissions"},
+		{harness.Codex, "agent-full-access", "p=agent-full-access"},
+	} {
+		s, sets, err := configured(t, harness.ACPSessionOptions{Harness: c.harness, PermissionMode: c.mode}, `[`+modeOption+`]`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = s.Close()
+		if got := <-sets; got != c.want {
+			t.Errorf("%s %q: set %s, want %s", c.harness, c.mode, got, c.want)
+		}
+	}
+	if _, _, err := configured(t, harness.ACPSessionOptions{Harness: "fixture", PermissionMode: "x"}, `[]`); err == nil || !strings.Contains(err.Error(), "offers no mode option") {
+		t.Errorf("mode without an option = %v", err)
+	}
+}
+
+func TestACPSessionSetOptions(t *testing.T) {
+	s, sets, err := configured(t, harness.ACPSessionOptions{Harness: "fixture"},
+		`[`+modeOption+`,{"type":"select","id":"m","name":"Model","category":"model","currentValue":"m1","options":[]}]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		set  func() error
+		want string
+	}{
+		{func() error { return s.SetModel(t.Context(), "m2") }, "m=m2"},
+		{func() error { return s.SetMode(t.Context(), "plan") }, "p=plan"},
+		{func() error { return s.SetConfigOption(t.Context(), "fast", "on") }, "fast=on"},
+	} {
+		if err := c.set(); err != nil {
+			t.Fatal(err)
+		}
+		if got := <-sets; got != c.want {
+			t.Errorf("set %s, want %s", got, c.want)
+		}
+	}
+	_ = s.Close()
+	for _, err := range []error{s.SetModel(t.Context(), "m3"), s.SetMode(t.Context(), "x"), s.SetConfigOption(t.Context(), "a", "b")} {
+		if !errors.Is(err, wire.ErrClosed) {
+			t.Errorf("set after Close = %v", err)
+		}
+	}
+	s, _, err = configured(t, harness.ACPSessionOptions{Harness: "fixture"}, `[]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	if err := s.SetModel(t.Context(), "m2"); err == nil || !strings.Contains(err.Error(), "offers no model option") {
+		t.Errorf("SetModel without an option = %v", err)
+	}
+}
+
+func TestACPSessionNotifications(t *testing.T) {
+	const sdk = `{"sessionId":"s","message":{"type":"x"}}`
+	var seen []string
+	s, err := harness.OpenACPSession(t.Context(), harness.ACPSessionOptions{
+		Via: scripted(t, func(p peer) {
+			p.handshake(false)
+			f := p.read("session/prompt")
+			p.send(`{"method":"_claude/sdkMessage","params":%s}`, sdk)
+			p.update("s", "hi")
+			p.respond(f, `{"stopReason":"end_turn"}`)
+			p.read("session/prompt")
+			p.send(`{"method":"_x/fail","params":{}}`)
+			if _, err := p.in.Token(); !errors.Is(err, io.EOF) {
+				t.Errorf("session survived a failed notification: %v", err)
+			}
+		}),
+		OnNotification: func(method string, params json.RawMessage) error {
+			seen = append(seen, method+" "+string(params))
+			if method == "_x/fail" {
+				return errFailed
+			}
+			return nil
+		},
+		OnRawUpdate: func(json.RawMessage) error {
+			seen = append(seen, "update")
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	if _, err := s.Prompt(t.Context(), "first"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Prompt(t.Context(), "second"); !errors.Is(err, errFailed) {
+		t.Errorf("prompt after a failed notification = %v", err)
+	}
+	if want := []string{"_claude/sdkMessage " + sdk, "update", "_x/fail {}"}; !slices.Equal(seen, want) {
+		t.Errorf("notifications = %q", seen)
+	}
+}
+
+var errFailed = errors.New("failed")

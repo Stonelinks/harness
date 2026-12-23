@@ -1,10 +1,12 @@
 package harness
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -24,6 +26,16 @@ type ACPSessionOptions struct {
 	MCP      map[string]Server
 	Chrome   bool // enables Claude in Chrome for this invocation only
 	ResumeID string
+	// Meta is merged into the _meta of session/new and session/resume. Nested
+	// objects harness also writes to (Chrome) must be map[string]any; harness's
+	// own leaves win. Not modified. Paths in it are read where the agent runs.
+	Meta map[string]any
+	// ClientCapabilities is sent in initialize; nil sends {}.
+	ClientCapabilities map[string]any
+	// PermissionMode is the value for the provider's mode config option.
+	// Empty keeps harness's default: "default" for Claude, the provider's own
+	// mode elsewhere.
+	PermissionMode string
 
 	// Callbacks run in wire order. They may send Cancel, but must not wait
 	// for another reply or close the session from inside a callback.
@@ -34,6 +46,9 @@ type ACPSessionOptions struct {
 	// RequestPermission chooses an outcome for a tool call. Nil denies it.
 	// The context ends with the session.
 	RequestPermission func(context.Context, acp.RequestPermissionRequest) acp.RequestPermissionOutcome
+	// OnNotification sees each notification other than session/update, such
+	// as provider extensions, unfiltered by session. An error ends the session.
+	OnNotification func(method string, params json.RawMessage) error
 }
 
 // ACPTurn includes the assistant text received before a reply or failure.
@@ -85,6 +100,16 @@ func openACPSession(ctx context.Context, opts ACPSessionOptions, observer *ACPOb
 	if opts.Chrome && (opts.Harness != Claude || remote) {
 		return nil, errors.New("chrome is only supported for local Claude sessions")
 	}
+	meta := maps.Clone(opts.Meta)
+	if opts.Chrome {
+		if meta, err = setMeta(meta, nil, "claudeCode", "options", "extraArgs", "chrome"); err != nil {
+			return nil, err
+		}
+	}
+	params := map[string]any{"cwd": opts.Dir, "mcpServers": acpServers(opts.MCP)}
+	if len(meta) > 0 {
+		params["_meta"] = meta
+	}
 	if opts.Via == nil {
 		opts.Via = Local{Dir: opts.Dir}
 	}
@@ -109,17 +134,13 @@ func openACPSession(ctx context.Context, opts ACPSessionOptions, observer *ACPOb
 
 	conn := wire.NewConn(rw)
 	go func() { _ = conn.Serve(rw, wire.MaxLine, s.update, s.request) }()
-	s.InitializeResult, err = conn.Initialize(ctx, "harness", nil)
+	s.InitializeResult, err = conn.Initialize(ctx, "harness", opts.ClientCapabilities)
 	if err == nil {
 		var initialized acp.InitializeResponse
 		err = json.Unmarshal(s.InitializeResult, &initialized)
 	}
 	if err != nil {
 		return nil, s.callError("initialize", err)
-	}
-	params := map[string]any{"cwd": opts.Dir, "mcpServers": acpServers(opts.MCP)}
-	if opts.Chrome {
-		params["_meta"] = map[string]any{"claudeCode": map[string]any{"options": map[string]any{"extraArgs": map[string]any{"chrome": nil}}}}
 	}
 	session, raw, err := conn.Open(ctx, params, opts.ResumeID)
 	if err != nil {
@@ -147,31 +168,80 @@ func openACPSession(ctx context.Context, opts ACPSessionOptions, observer *ACPOb
 }
 
 func (s *ACPSession) configure() error {
+	for _, c := range []struct {
+		category acp.SessionConfigOptionCategory
+		value    string
+	}{
+		{acp.SessionConfigOptionCategoryMode, cmp.Or(s.opts.PermissionMode, acpModes[s.opts.Harness])},
+		{acp.SessionConfigOptionCategoryModel, s.opts.Model},
+		{acp.SessionConfigOptionCategoryThoughtLevel, s.opts.Effort},
+	} {
+		if c.value == "" {
+			continue
+		}
+		if err := s.setCategory(s.ctx, c.category, c.value); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// setCategory sets the select config option of category, as reported at open.
+func (s *ACPSession) setCategory(ctx context.Context, category acp.SessionConfigOptionCategory, value string) error {
 	var opened acp.NewSessionResponse
 	if err := json.Unmarshal(s.OpenResult, &opened); err != nil {
 		return err
 	}
-	want := map[acp.SessionConfigOptionCategory]string{
-		acp.SessionConfigOptionCategoryMode:         acpModes[s.opts.Harness],
-		acp.SessionConfigOptionCategoryModel:        s.opts.Model,
-		acp.SessionConfigOptionCategoryThoughtLevel: s.opts.Effort,
-	}
 	for _, o := range opened.ConfigOptions {
-		if o.Select == nil || o.Select.Category == nil || want[*o.Select.Category] == "" {
-			continue
-		}
-		value := want[*o.Select.Category]
-		delete(want, *o.Select.Category)
-		if err := s.session.SetConfigOption(s.ctx, string(o.Select.Id), value); err != nil {
-			return s.callError("session/set_config_option", err)
+		if o.Select != nil && o.Select.Category != nil && *o.Select.Category == category {
+			return s.callError("session/set_config_option", s.session.SetConfigOption(ctx, string(o.Select.Id), value))
 		}
 	}
-	for category, value := range want {
-		if value != "" {
-			return fmt.Errorf("%s offers no %s option over ACP, so %q cannot be set", s.opts.Harness, category, value)
-		}
+	return fmt.Errorf("%s offers no %s option over ACP, so %q cannot be set", s.opts.Harness, category, value)
+}
+
+// SetModel sets the session's model config option, as Model does at open.
+func (s *ACPSession) SetModel(ctx context.Context, model string) error {
+	if err := context.Cause(s.ctx); err != nil {
+		return err
 	}
-	return nil
+	return s.setCategory(ctx, acp.SessionConfigOptionCategoryModel, model)
+}
+
+// SetMode sets the session's mode config option, as PermissionMode does at open.
+func (s *ACPSession) SetMode(ctx context.Context, mode string) error {
+	if err := context.Cause(s.ctx); err != nil {
+		return err
+	}
+	return s.setCategory(ctx, acp.SessionConfigOptionCategoryMode, mode)
+}
+
+// SetConfigOption sets one config option by the ID the provider reported.
+func (s *ACPSession) SetConfigOption(ctx context.Context, id, value string) error {
+	if err := context.Cause(s.ctx); err != nil {
+		return err
+	}
+	return s.callError("session/set_config_option", s.session.SetConfigOption(ctx, id, value))
+}
+
+// setMeta returns m with value at key and then rest, cloning each map on the
+// path so the caller's maps are never written.
+func setMeta(m map[string]any, value any, key string, rest ...string) (map[string]any, error) {
+	m = maps.Clone(m)
+	if m == nil {
+		m = map[string]any{}
+	}
+	if len(rest) == 0 {
+		m[key] = value
+		return m, nil
+	}
+	child, ok := m[key].(map[string]any)
+	if !ok && m[key] != nil {
+		return nil, fmt.Errorf("the value of Meta[%q] must be a map[string]any", key)
+	}
+	child, err := setMeta(child, value, rest[0], rest[1:]...)
+	m[key] = child
+	return m, err
 }
 
 func (s *ACPSession) callError(method string, err error) error {
@@ -280,13 +350,20 @@ func (s *ACPSession) Cancel() error {
 func (s *ACPSession) Close() error {
 	err := s.close()
 	s.mu.Lock() // release callbacks after the last in-flight handler
-	s.opts.OnUpdate, s.opts.OnRawUpdate, s.opts.RequestPermission, s.observer = nil, nil, nil, nil
+	s.opts.OnUpdate, s.opts.OnRawUpdate, s.opts.RequestPermission, s.opts.OnNotification, s.observer = nil, nil, nil, nil, nil
 	s.mu.Unlock()
 	return err
 }
 
 func (s *ACPSession) update(method string, raw json.RawMessage) {
 	if method != acp.ClientMethodSessionUpdate {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.ctx.Err() == nil && s.opts.OnNotification != nil {
+			if err := s.opts.OnNotification(method, raw); err != nil {
+				s.cancel(err)
+			}
+		}
 		return
 	}
 	var envelope struct {

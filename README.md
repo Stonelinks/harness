@@ -144,6 +144,8 @@ To pin a build, pass its Git commit hash in place of `main`. Go records the reso
 
 Use `OpenACPSession` when a conversation spans multiple turns. The context passed to it controls the session lifetime. Keep the returned session for follow-up prompts, or pass its `ID` as `ResumeID` in a later call using the same provider and working directory. Set `Chrome` on `ACPRequest` or `ACPSessionOptions` to enable Chrome for a local Claude session. The zero value leaves the provider's default unchanged.
 
+`ACPSessionOptions` (and, except `OnNotification`, `ACPRequest`) pass provider options through. `Meta` is merged into the `_meta` of `session/new` and `session/resume`: for Claude, `claudeCode.options` takes `tools`, `allowedTools`, `disallowedTools`, `settings` (including shell-command hooks) and `extraArgs`, and `claudeCode.emitRawSDKMessages` streams SDK messages; set the model with `Model` and the mode with `PermissionMode`, not inside `Meta`. `ClientCapabilities` is sent in `initialize` (Codex sends notices for `{"session": {"notices": {}}}`). `PermissionMode` picks the mode, for example `bypassPermissions` for Claude (which has no `dontAsk` over ACP: use `default` with `allowedTools` for what may run unasked) or `agent-full-access` for Codex. `OnNotification` receives notifications other than `session/update`, such as `_claude/sdkMessage`. After opening, `SetModel`, `SetMode` and `SetConfigOption` change the session's config options. Paths in `Meta` are read on the machine that runs the agent.
+
 ```go
 session, err := harness.OpenACPSession(ctx, harness.ACPSessionOptions{
     Harness: choice.Harness, Model: choice.Model, Effort: choice.Effort, Dir: workdir,
