@@ -13,7 +13,7 @@ bin/bootstrap
 bin/harness tiers
 ```
 
-Bootstrap verifies a pinned mise executable, installs the locked development tools and builds the CLI, ACP adapters and SSH payloads. Install and sign in to the providers you use. Run `source env.sh` to use the checkout’s commands in your shell, or add its absolute `dist/bin` path to your shell profile.
+Bootstrap verifies a pinned mise executable, installs the locked development tools and builds the CLI, ACP adapters and SSH payloads. Install and sign in to the providers you use. Run `source env.sh` to use the checkout’s commands in your shell, or add its absolute `dist/bin` path to your shell profile. To use `harness` from anywhere, run `dist/tools/mise run install`: it builds the checkout and links `~/.local/bin/harness` to `dist/bin/harness`, so the link keeps following rebuilds and `harness update`.
 
 ### Updating
 

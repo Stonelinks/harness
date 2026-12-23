@@ -55,3 +55,8 @@ description = "Build the CLI, ACP adapters and SSH payloads from this checkout"
 sources = ["*.go", "acp/**/*.go", "cmd/**/*.go", "internal/**/*", "harness/**/*.go", "go.mod", "go.sum", "harnesses.json", "package.json", "bun.lock", "scripts/build", "scripts/adapter", "scripts/bun-sha512", "mise.toml", "mise.lock"]
 outputs = ["dist/bin/harness", "dist/bin/bun-run", "dist/bin/claude-agent-acp", "dist/bin/codex-acp", "dist/bin/kimi"]
 run = "bash scripts/build"
+
+[tasks.install]
+description = "Link the built CLI into ~/.local/bin so it follows rebuilds and updates"
+depends = ["build"]
+run = 'mkdir -p ~/.local/bin && ln -sfn "$MISE_PROJECT_ROOT/dist/bin/harness" ~/.local/bin/harness'
