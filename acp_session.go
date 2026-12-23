@@ -36,6 +36,13 @@ type ACPSessionOptions struct {
 	// Empty keeps harness's default: "default" for Claude, the provider's own
 	// mode elsewhere.
 	PermissionMode string
+	// SystemPrompt is given to the agent with its own instructions, appended
+	// unless SystemPromptReplace. Replace takes effect where the provider can
+	// replace its system prompt (Claude); elsewhere the text is appended, or,
+	// for a provider with no system prompt over ACP, placed before the first
+	// prompt of a new session. Resuming sends it again where the provider takes it.
+	SystemPrompt        string
+	SystemPromptReplace bool
 
 	// Callbacks run in wire order. They may send Cancel, but must not wait
 	// for another reply or close the session from inside a callback.
@@ -73,6 +80,7 @@ type ACPSession struct {
 	mu       sync.Mutex // serializes callbacks, binding the ID and turn boundaries
 	session  *wire.Session
 	text     *strings.Builder // nil between prompts
+	preamble string           // the system prompt, until a first prompt carries it
 }
 
 // OpenACPSession starts or resumes a session. ctx owns its lifetime. Call
@@ -142,6 +150,11 @@ func openACPSession(ctx context.Context, opts ACPSessionOptions, observer *ACPOb
 	if err != nil {
 		return nil, s.callError("initialize", err)
 	}
+	if opts.SystemPrompt != "" {
+		if err := s.systemPrompt(params); err != nil {
+			return nil, err
+		}
+	}
 	session, raw, err := conn.Open(ctx, params, opts.ResumeID)
 	if err != nil {
 		method := "session/new"
@@ -165,6 +178,52 @@ func openACPSession(ctx context.Context, opts ACPSessionOptions, observer *ACPOb
 		return nil, err
 	}
 	return s, nil
+}
+
+// systemPrompt delivers opts.SystemPrompt the way the agent's initialize reply
+// says it takes one: the standard session parameter, Antigravity's _meta key,
+// or else in front of the first prompt of a new session.
+func (s *ACPSession) systemPrompt(params map[string]any) error {
+	var caps struct {
+		AgentCapabilities struct {
+			SessionCapabilities struct {
+				SystemPrompt *struct {
+					Mode struct {
+						Override *struct{} `json:"override"`
+					} `json:"mode"`
+				} `json:"systemPrompt"`
+			} `json:"sessionCapabilities"`
+			Meta struct {
+				Antigravity struct {
+					SystemPrompt struct {
+						Append bool `json:"append"`
+					} `json:"systemPrompt"`
+				} `json:"antigravity"`
+			} `json:"_meta"`
+		} `json:"agentCapabilities"`
+	}
+	if err := json.Unmarshal(s.InitializeResult, &caps); err != nil {
+		return err
+	}
+	text := s.opts.SystemPrompt
+	if sp := caps.AgentCapabilities.SessionCapabilities.SystemPrompt; sp != nil {
+		mode := "append"
+		if s.opts.SystemPromptReplace && sp.Mode.Override != nil {
+			mode = "override"
+		}
+		params["systemPrompt"] = map[string]any{"mode": mode, "content": []map[string]string{{"type": "text", "text": text}}}
+		return nil
+	}
+	if caps.AgentCapabilities.Meta.Antigravity.SystemPrompt.Append {
+		meta, _ := params["_meta"].(map[string]any)
+		meta, err := setMeta(meta, text, "antigravity", "systemPrompt", "append")
+		params["_meta"] = meta
+		return err
+	}
+	if s.opts.ResumeID == "" {
+		s.preamble = text
+	}
+	return nil
 }
 
 func (s *ACPSession) configure() error {
@@ -294,6 +353,10 @@ func (s *ACPSession) Prompt(ctx context.Context, text string) (ACPTurn, error) {
 		}
 	}
 	s.text = &buf
+	preamble := s.preamble
+	if preamble != "" {
+		text = preamble + "\n\n" + text
+	}
 	s.mu.Unlock()
 
 	raw, err := s.session.Prompt(ctx, text)
@@ -301,6 +364,9 @@ func (s *ACPSession) Prompt(ctx context.Context, text string) (ACPTurn, error) {
 		s.cancel(context.Cause(ctx))
 	}
 	s.mu.Lock()
+	if err == nil {
+		s.preamble = "" // a rejected turn keeps it for the retry
+	}
 	s.text = nil
 	turn := ACPTurn{Text: buf.String(), Raw: raw}
 	s.mu.Unlock()

@@ -250,6 +250,9 @@ type ACPRequest struct {
 	Meta               map[string]any
 	ClientCapabilities map[string]any
 	PermissionMode     string
+	// SystemPrompt and SystemPromptReplace: see ACPSessionOptions.
+	SystemPrompt        string
+	SystemPromptReplace bool
 }
 
 // ACPReply is what one ACP turn produced.
@@ -292,6 +295,7 @@ func driveACPTurn(ctx context.Context, req ACPRequest, observer ACPObserver) (AC
 		Via: req.Via, Harness: req.Harness, Dir: req.Dir, Model: req.Model, Effort: req.Effort,
 		MCP: req.MCP, Chrome: req.Chrome, ResumeID: req.ResumeID, OnUpdate: req.OnUpdate, OnRawUpdate: observer.Update,
 		Meta: req.Meta, ClientCapabilities: req.ClientCapabilities, PermissionMode: req.PermissionMode,
+		SystemPrompt: req.SystemPrompt, SystemPromptReplace: req.SystemPromptReplace,
 	}
 	if req.RequestPermission != nil {
 		opts.RequestPermission = req.RequestPermission

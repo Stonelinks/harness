@@ -146,6 +146,8 @@ Use `OpenACPSession` when a conversation spans multiple turns. The context passe
 
 `ACPSessionOptions` (and, except `OnNotification`, `ACPRequest`) pass provider options through. `Meta` is merged into the `_meta` of `session/new` and `session/resume`: for Claude, `claudeCode.options` takes `tools`, `allowedTools`, `disallowedTools`, `settings` (including shell-command hooks) and `extraArgs`, and `claudeCode.emitRawSDKMessages` streams SDK messages; set the model with `Model` and the mode with `PermissionMode`, not inside `Meta`. `ClientCapabilities` is sent in `initialize` (Codex sends notices for `{"session": {"notices": {}}}`). `PermissionMode` picks the mode, for example `bypassPermissions` for Claude (which has no `dontAsk` over ACP: use `default` with `allowedTools` for what may run unasked) or `agent-full-access` for Codex. `OnNotification` receives notifications other than `session/update`, such as `_claude/sdkMessage`. After opening, `SetModel`, `SetMode` and `SetConfigOption` change the session's config options. Paths in `Meta` are read on the machine that runs the agent.
 
+`SystemPrompt` gives the agent instructions alongside its own, and `SystemPromptReplace` asks to replace them. Claude and Codex take it in the session request (Codex can only append, so it appends), Antigravity in its own `_meta`, and an agent with no system prompt over ACP, such as Kimi, gets the text before the first prompt of a new session. A resumed session receives it again where the provider takes one; Kimi keeps the first prompt in its history.
+
 ```go
 session, err := harness.OpenACPSession(ctx, harness.ACPSessionOptions{
     Harness: choice.Harness, Model: choice.Model, Effort: choice.Effort, Dir: workdir,

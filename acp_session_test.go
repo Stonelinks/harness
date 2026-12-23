@@ -624,3 +624,101 @@ func TestACPSessionNotifications(t *testing.T) {
 }
 
 var errFailed = errors.New("failed")
+
+func TestACPSystemPrompt(t *testing.T) {
+	const appendPrompt = `{"content":[{"text":"be brief","type":"text"}],"mode":"append"}`
+	for _, c := range []struct {
+		name, init string
+		replace    bool
+		meta       map[string]any
+		param      string // the systemPrompt param; empty means absent
+		wantMeta   string // the _meta param; empty means absent
+		rejectOnce bool   // answer the first prompt with an RPC error
+		empty      bool   // send no system prompt
+		prompts    []string
+	}{
+		{name: "append only", init: `{"sessionCapabilities":{"systemPrompt":{}}}`, replace: true, param: appendPrompt},
+		{name: "override", init: `{"sessionCapabilities":{"systemPrompt":{"mode":{"override":{}}}}}`, replace: true,
+			param: `{"content":[{"text":"be brief","type":"text"}],"mode":"override"}`},
+		{name: "override not asked", init: `{"sessionCapabilities":{"systemPrompt":{"mode":{"override":{}}}}}`, param: appendPrompt},
+		{name: "antigravity", init: `{"_meta":{"antigravity":{"systemPrompt":{"append":true}}}}`, meta: map[string]any{"antigravity": map[string]any{"tier": "x"}},
+			wantMeta: `{"antigravity":{"systemPrompt":{"append":"be brief"},"tier":"x"}}`},
+		{name: "none", init: `{}`, prompts: []string{"be brief\n\nfirst", "second"}},
+		{name: "none rejected", init: `{}`, rejectOnce: true, prompts: []string{"be brief\n\nfirst", "be brief\n\nsecond"}},
+		{name: "empty", init: `{"sessionCapabilities":{"systemPrompt":{"mode":{"override":{}}}}}`, replace: true, empty: true},
+	} {
+		for _, resume := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/resume=%v", c.name, resume), func(t *testing.T) {
+				want := c.prompts
+				if want == nil || resume {
+					want = []string{"first", "second"}
+				}
+				var got []string
+				opts := harness.ACPSessionOptions{SystemPrompt: "be brief", SystemPromptReplace: c.replace, Meta: c.meta, Via: scripted(t, func(p peer) {
+					p.respond(p.read("initialize"), `{"agentCapabilities":`+c.init+`}`)
+					method := "session/new"
+					if resume {
+						method = "session/resume"
+					}
+					f := p.read(method)
+					var params struct {
+						SystemPrompt json.RawMessage `json:"systemPrompt"`
+						Meta         json.RawMessage `json:"_meta"`
+					}
+					if err := json.Unmarshal(f.Params, &params); err != nil || string(params.SystemPrompt) != c.param || string(params.Meta) != c.wantMeta {
+						t.Errorf("%s params = %s, %v", method, f.Params, err)
+					}
+					p.respond(f, `{"sessionId":"s"}`)
+					for i := range 2 {
+						f := p.read("session/prompt")
+						var prompt struct {
+							Prompt []struct{ Text string } `json:"prompt"`
+						}
+						_ = json.Unmarshal(f.Params, &prompt)
+						got = append(got, prompt.Prompt[0].Text)
+						if i == 0 && c.rejectOnce {
+							p.send(`{"id":%s,"error":{"code":-32001,"message":"busy"}}`, f.ID)
+							continue
+						}
+						p.respond(f, `{"stopReason":"end_turn"}`)
+					}
+				})}
+				if resume {
+					opts.ResumeID = "s"
+				}
+				if c.empty {
+					opts.SystemPrompt = ""
+				}
+				s, err := harness.OpenACPSession(t.Context(), opts)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = s.Close() }()
+				if _, err := s.Prompt(t.Context(), "first"); (err != nil) != c.rejectOnce {
+					t.Fatal(err)
+				}
+				if _, err := s.Prompt(t.Context(), "second"); err != nil {
+					t.Fatal(err)
+				}
+				if !slices.Equal(got, want) {
+					t.Errorf("prompts = %q, want %q", got, want)
+				}
+			})
+		}
+	}
+}
+
+func TestACPPromptSystemPrompt(t *testing.T) {
+	_, err := harness.ACPPrompt(t.Context(), harness.ACPRequest{Prompt: "hi", SystemPrompt: "be brief", Via: scripted(t, func(p peer) {
+		p.respond(p.read("initialize"), `{"agentCapabilities":{"sessionCapabilities":{"systemPrompt":{}}}}`)
+		f := p.read("session/new")
+		if !strings.Contains(string(f.Params), `"systemPrompt":{"content":[{"text":"be brief","type":"text"}],"mode":"append"}`) {
+			t.Errorf("session/new params = %s", f.Params)
+		}
+		p.respond(f, `{"sessionId":"s"}`)
+		p.respond(p.read("session/prompt"), `{"stopReason":"end_turn"}`)
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
