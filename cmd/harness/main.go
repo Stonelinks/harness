@@ -38,6 +38,7 @@ const usage = `harness - one command for every agent CLI, at one tier ladder (ea
                                                  run the native CLI locally or over SSH with the flags saved by remote setup.
                                                  Relative directories start at the current directory locally or the remote home.
                                                  harness: default a random installed one; tier: default hard;
+                                                 a prompt needs run or a harness, tier or model before it;
                                                  no prompt (or --tui) opens the CLI's own TUI, a prompt runs it one-shot;
                                                  yolo by default: every permission prompt and sandbox skipped (each CLI's
                                                  own bypass flag); --safe keeps them (--yolo still accepted, a no-op).
@@ -151,6 +152,9 @@ func main() {
 	}
 }
 
+// commands are the verbs run dispatches, for the unknown-command message.
+var commands = []string{"run", "update", "history", "resume", "tiers", "resolve", "check", "serve", "delegate", "remote", "setup", "skill", "mcp", "help"}
+
 func run(args []string, stdout, stderr io.Writer) error {
 	if len(args) > 0 {
 		switch args[0] {
@@ -193,25 +197,34 @@ func run(args []string, stdout, stderr io.Writer) error {
 		case "setup":
 			return cmdSetup(args[1:], stderr)
 		case "skill":
+			if len(args) != 1 {
+				return usageErr("usage: harness skill")
+			}
 			return cmdSkill(stdout)
 		case "mcp":
 			if len(args) == 2 && args[1] == "install" {
 				return installMCP(stderr)
 			}
+			if _, pos, err := parseArgs(args[1:], []string{"--safe", "--no-delegate"}, nil); err != nil || len(pos) != 0 {
+				return usageErr("usage: harness mcp install\n       harness mcp [--safe] [--no-delegate]   (the stdio MCP server agent CLIs start)")
+			}
 			return cmdMCP(args[1:], os.Stdin, stdout)
 		case "run":
-			args = args[1:]
+			return cmdRun(args[1:], true, stdout, stderr)
 		}
 	}
 	// Anything else is a run: `harness` alone opens a random harness's TUI at hard.
-	return cmdRun(args, stdout, stderr)
+	return cmdRun(args, false, stdout, stderr)
 }
 
 func cmdTiers(args []string, stdout io.Writer) error {
 	var reg *harness.Registry
 	var src harness.Source
-	var err error
-	if slices.Contains(args, "--refresh") {
+	flags, pos, err := parseArgs(args, []string{"--refresh"}, nil)
+	if err != nil || len(pos) != 0 {
+		return usageErr("usage: harness tiers [--refresh]")
+	}
+	if _, ok := flags["--refresh"]; ok {
 		reg, src, err = harness.Refresh(context.Background(), harness.LoadOptions{})
 	} else {
 		reg, src, err = harness.Load(harness.LoadOptions{})
@@ -441,10 +454,23 @@ func resolveLocalDir(dir string) (string, error) {
 	return abs, nil
 }
 
-func cmdRun(args []string, stdout, stderr io.Writer) error {
+// cmdRun runs a harness. Without the run keyword (explicit false), a lone
+// positional that is no harness, tier or model is a mistyped command, not a prompt.
+func cmdRun(args []string, explicit bool, stdout, stderr io.Writer) error {
 	f, err := parseExecFlags(args)
 	if err != nil {
 		return err
+	}
+	if !explicit && f.continueID == "" && len(f.rest) == 1 {
+		reg, _, err := harness.Load(harness.LoadOptions{})
+		if err != nil {
+			return err
+		}
+		if t, err := parsePositionals(reg, f.rest); err == nil && t.prompt != "" {
+			return usageErr("unknown command %q: a prompt needs run or a harness first, e.g. harness run %q\n"+
+				"commands: %s\nharnesses: %s\ntiers: %s\nharness --help for more",
+				t.prompt, t.prompt, strings.Join(commands, ", "), strings.Join(reg.IDs(), ", "), strings.Join(harness.Tiers, ", "))
+		}
 	}
 	if f.chrome && f.on != "" {
 		return usageErr("chrome is only supported for local Claude sessions")
@@ -587,29 +613,35 @@ func agentTurn(m cli.Manifest, session *pb.Session, res harness.Resolution, dir,
 	return nil
 }
 
-// listFlag returns the comma-separated values of --name, or nil.
-func listFlag(args []string, name string) ([]string, error) {
-	i := slices.Index(args, name)
-	if i < 0 {
-		return nil, nil
-	}
-	if i+1 >= len(args) {
-		return nil, usageErr("%s needs a value", name)
-	}
-	return strings.Split(args[i+1], ","), nil
-}
+const checkUsage = `usage: harness check [--harness h,..] [--tier t,..]
+       harness check --tools --manifest <file> [--harness h,..] [--tier t]`
 
 func cmdCheck(args []string, stdout, stderr io.Writer) error {
-	onlyH, err := listFlag(args, "--harness")
+	flags, pos, err := parseArgs(args, []string{"--tools"}, []string{"--harness", "--tier", "--manifest"})
+	if err != nil {
+		return err
+	}
+	_, tools := flags["--tools"]
+	_, manifest := flags["--manifest"]
+	if tools && !manifest {
+		return usageErr("check --tools needs --manifest <file>: a JSON file naming the MCP servers (and skills) every harness should reach")
+	}
+	if len(pos) != 0 || manifest != tools {
+		return usageErr(checkUsage)
+	}
+	onlyH, err := listValue(flags, "--harness")
 	if err != nil {
 		return err
 	}
 	for i, h := range onlyH {
 		onlyH[i] = harness.CanonicalID(h)
 	}
-	onlyT, err := listFlag(args, "--tier")
+	onlyT, err := listValue(flags, "--tier")
 	if err != nil {
 		return err
+	}
+	if tools && len(onlyT) > 1 {
+		return usageErr("check --tools takes one tier")
 	}
 	for i, t := range onlyT {
 		tier, ok := harness.CanonicalTier(t)
@@ -627,8 +659,8 @@ func cmdCheck(args []string, stdout, stderr io.Writer) error {
 			return err
 		}
 	}
-	if slices.Contains(args, "--tools") {
-		return cmdCheckTools(args, reg, src, onlyH, onlyT, stdout, stderr)
+	if tools {
+		return cmdCheckTools(flags["--manifest"], reg, src, onlyH, onlyT, stdout, stderr)
 	}
 
 	sayln(stdout, src)
@@ -696,19 +728,12 @@ func cmdCheck(args []string, stdout, stderr io.Writer) error {
 	return nil
 }
 
-func cmdCheckTools(args []string, reg *harness.Registry, src harness.Source, onlyH, onlyT []string, stdout, stderr io.Writer) error {
+func cmdCheckTools(manifestPath string, reg *harness.Registry, src harness.Source, onlyH, onlyT []string, stdout, stderr io.Writer) error {
 	tier := "medium"
 	if len(onlyT) > 0 {
 		tier = onlyT[0]
 	}
-	paths, err := listFlag(args, "--manifest")
-	if err != nil {
-		return err
-	}
-	if paths == nil {
-		return usageErr("check --tools needs --manifest <file>: a JSON file naming the MCP servers (and skills) every harness should reach")
-	}
-	manifest, err := cli.LoadManifest(strings.Join(paths, ","))
+	manifest, err := cli.LoadManifest(manifestPath)
 	if err != nil {
 		return err
 	}

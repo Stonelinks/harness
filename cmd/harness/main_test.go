@@ -66,6 +66,49 @@ func TestExecutionFlags(t *testing.T) {
 	}
 }
 
+// TestStrictArgs: a mistyped command or flag is a usage error that starts nothing.
+func TestStrictArgs(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(harness.RegistryEnv, "")
+	t.Setenv("PATH", t.TempDir()) // no provider CLI could start
+	for _, args := range [][]string{
+		{"install"}, {"sakjaskjdas;ldjas"}, {"--safe", "install"}, {"fix it"}, {"--on", "box", "hi"},
+		{"tiers", "--refersh"}, {"tiers", "x"}, {"skill", "x"}, {"mcp", "instal"}, {"mcp", "--bogus"},
+		{"check", "--tier", "hard", "--bogus"}, {"check", "--manifest", "m.json"}, {"check", "--harness"}, {"check", "--harness", "claude,,codex"},
+		{"check", "--tier", "easy", "--tier", "hard"}, {"check", "--tools", "--manifest", "m.json", "--tier", "easy,hard"}, {"check", "extra"},
+		{"setup", "--harness", "claude", "--harness", "codex"}, {"setup", "box"},
+		{"remote"}, {"remote", "list", "--", "-v"}, {"remote", "list", "box"}, {"remote", "forget", "box", "--force"}, {"remote", "stop", "box", "--harness", "claude"},
+		{"remote", "status", "box", "--no-login"}, {"remote", "setup", "box", "--harness", "--no-login"}, {"remote", "bogus", "box"},
+		{"history", "--sesion", "x"},
+	} {
+		var e *exit
+		var out bytes.Buffer
+		if err := run(args, &out, &out); !errors.As(err, &e) || e.code != 2 {
+			t.Errorf("run(%q) = %v, want a usage error", args, err)
+		}
+	}
+	var e *exit
+	var out bytes.Buffer
+	if err := run([]string{"install"}, &out, &out); !errors.As(err, &e) || !strings.Contains(e.msg, "harness run \"install\"") {
+		t.Errorf("install: %v", err)
+	}
+	for _, args := range [][]string{{"hi"}, {"easy", "fix the lint"}, {"claude", "hi"}, {"gpt-6-luna", "hi"}} {
+		f, err := parseExecFlags(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tgt, err := parsePositionals(harness.Embedded(), f.rest); err != nil || tgt.prompt == "" {
+			t.Errorf("%q: %+v, %v", args, tgt, err)
+		}
+	}
+	if _, pos, err := parseArgs([]string{"--safe", "--no-delegate"}, []string{"--safe", "--no-delegate"}, nil); err != nil || len(pos) != 0 {
+		t.Errorf("mcp flags: %q, %v", pos, err)
+	}
+	if _, pos, err := parseArgs([]string{"some", "--text with spaces"}, nil, nil); err != nil || len(pos) != 2 {
+		t.Errorf("history query: %q, %v", pos, err)
+	}
+}
+
 func TestChromeRejections(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv(cli.MemoryOptionalEnv, "1")

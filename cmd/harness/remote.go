@@ -17,29 +17,59 @@ import (
 	"github.com/Stonelinks/harness/internal/sshremote"
 )
 
-const remoteUsage = `usage: harness remote list
-       harness remote setup|status|stop|forget <ssh-destination> [--harness h,..] [--no-login] [--use-home] [--force] [-- ssh flags]`
+const remoteUsage = `usage: harness remote list [--harness h,..]
+       harness remote setup <ssh-destination> [--harness h,..] [--no-login] [--use-home] [-- ssh flags]
+       harness remote status <ssh-destination> [--harness h,..] [-- ssh flags]
+       harness remote stop <ssh-destination> [--force] [-- ssh flags]
+       harness remote forget <ssh-destination>`
+
+// remoteFlags are the flags each remote subcommand takes, and whether it takes "-- ssh flags".
+var remoteFlags = map[string]struct {
+	bools, values []string
+	ssh           bool
+}{
+	"list":   {values: []string{"--harness"}},
+	"setup":  {bools: []string{"--no-login", "--use-home"}, values: []string{"--harness"}, ssh: true},
+	"status": {values: []string{"--harness"}, ssh: true},
+	"stop":   {bools: []string{"--force"}, ssh: true},
+	"forget": {},
+}
 
 func cmdRemote(args []string, stderr io.Writer) error {
 	var sshArgs []string
+	hasSSH := false
 	if i := slices.Index(args, "--"); i >= 0 {
-		args, sshArgs = args[:i], args[i+1:]
+		args, sshArgs, hasSSH = args[:i], args[i+1:], true
 	}
-	ids, err := listFlag(args, "--harness")
+	if len(args) == 0 {
+		return usageErr(remoteUsage)
+	}
+	spec, ok := remoteFlags[args[0]]
+	if !ok || (hasSSH && !spec.ssh) {
+		return usageErr(remoteUsage)
+	}
+	flags, pos, err := parseArgs(args[1:], spec.bools, spec.values)
 	if err != nil {
 		return err
 	}
-	if i := slices.Index(args, "--harness"); i >= 0 {
-		args = slices.Delete(args, i, i+2)
+	ids, err := listValue(flags, "--harness")
+	if err != nil {
+		return err
 	}
-	login, useHome, force := !slices.Contains(args, "--no-login"), slices.Contains(args, "--use-home"), slices.Contains(args, "--force")
-	args = slices.DeleteFunc(args, func(a string) bool { return a == "--no-login" || a == "--use-home" || a == "--force" })
-	if len(args) == 1 && args[0] == "list" {
+	_, noLogin := flags["--no-login"]
+	_, useHome := flags["--use-home"]
+	_, force := flags["--force"]
+	login := !noLogin
+	if args[0] == "list" {
+		if len(pos) != 0 {
+			return usageErr(remoteUsage)
+		}
 		return remoteList(ids)
 	}
-	if len(args) != 2 || !slices.Contains([]string{"setup", "status", "stop", "forget"}, args[0]) {
+	if len(pos) != 1 {
 		return usageErr(remoteUsage)
 	}
+	args = []string{args[0], pos[0]}
 	if err := sshremote.Validate(args[1]); err != nil {
 		return usageErr("%v", err)
 	}
@@ -88,17 +118,19 @@ const setupUsage = `usage: harness setup [--harness h,..] [--no-login]`
 
 // cmdSetup is remote setup for this machine.
 func cmdSetup(args []string, stderr io.Writer) error {
-	ids, err := listFlag(args, "--harness")
+	flags, pos, err := parseArgs(args, []string{"--no-login"}, []string{"--harness"})
 	if err != nil {
 		return err
 	}
-	if i := slices.Index(args, "--harness"); i >= 0 {
-		args = slices.Delete(args, i, i+2)
-	}
-	login := !slices.Contains(args, "--no-login")
-	if args = slices.DeleteFunc(args, func(a string) bool { return a == "--no-login" }); len(args) != 0 {
+	if len(pos) != 0 {
 		return usageErr(setupUsage)
 	}
+	ids, err := listValue(flags, "--harness")
+	if err != nil {
+		return err
+	}
+	_, noLogin := flags["--no-login"]
+	login := !noLogin
 	reg, _, err := harness.Load(harness.LoadOptions{})
 	if err != nil {
 		return err
