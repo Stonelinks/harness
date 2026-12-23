@@ -84,6 +84,34 @@ func cmdRemote(args []string, stderr io.Writer) error {
 	return err
 }
 
+const setupUsage = `usage: harness setup [--harness h,..] [--no-login]`
+
+// cmdSetup is remote setup for this machine.
+func cmdSetup(args []string, stderr io.Writer) error {
+	ids, err := listFlag(args, "--harness")
+	if err != nil {
+		return err
+	}
+	if i := slices.Index(args, "--harness"); i >= 0 {
+		args = slices.Delete(args, i, i+2)
+	}
+	login := !slices.Contains(args, "--no-login")
+	if args = slices.DeleteFunc(args, func(a string) bool { return a == "--no-login" }); len(args) != 0 {
+		return usageErr(setupUsage)
+	}
+	reg, _, err := harness.Load(harness.LoadOptions{})
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	err = cli.Remote{Out: stderr}.Setup(ctx, reg, ids, login)
+	if errors.Is(err, cli.ErrRemoteIncomplete) {
+		return &exit{code: 1, msg: "this machine is not fully set up"}
+	}
+	return err
+}
+
 // remoteList prints every machine set up from here with its current state,
 // asking them all at once.
 func remoteList(ids []string) error {

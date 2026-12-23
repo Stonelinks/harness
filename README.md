@@ -30,12 +30,15 @@ harness tiers
 harness resolve codex hard
 harness --safe codex medium "Explain the tests in this checkout."
 harness --safe --tui claude easy
+harness setup
 harness check --harness codex --tier easy
 harness check --tools --manifest ./tools.json --harness codex
 harness --continue SESSION_ID "Now fix the second finding too."
 harness history "tests"
 harness resume --safe SESSION_ID
 ```
+
+`harness setup` makes this machine ready the way `harness remote setup` does a remote: it installs each missing provider CLI with its vendor's installer, opens each sign-in that is needed and runs `harness check --tier easy`. It repeats only what is missing. Kimi needs `~/.kimi-code/config.toml` with `default_effort`. `--no-login` stops after installing.
 
 Use `--safe` for the provider's normal permission and sandbox settings. The CLI's default run mode enables provider permission bypass and trusts the working directory. Claude's interactive mode can save that trust in its user configuration. The Go API exposes permission controls to its caller.
 

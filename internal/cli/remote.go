@@ -549,7 +549,7 @@ func (r Remote) Status(ctx context.Context, reg *harness.Registry, ids []string)
 	}
 	out, err := r.output(ctx, statusScript(ids))
 	if err != nil {
-		return nil, fmt.Errorf("ssh %s: %w", r.Dest, err)
+		return nil, fmt.Errorf("ssh %s: %w", r.name(), err)
 	}
 	return parseRemoteStatus(out)
 }
@@ -560,6 +560,10 @@ func (r Remote) signIn(ctx context.Context, id string) error {
 	if c.copy == "" {
 		r.sayf("== %s: sign in (%s)\n", id, c.login)
 		return r.ssh(ctx, c.login, os.Stdin, os.Stdout, append([]string{"-t"}, c.loginSSH...)...)
+	}
+	if r.Dest == "" {
+		// The file to copy is the one that is missing or incomplete here.
+		return fmt.Errorf("%s runs on the providers in ~/%s: set it up there, with default_effort, and run setup again", id, c.copy)
 	}
 	file, err := os.Open(filepath.Join(homeDir(), c.copy))
 	if err != nil {
@@ -582,14 +586,16 @@ func (r Remote) Setup(ctx context.Context, reg *harness.Registry, ids []string, 
 	}
 	if r.UseHome {
 		if _, err := r.output(ctx, `touch "$R/use-home"`); err != nil {
-			return fmt.Errorf("ssh %s: %w", r.Dest, err)
+			return fmt.Errorf("ssh %s: %w", r.name(), err)
 		}
 	}
 	if err := r.upload(ctx); err != nil {
 		return err
 	}
-	if err := r.remember(); err != nil {
-		r.sayf("harness: %s is set up but not added to `harness remote list`: %v\n", r.Dest, err)
+	if r.Dest != "" { // this machine is not a remote to list
+		if err := r.remember(); err != nil {
+			r.sayf("harness: %s is set up but not added to `harness remote list`: %v\n", r.Dest, err)
+		}
 	}
 	statuses, err := r.Status(ctx, reg, ids)
 	if err != nil {
@@ -601,7 +607,7 @@ func (r Remote) Setup(ctx context.Context, reg *harness.Registry, ids []string, 
 			r.sayf("== %s: installing\n", s.ID)
 			c := remoteCLIs[s.ID]
 			if c.install == "" {
-				return fmt.Errorf("%s was uploaded with harness but does not run on %s", s.ID, r.Dest)
+				return fmt.Errorf("%s was uploaded with harness but does not run on %s", s.ID, r.name())
 			}
 			// The installers pipe a download into a shell, which hides a failed download.
 			script := `command -v curl >/dev/null || { echo "curl is not installed on this machine; install it and run setup again" >&2; exit 1; }; ` +
@@ -639,7 +645,7 @@ func (r Remote) Setup(ctx context.Context, reg *harness.Registry, ids []string, 
 	if len(ready) > 0 && login {
 		r.sayf("== checking %s\n", strings.Join(ready, ", "))
 		if err := r.ssh(ctx, "harness check --tier easy --harness "+strings.Join(ready, ","), nil, r.Out); err != nil {
-			return fmt.Errorf("harness check on %s: %w", r.Dest, err)
+			return fmt.Errorf("harness check on %s: %w", r.name(), err)
 		}
 	}
 	if len(ready) < len(ids) {

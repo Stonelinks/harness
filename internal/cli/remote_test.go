@@ -1,10 +1,12 @@
 package cli
 
 import (
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/Stonelinks/harness"
@@ -46,6 +48,14 @@ func TestParseRemoteStatus(t *testing.T) {
 func TestRemoteRejectsFlag(t *testing.T) {
 	if _, _, _, err := (Remote{Dest: "-oProxyCommand=x"}).Daemon(t.Context()); err == nil {
 		t.Error("an ssh flag was accepted as a destination")
+	}
+}
+
+func TestLocalSignInNeedsKimiConfig(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	err := (Remote{Out: io.Discard}).signIn(t.Context(), harness.Kimi)
+	if err == nil || !strings.Contains(err.Error(), "~/.kimi-code/config.toml") {
+		t.Errorf("local Kimi sign-in = %v, want the config file to set up", err)
 	}
 }
 
