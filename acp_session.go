@@ -453,7 +453,7 @@ func (s *ACPSession) callError(method string, err error) error {
 	}
 	var rpc *wire.Error
 	if errors.As(err, &rpc) {
-		return &acpMethodError{method, rpc}
+		return &ACPMethodError{Method: method, Err: rpc}
 	}
 	if err != nil {
 		return fmt.Errorf("%s: %w", method, err)
@@ -461,14 +461,18 @@ func (s *ACPSession) callError(method string, err error) error {
 	return nil
 }
 
-// Keep the one-shot API's error text and let applications inspect the RPC code.
-type acpMethodError struct {
-	method string
-	rpc    *wire.Error
+// ACPMethodError is an error the agent answered a request with. Method, such as
+// "session/resume" or "session/set_mode", tells which of the requests behind one
+// call was refused. The text leaves out Err's code and data.
+type ACPMethodError struct {
+	Method string
+	Err    *wire.Error
 }
 
-func (e *acpMethodError) Error() string { return e.method + ": " + e.rpc.Message }
-func (e *acpMethodError) Unwrap() error { return e.rpc }
+func (e *ACPMethodError) Error() string { return e.Method + ": " + e.Err.Message }
+
+// Unwrap returns the agent's *acp.Error.
+func (e *ACPMethodError) Unwrap() error { return e.Err }
 
 // Prompt runs one turn. Cancel can stop it cooperatively and leave the session
 // usable. Canceling the prompt context abandons an in-flight turn and ends the

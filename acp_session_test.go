@@ -860,6 +860,47 @@ func TestACPSessionRequestPermissionRaw(t *testing.T) {
 	}
 }
 
+func TestACPMethodError(t *testing.T) {
+	refuse := func(p peer, method string) {
+		p.send(`{"id":%s,"error":{"code":-32001,"message":"no","data":{"why":1}}}`, p.read(method).ID)
+	}
+	check := func(method string, err error) {
+		t.Helper()
+		var refused *harness.ACPMethodError
+		var rpc *wire.Error
+		if !errors.As(err, &refused) || refused.Method != method || !errors.As(err, &rpc) || string(rpc.Data) != `{"why":1}` || err.Error() != method+": no" {
+			t.Errorf("%s refused = %#v", method, err)
+		}
+	}
+	opening := []string{"initialize", "session/resume", "session/set_mode", "session/set_config_option"}
+	for i, refused := range opening {
+		_, err := harness.OpenACPSession(t.Context(), harness.ACPSessionOptions{ResumeID: "s", PermissionMode: "ask", Model: "m2", Via: scripted(t, func(p peer) {
+			for _, method := range opening[:i] {
+				result := `{}`
+				if method == "session/resume" {
+					result = `{"modes":{"currentModeId":"x","availableModes":[]},"configOptions":[{"type":"select","id":"m","name":"M","category":"model","currentValue":"m1","options":[]}]}`
+				}
+				p.respond(p.read(method), result)
+			}
+			refuse(p, refused)
+		})})
+		check(refused, err)
+	}
+	s, err := harness.OpenACPSession(t.Context(), harness.ACPSessionOptions{Via: scripted(t, func(p peer) {
+		p.handshake(false)
+		refuse(p, "session/prompt")
+		refuse(p, "_session/steering")
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	_, err = s.Prompt(t.Context(), "go")
+	check("session/prompt", err)
+	_, err = s.Steer(t.Context(), "go")
+	check("_session/steering", err)
+}
+
 // brokenConn fails writes once broken, as when an agent has died and its output
 // has not ended yet.
 type brokenConn struct {
