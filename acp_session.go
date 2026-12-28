@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -32,9 +33,9 @@ type ACPSessionOptions struct {
 	Meta map[string]any
 	// ClientCapabilities is sent in initialize; nil sends {}.
 	ClientCapabilities map[string]any
-	// PermissionMode is the value for the provider's mode config option.
-	// Empty keeps harness's default: "default" for Claude, the provider's own
-	// mode elsewhere.
+	// PermissionMode is the value for the provider's mode config option, or
+	// the mode ID for a provider that only takes session/set_mode. Empty keeps
+	// harness's default: "default" for Claude, the provider's own mode elsewhere.
 	PermissionMode string
 	// SystemPrompt is given to the agent with its own instructions, appended
 	// unless SystemPromptReplace. Replace takes effect where the provider can
@@ -66,7 +67,8 @@ type ACPTurn struct {
 }
 
 // ACPSession owns one transport and one provider session. ID, InitializeResult
-// and OpenResult are read-only after OpenACPSession returns.
+// and OpenResult are read-only after OpenACPSession returns. OpenResult is the
+// reply as it came: Mode and Model give the values since.
 type ACPSession struct {
 	ID               string
 	InitializeResult json.RawMessage
@@ -81,6 +83,55 @@ type ACPSession struct {
 	session  *wire.Session
 	text     *strings.Builder // nil between prompts
 	preamble string           // the system prompt, until a first prompt carries it
+	conn     *wire.Conn
+
+	settings  map[acp.SessionConfigOptionCategory]*setting // the map is fixed at open
+	currentMu sync.Mutex                                   // guards each setting's current; callbacks may take it
+}
+
+// setting is a mode, model or effort the agent lets the client choose.
+type setting struct {
+	option  acp.SessionConfigId // empty when only session/set_mode or session/set_model sets it
+	offered []string            // the IDs that method takes
+	current string
+}
+
+// parseSettings reads what an open result offers. A config option takes
+// precedence over the older modes and models fields. What does not decode is not
+// offered: the session still opens, and only setting it fails.
+func parseSettings(raw json.RawMessage) map[acp.SessionConfigOptionCategory]*setting {
+	var opened acp.NewSessionResponse
+	_ = json.Unmarshal(raw, &opened)
+	settings := make(map[acp.SessionConfigOptionCategory]*setting)
+	for _, o := range opened.ConfigOptions {
+		if o.Select != nil && o.Select.Category != nil && settings[*o.Select.Category] == nil {
+			settings[*o.Select.Category] = &setting{option: o.Select.Id, current: string(o.Select.CurrentValue)}
+		}
+	}
+	if m := opened.Modes; m != nil && settings[acp.SessionConfigOptionCategoryMode] == nil {
+		set := &setting{current: string(m.CurrentModeId)}
+		for _, mode := range m.AvailableModes {
+			set.offered = append(set.offered, string(mode.Id))
+		}
+		settings[acp.SessionConfigOptionCategoryMode] = set
+	}
+	// The SDK has no type for models.
+	var legacy struct {
+		Models *struct {
+			CurrentModelID  string `json:"currentModelId"`
+			AvailableModels []struct {
+				ModelID string `json:"modelId"`
+			} `json:"availableModels"`
+		} `json:"models"`
+	}
+	if json.Unmarshal(raw, &legacy) == nil && legacy.Models != nil && settings[acp.SessionConfigOptionCategoryModel] == nil {
+		set := &setting{current: legacy.Models.CurrentModelID}
+		for _, model := range legacy.Models.AvailableModels {
+			set.offered = append(set.offered, model.ModelID)
+		}
+		settings[acp.SessionConfigOptionCategoryModel] = set
+	}
+	return settings
 }
 
 // OpenACPSession starts or resumes a session. ctx owns its lifetime. Call
@@ -149,6 +200,7 @@ func openACPSession(ctx context.Context, opts ACPSessionOptions, observer *ACPOb
 	}()
 
 	conn := wire.NewConn(rw)
+	s.conn = conn
 	go func() { _ = conn.Serve(rw, wire.MaxLine, s.update, s.request) }()
 	s.InitializeResult, err = conn.Initialize(ctx, "harness", opts.ClientCapabilities)
 	if err == nil {
@@ -172,7 +224,7 @@ func openACPSession(ctx context.Context, opts ACPSessionOptions, observer *ACPOb
 		return nil, s.callError(method, err)
 	}
 	s.mu.Lock()
-	s.ID, s.session, s.OpenResult = session.ID, session, raw
+	s.ID, s.session, s.OpenResult, s.settings = session.ID, session, raw, parseSettings(raw)
 	s.mu.Unlock()
 	if observer != nil && observer.Native != nil {
 		if err := observer.Native(s.ID); err != nil {
@@ -253,21 +305,41 @@ func (s *ACPSession) configure() error {
 	return nil
 }
 
-// setCategory sets the select config option of category, as reported at open.
+// setCategory sets the config option of category that was reported at open, or
+// calls the older method when the agent offers the category only through that.
 func (s *ACPSession) setCategory(ctx context.Context, category acp.SessionConfigOptionCategory, value string) error {
-	var opened acp.NewSessionResponse
-	if err := json.Unmarshal(s.OpenResult, &opened); err != nil {
-		return err
+	set := s.settings[category]
+	if set == nil {
+		return fmt.Errorf("%s offers no %s option over ACP, so %q cannot be set", s.opts.Harness, category, value)
 	}
-	for _, o := range opened.ConfigOptions {
-		if o.Select != nil && o.Select.Category != nil && *o.Select.Category == category {
-			return s.callError("session/set_config_option", s.session.SetConfigOption(ctx, string(o.Select.Id), value))
+	if set.option != "" {
+		return s.SetConfigOption(ctx, string(set.option), value)
+	}
+	if len(set.offered) > 0 && !slices.Contains(set.offered, value) {
+		return fmt.Errorf("%s offers no %s %q over ACP, only %s", s.opts.Harness, category, value, strings.Join(set.offered, ", "))
+	}
+	method, call := "session/set_mode", s.session.SetMode
+	if category == acp.SessionConfigOptionCategoryModel {
+		method, call = "session/set_model", s.session.SetModel
+	}
+	// The reply names no value. Record ours before the call, so that an update
+	// the agent sends during or after it wins.
+	s.currentMu.Lock()
+	before := set.current
+	set.current = value
+	s.currentMu.Unlock()
+	err := call(ctx, value)
+	if err != nil {
+		s.currentMu.Lock()
+		if set.current == value {
+			set.current = before
 		}
+		s.currentMu.Unlock()
 	}
-	return fmt.Errorf("%s offers no %s option over ACP, so %q cannot be set", s.opts.Harness, category, value)
+	return s.callError(method, err)
 }
 
-// SetModel sets the session's model config option, as Model does at open.
+// SetModel sets the session's model, as Model does at open.
 func (s *ACPSession) SetModel(ctx context.Context, model string) error {
 	if err := context.Cause(s.ctx); err != nil {
 		return err
@@ -275,7 +347,7 @@ func (s *ACPSession) SetModel(ctx context.Context, model string) error {
 	return s.setCategory(ctx, acp.SessionConfigOptionCategoryModel, model)
 }
 
-// SetMode sets the session's mode config option, as PermissionMode does at open.
+// SetMode sets the session's mode, as PermissionMode does at open.
 func (s *ACPSession) SetMode(ctx context.Context, mode string) error {
 	if err := context.Cause(s.ctx); err != nil {
 		return err
@@ -288,7 +360,51 @@ func (s *ACPSession) SetConfigOption(ctx context.Context, id, value string) erro
 	if err := context.Cause(s.ctx); err != nil {
 		return err
 	}
-	return s.callError("session/set_config_option", s.session.SetConfigOption(ctx, id, value))
+	var raw json.RawMessage
+	err := s.conn.Call(ctx, "session/set_config_option", map[string]string{"sessionId": s.ID, "configId": id, "value": value}, &raw)
+	if err != nil {
+		return s.callError("session/set_config_option", err)
+	}
+	// The reply lists the options as they are now. The value can differ from
+	// the one asked for, such as a model alias.
+	var reply acp.SetSessionConfigOptionResponse
+	_ = json.Unmarshal(raw, &reply)
+	s.currentMu.Lock()
+	defer s.currentMu.Unlock()
+	for _, set := range s.settings {
+		if string(set.option) == id {
+			set.current = value
+		}
+	}
+	s.noteOptions(reply.ConfigOptions)
+	return s.callError("session/set_config_option", nil)
+}
+
+// noteOptions records the values the agent reports. currentMu must be held.
+func (s *ACPSession) noteOptions(options []acp.SessionConfigOption) {
+	for _, o := range options {
+		for _, set := range s.settings {
+			if o.Select != nil && set.option == o.Select.Id {
+				set.current = string(o.Select.CurrentValue)
+			}
+		}
+	}
+}
+
+// Mode returns the session's current mode: the last one the agent reported or
+// accepted. It is empty if the agent offers none.
+func (s *ACPSession) Mode() string { return s.current(acp.SessionConfigOptionCategoryMode) }
+
+// Model returns the session's current model, as Mode does the mode.
+func (s *ACPSession) Model() string { return s.current(acp.SessionConfigOptionCategoryModel) }
+
+func (s *ACPSession) current(category acp.SessionConfigOptionCategory) string {
+	s.currentMu.Lock()
+	defer s.currentMu.Unlock()
+	if set := s.settings[category]; set != nil {
+		return set.current
+	}
+	return ""
 }
 
 // setMeta returns m with value at key and then rest, cloning each map on the
@@ -464,6 +580,14 @@ func (s *ACPSession) update(method string, raw json.RawMessage) {
 	if chunk := n.Update.AgentMessageChunk; s.text != nil && chunk != nil && chunk.Content.Text != nil {
 		s.text.WriteString(chunk.Content.Text.Text)
 	}
+	s.currentMu.Lock()
+	if m, set := n.Update.CurrentModeUpdate, s.settings[acp.SessionConfigOptionCategoryMode]; m != nil && set != nil {
+		set.current = string(m.CurrentModeId)
+	}
+	if c := n.Update.ConfigOptionUpdate; c != nil {
+		s.noteOptions(c.ConfigOptions)
+	}
+	s.currentMu.Unlock()
 	if s.opts.OnUpdate != nil {
 		s.opts.OnUpdate(n.Update)
 	}

@@ -580,6 +580,120 @@ func TestACPSessionSetOptions(t *testing.T) {
 	}
 }
 
+const legacySettings = `"modes":{"currentModeId":"ask","availableModes":[{"id":"ask","name":"Ask"},{"id":"yolo","name":"Yolo"},{"id":"auto","name":"Auto"}]},` +
+	`"models":{"currentModelId":"m1","availableModels":[{"modelId":"m1","name":"One"},{"modelId":"m2","name":"Two"}]}`
+
+func TestACPSessionLegacyModeAndModel(t *testing.T) {
+	expect := func(p peer, method, want string) packet {
+		f := p.read(method)
+		if string(f.Params) != want {
+			p.t.Errorf("%s params = %s, want %s", method, f.Params, want)
+		}
+		return f
+	}
+	for _, resume := range []bool{false, true} {
+		t.Run(fmt.Sprintf("resume=%v", resume), func(t *testing.T) {
+			opts := harness.ACPSessionOptions{Harness: "fixture", PermissionMode: "yolo", Model: "m2", Via: scripted(t, func(p peer) {
+				p.respond(p.read("initialize"), `{}`)
+				method := "session/new"
+				if resume {
+					method = "session/resume"
+				}
+				p.respond(p.read(method), `{"sessionId":"s",`+legacySettings+`}`)
+				p.respond(expect(p, "session/set_mode", `{"modeId":"yolo","sessionId":"s"}`), `{}`)
+				p.respond(expect(p, "session/set_model", `{"modelId":"m2","sessionId":"s"}`), `{}`)
+				// The agent keeps its mode instead of the one asked for.
+				f := p.read("session/set_mode")
+				p.send(`{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"current_mode_update","currentModeId":"yolo"}}}`)
+				p.respond(f, `{}`)
+				f = p.read("session/set_model")
+				p.send(`{"id":%s,"error":{"code":-32602,"message":"quota"}}`, f.ID)
+			})}
+			if resume {
+				opts.ResumeID = "s"
+			}
+			s, err := harness.OpenACPSession(t.Context(), opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = s.Close() }()
+			check := func(mode, model string) {
+				t.Helper()
+				if s.Mode() != mode || s.Model() != model {
+					t.Errorf("current = %q, %q; want %q, %q", s.Mode(), s.Model(), mode, model)
+				}
+			}
+			check("yolo", "m2")
+			if err := s.SetMode(t.Context(), "auto"); err != nil {
+				t.Fatal(err)
+			}
+			check("yolo", "m2")
+			// Neither unknown ID reaches the agent.
+			if err := s.SetMode(t.Context(), "nope"); err == nil || !strings.Contains(err.Error(), `no mode "nope" over ACP, only ask, yolo, auto`) {
+				t.Errorf("unknown mode = %v", err)
+			}
+			if err := s.SetModel(t.Context(), "nope"); err == nil || !strings.Contains(err.Error(), `no model "nope" over ACP, only m1, m2`) {
+				t.Errorf("unknown model = %v", err)
+			}
+			if err := s.SetModel(t.Context(), "m1"); err == nil || err.Error() != "session/set_model: quota" {
+				t.Errorf("refused model = %v", err)
+			}
+			check("yolo", "m2")
+		})
+	}
+}
+
+// An open result whose settings do not decode opens a session without settings.
+func TestACPSessionMalformedSettings(t *testing.T) {
+	s, err := harness.OpenACPSession(t.Context(), harness.ACPSessionOptions{Harness: "fixture", Via: scripted(t, func(p peer) {
+		p.respond(p.read("initialize"), `{}`)
+		p.respond(p.read("session/new"), `{"sessionId":"s","configOptions":3,"modes":"ask","models":{"availableModels":"m1"}}`)
+		p.respond(p.read("session/prompt"), `{"stopReason":"end_turn"}`)
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	if err := s.SetMode(t.Context(), "ask"); err == nil || !strings.Contains(err.Error(), "offers no mode option") {
+		t.Errorf("SetMode = %v", err)
+	}
+	if err := s.SetModel(t.Context(), "m1"); err == nil || !strings.Contains(err.Error(), "offers no model option") {
+		t.Errorf("SetModel = %v", err)
+	}
+	if _, err := s.Prompt(t.Context(), "go"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A config option wins over the older fields, and Mode and Model follow what
+// the agent reports for it.
+func TestACPSessionCurrentOptions(t *testing.T) {
+	option := func(category, value string) string {
+		return fmt.Sprintf(`{"type":"select","id":"o-%s","name":"X","category":%q,"currentValue":%q,"options":[]}`, category, category, value)
+	}
+	s, err := harness.OpenACPSession(t.Context(), harness.ACPSessionOptions{Harness: "fixture", Model: "alias", Via: scripted(t, func(p peer) {
+		p.respond(p.read("initialize"), `{}`)
+		p.respond(p.read("session/new"), `{"sessionId":"s",`+legacySettings+`,"configOptions":[`+option("mode", "a")+`,`+option("model", "b")+`]}`)
+		p.respond(p.read("session/set_config_option"), `{"configOptions":[`+option("mode", "a")+`,`+option("model", "full-name")+`]}`)
+		f := p.read("session/prompt")
+		p.send(`{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"config_option_update","configOptions":[%s]}}}`, option("mode", "plan"))
+		p.respond(f, `{"stopReason":"end_turn"}`)
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	if s.Mode() != "a" || s.Model() != "full-name" {
+		t.Errorf("after open = %q, %q", s.Mode(), s.Model())
+	}
+	if _, err := s.Prompt(t.Context(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	if s.Mode() != "plan" || s.Model() != "full-name" {
+		t.Errorf("after an update = %q, %q", s.Mode(), s.Model())
+	}
+}
+
 func TestACPSessionNotifications(t *testing.T) {
 	const sdk = `{"sessionId":"s","message":{"type":"x"}}`
 	var seen []string
