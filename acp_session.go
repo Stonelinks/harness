@@ -84,6 +84,7 @@ type ACPSession struct {
 	text     *strings.Builder // nil between prompts
 	preamble string           // the system prompt, until a first prompt carries it
 	conn     *wire.Conn
+	done     chan struct{}
 
 	settings  map[acp.SessionConfigOptionCategory]*setting // the map is fixed at open
 	currentMu sync.Mutex                                   // guards each setting's current; callbacks may take it
@@ -182,7 +183,7 @@ func openACPSession(ctx context.Context, opts ACPSessionOptions, observer *ACPOb
 		abort(err)
 		return nil, err
 	}
-	s := &ACPSession{ctx: ctx, cancel: cancel, opts: opts, observer: observer}
+	s := &ACPSession{ctx: ctx, cancel: cancel, opts: opts, observer: observer, done: make(chan struct{})}
 	s.close = sync.OnceValue(func() error {
 		cancel(wire.ErrClosed)
 		if cause := context.Cause(ctx); !errors.Is(cause, wire.ErrClosed) {
@@ -201,7 +202,10 @@ func openACPSession(ctx context.Context, opts ACPSessionOptions, observer *ACPOb
 
 	conn := wire.NewConn(rw)
 	s.conn = conn
-	go func() { _ = conn.Serve(rw, wire.MaxLine, s.update, s.request) }()
+	go func() {
+		defer close(s.done)
+		_ = conn.Serve(rw, wire.MaxLine, s.update, s.request)
+	}()
 	s.InitializeResult, err = conn.Initialize(ctx, "harness", opts.ClientCapabilities)
 	if err == nil {
 		var initialized acp.InitializeResponse
@@ -534,6 +538,14 @@ func (s *ACPSession) Cancel() error {
 	}
 	return s.callError("session/cancel", s.session.Cancel())
 }
+
+// Done is closed when the connection has ended, after the last callback has
+// returned: the agent exited or closed its output, the context was canceled, or
+// Close was called. Until then, an agent that dies between prompts goes
+// unnoticed. A prompt in flight fails for the same reason, at about the same
+// time, so expect either first. Done does not release the agent: call Close, and
+// only then read the exit status (see Local.Wrap).
+func (s *ACPSession) Done() <-chan struct{} { return s.done }
 
 // Close ends the transport and reaps a local child. It is safe to repeat.
 // No session callback will run after it returns.

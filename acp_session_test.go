@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -691,6 +692,72 @@ func TestACPSessionCurrentOptions(t *testing.T) {
 	}
 	if s.Mode() != "plan" || s.Model() != "full-name" {
 		t.Errorf("after an update = %q, %q", s.Mode(), s.Model())
+	}
+}
+
+func TestACPSessionDone(t *testing.T) {
+	// Each end first sends an update whose callback is slow.
+	for _, end := range []string{"agent exits idle", "agent exits in a prompt", "close", "cancel"} {
+		t.Run(end, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			started := make(chan struct{})
+			var returned atomic.Bool
+			s, err := harness.OpenACPSession(ctx, harness.ACPSessionOptions{
+				Via: scripted(t, func(p peer) {
+					p.handshake(false)
+					f := p.read("session/prompt")
+					if end == "agent exits idle" {
+						p.respond(f, `{"stopReason":"end_turn"}`)
+					}
+					p.update("s", "last")
+					if end == "close" || end == "cancel" {
+						_, _ = p.in.Token() // until the client hangs up
+					}
+				}),
+				OnUpdate: func(acp.SessionUpdate) {
+					close(started)
+					time.Sleep(50 * time.Millisecond)
+					returned.Store(true)
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = s.Close() }()
+			select {
+			case <-s.Done():
+				t.Fatal("done while the agent runs")
+			default:
+			}
+			prompted := make(chan error, 1)
+			go func() {
+				_, err := s.Prompt(t.Context(), "go")
+				prompted <- err
+			}()
+			<-started
+			want := wire.ErrClosed
+			switch end {
+			case "agent exits idle":
+				want = nil // the prompt was answered before
+			case "close":
+				_ = s.Close()
+			case "cancel":
+				cancel()
+				want = context.Canceled
+			}
+			select {
+			case <-s.Done():
+			case <-time.After(5 * time.Second):
+				t.Fatal("not done")
+			}
+			if !returned.Load() {
+				t.Error("done before the last callback returned")
+			}
+			if err := <-prompted; !errors.Is(err, want) {
+				t.Errorf("prompt = %v, want %v", err, want)
+			}
+		})
 	}
 }
 
