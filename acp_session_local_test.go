@@ -211,6 +211,55 @@ func TestLocalCloseGrace(t *testing.T) {
 	})
 }
 
+// startHook runs started between the agent's start and the ACP handshake.
+type startHook struct {
+	harness.Local
+	started func()
+}
+
+func (h startHook) Connect(ctx context.Context, id string) (io.ReadWriteCloser, error) {
+	conn, err := h.Local.Connect(ctx, id)
+	if err == nil {
+		h.started()
+	}
+	return conn, err
+}
+
+// The command given to Wrap tells a caller the group ID from the start and,
+// after Close, how the agent exited.
+func TestLocalWrapProcess(t *testing.T) {
+	var cmd *exec.Cmd
+	var stderr bytes.Buffer
+	pgid, dir := 0, t.TempDir()
+	s, err := harness.OpenACPSession(t.Context(), harness.ACPSessionOptions{Harness: "fixture", Dir: dir, Via: startHook{
+		Local: harness.Local{Dir: dir, Argv: []string{os.Args[0], "-test.run=^TestLocalSessionAgent$"}, Stderr: &stderr,
+			Env:  append(os.Environ(), "GORACE=atexit_sleep_ms=0", "HARNESS_TEST_SESSION_AGENT=exit"),
+			Wrap: func(c *exec.Cmd) error { cmd = c; return nil }},
+		started: func() {
+			var err error
+			if pgid, err = syscall.Getpgid(cmd.Process.Pid); err != nil {
+				t.Error(err)
+			}
+		},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	if pid := cmd.Process.Pid; pid != pgid || strconv.Itoa(pid) != s.ID {
+		t.Errorf("pid = %d, group %d, agent says %s", pid, pgid, s.ID)
+	}
+	if _, err := s.Prompt(t.Context(), "go"); !errors.Is(err, acp.ErrClosed) {
+		t.Fatalf("exit during prompt = %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if code := cmd.ProcessState.ExitCode(); code != 7 || !strings.Contains(stderr.String(), "diagnostic") {
+		t.Errorf("exit code = %d, %d bytes of stderr", code, stderr.Len())
+	}
+}
+
 func TestLocalWrapAndStderr(t *testing.T) {
 	t.Setenv("HARNESS_TEST_SESSION_AGENT", "") // only Wrap may select the fixture
 	dir := t.TempDir()

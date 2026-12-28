@@ -36,6 +36,12 @@ type Local struct {
 	// change it: prefix it with a sandbox, add variables, set SysProcAttr or
 	// ExtraFiles. To prefix, set Path and Args together. Leave the stdio unset.
 	// An error is returned from Connect and nothing starts.
+	//
+	// It is this command that starts, so a caller can keep it: once Connect
+	// returns, cmd.Process.Pid is the agent's process group ID, and once the
+	// connection is closed, cmd.ProcessState is its exit status. Reading
+	// ProcessState earlier is a data race, also after a prompt has failed
+	// because the agent exited. Leave Wait and signals to harness.
 	Wrap func(*exec.Cmd) error
 	// Stderr receives the agent's standard error; nil discards it. Writes come
 	// from one goroutine and stop before the connection's Close returns.
