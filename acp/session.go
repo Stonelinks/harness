@@ -25,6 +25,14 @@ func (c *Conn) Initialize(ctx context.Context, name string, capabilities map[str
 // fallback decision. resumeID supplies sessionId without modifying params.
 // The raw result includes the adapter's config and metadata.
 func (c *Conn) Open(ctx context.Context, params map[string]any, resumeID string) (*Session, json.RawMessage, error) {
+	return c.OpenFunc(ctx, params, resumeID, nil)
+}
+
+// OpenFunc is Open for a caller whose handlers need the session from its first
+// update on. opened, if set, receives the session on Serve's goroutine, before
+// the next message is handled, so it must not wait for a Call. It can still run
+// while or after OpenFunc returns because ctx ended.
+func (c *Conn) OpenFunc(ctx context.Context, params map[string]any, resumeID string, opened func(*Session, json.RawMessage)) (*Session, json.RawMessage, error) {
 	method := "session/new"
 	p := make(map[string]any, len(params)+1)
 	maps.Copy(p, params)
@@ -34,22 +42,32 @@ func (c *Conn) Open(ctx context.Context, params map[string]any, resumeID string)
 		p["sessionId"] = resumeID
 	}
 	var raw json.RawMessage
-	if err := c.Call(ctx, method, p, &raw); err != nil {
+	var session *Session
+	var openErr error
+	if err := c.call(ctx, method, p, &raw, func(reply json.RawMessage) {
+		if session, openErr = c.opened(reply, resumeID); openErr == nil && opened != nil {
+			opened(session, reply)
+		}
+	}); err != nil {
 		return nil, nil, err
 	}
-	var opened struct {
+	return session, raw, openErr
+}
+
+func (c *Conn) opened(reply json.RawMessage, resumeID string) (*Session, error) {
+	var result struct {
 		ID string `json:"sessionId"`
 	}
-	if err := json.Unmarshal(raw, &opened); err != nil {
-		return nil, raw, err
+	if err := json.Unmarshal(reply, &result); err != nil {
+		return nil, err
 	}
-	if opened.ID == "" {
-		opened.ID = resumeID
+	if result.ID == "" {
+		result.ID = resumeID
 	}
-	if opened.ID == "" {
-		return nil, raw, errors.New("no sessionId")
+	if result.ID == "" {
+		return nil, errors.New("no sessionId")
 	}
-	return c.Session(opened.ID), raw, nil
+	return c.Session(result.ID), nil
 }
 
 // Session binds an already opened session ID on this connection.

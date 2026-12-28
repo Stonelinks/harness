@@ -46,7 +46,10 @@ type ACPSessionOptions struct {
 	SystemPromptReplace bool
 
 	// Callbacks run in wire order. They may send Cancel, but must not wait
-	// for another reply or close the session from inside a callback.
+	// for another reply or close the session from inside a callback. They can
+	// run before OpenACPSession returns: a session's updates are delivered from
+	// the agent's reply to session/new or session/resume on. Earlier ones, such
+	// as history an agent replays while it resumes, are dropped.
 	OnUpdate func(acp.SessionUpdate)
 	// OnRawUpdate sees the original session/update params, including unknown
 	// update types and provider fields. An error ends the session.
@@ -219,7 +222,13 @@ func openACPSession(ctx context.Context, opts ACPSessionOptions, observer *ACPOb
 			return nil, err
 		}
 	}
-	session, raw, err := conn.Open(ctx, params, opts.ResumeID)
+	// Bind the session before the next message is handled, or updates right
+	// behind the reply would be dropped.
+	_, _, err = conn.OpenFunc(ctx, params, opts.ResumeID, func(session *wire.Session, raw json.RawMessage) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.ID, s.session, s.OpenResult, s.settings = session.ID, session, raw, parseSettings(raw)
+	})
 	if err != nil {
 		method := "session/new"
 		if opts.ResumeID != "" {
@@ -227,9 +236,6 @@ func openACPSession(ctx context.Context, opts ACPSessionOptions, observer *ACPOb
 		}
 		return nil, s.callError(method, err)
 	}
-	s.mu.Lock()
-	s.ID, s.session, s.OpenResult, s.settings = session.ID, session, raw, parseSettings(raw)
-	s.mu.Unlock()
 	if observer != nil && observer.Native != nil {
 		if err := observer.Native(s.ID); err != nil {
 			return nil, err

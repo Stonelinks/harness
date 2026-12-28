@@ -52,6 +52,11 @@ type reply struct {
 	err    error
 }
 
+type pendingCall struct {
+	reply     chan reply
+	onSuccess func(json.RawMessage) // optional; runs before the next message is read
+}
+
 // Conn multiplexes calls on one stream. Its owner closes the underlying I/O.
 type Conn struct {
 	w       io.Writer
@@ -60,13 +65,13 @@ type Conn struct {
 
 	mu      sync.Mutex
 	next    int64
-	pending map[int64]chan reply
+	pending map[int64]pendingCall
 	err     error
 }
 
 // NewConn returns a connection that writes messages to w.
 func NewConn(w io.Writer) *Conn {
-	return &Conn{w: w, writing: make(chan struct{}, 1), done: make(chan struct{}), pending: make(map[int64]chan reply)}
+	return &Conn{w: w, writing: make(chan struct{}, 1), done: make(chan struct{}), pending: make(map[int64]pendingCall)}
 }
 
 // Serve reads r to EOF. Run it once per connection. Both handlers run in wire
@@ -149,11 +154,16 @@ func (c *Conn) answer(f frame, request func(string, json.RawMessage) (any, *Erro
 
 func (c *Conn) deliver(id int64, rep reply) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if ch := c.pending[id]; ch != nil {
-		delete(c.pending, id)
-		ch <- rep
+	call, ok := c.pending[id]
+	delete(c.pending, id)
+	c.mu.Unlock()
+	if !ok {
+		return
 	}
+	if rep.err == nil && call.onSuccess != nil {
+		call.onSuccess(rep.result)
+	}
+	call.reply <- rep
 }
 
 func (c *Conn) end(cause error) {
@@ -167,8 +177,8 @@ func (c *Conn) end(cause error) {
 		c.err = fmt.Errorf("%w: %w", ErrClosed, cause)
 	}
 	close(c.done)
-	for id, ch := range c.pending {
-		ch <- reply{err: c.err}
+	for id, call := range c.pending {
+		call.reply <- reply{err: c.err}
 		delete(c.pending, id)
 	}
 }
@@ -177,6 +187,10 @@ func (c *Conn) end(cause error) {
 // ctx releases the caller even during a stalled write. Once a write has begun
 // the agent may have received it. Close the transport to interrupt stalled I/O.
 func (c *Conn) Call(ctx context.Context, method string, params, result any) error {
+	return c.call(ctx, method, params, result, nil)
+}
+
+func (c *Conn) call(ctx context.Context, method string, params, result any, onSuccess func(json.RawMessage)) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -192,7 +206,7 @@ func (c *Conn) Call(ctx context.Context, method string, params, result any) erro
 	}
 	c.next++
 	id := c.next
-	c.pending[id] = ch
+	c.pending[id] = pendingCall{ch, onSuccess}
 	c.mu.Unlock()
 
 	go func() {

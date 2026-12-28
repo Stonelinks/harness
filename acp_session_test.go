@@ -695,6 +695,60 @@ func TestACPSessionCurrentOptions(t *testing.T) {
 	}
 }
 
+// Updates right behind the open reply reach the callbacks in order. History
+// replayed before the reply does not, nor do another session's updates.
+func TestACPSessionEarlyUpdates(t *testing.T) {
+	text := func(id, text string) string {
+		return fmt.Sprintf(`{"method":"session/update","params":{"sessionId":%q,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":%q}}}}`, id, text)
+	}
+	for range 50 { // the reply and the updates race
+		var got []string
+		var s *harness.ACPSession
+		s, err := harness.OpenACPSession(t.Context(), harness.ACPSessionOptions{ResumeID: "s",
+			Via: scripted(t, func(p peer) {
+				p.respond(p.read("initialize"), `{}`)
+				f := p.read("session/resume")
+				p.send("%s", strings.Join([]string{
+					text("s", "history"),
+					fmt.Sprintf(`{"id":%s,"result":{"modes":{"currentModeId":"ask","availableModes":[]}}}`, f.ID),
+					text("s", "1"),
+					text("other", "foreign"),
+					`{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"current_mode_update","currentModeId":"plan"}}}`,
+					text("s", "2"),
+				}, "\n"))
+				f = p.read("session/prompt")
+				p.update("s", "3")
+				p.read("session/cancel")
+				p.respond(f, `{"stopReason":"cancelled"}`)
+			}),
+			OnUpdate: func(u acp.SessionUpdate) {
+				if u.AgentMessageChunk == nil {
+					return
+				}
+				got = append(got, u.AgentMessageChunk.Content.Text.Text)
+				if len(got) == 3 { // in the prompt, so s is set
+					if mode := s.Mode(); mode != "plan" {
+						t.Errorf("mode = %q", mode)
+					}
+					if err := s.Cancel(); err != nil {
+						t.Error(err)
+					}
+				}
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Prompt(t.Context(), "go"); err != nil {
+			t.Fatal(err)
+		}
+		_ = s.Close()
+		if want := []string{"1", "2", "3"}; !slices.Equal(got, want) {
+			t.Fatalf("updates = %q, want %q", got, want)
+		}
+	}
+}
+
 func TestACPSessionDone(t *testing.T) {
 	// Each end first sends an update whose callback is slow.
 	for _, end := range []string{"agent exits idle", "agent exits in a prompt", "close", "cancel"} {
