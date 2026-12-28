@@ -57,6 +57,13 @@ type ACPSessionOptions struct {
 	// RequestPermission chooses an outcome for a tool call. Nil denies it.
 	// The context ends with the session.
 	RequestPermission func(context.Context, acp.RequestPermissionRequest) acp.RequestPermissionOutcome
+	// RequestPermissionRaw, when set, is used instead of RequestPermission. It
+	// gets the original params: decoding them drops optional fields and list
+	// entries that are malformed, such as one of toolCall.locations. harness
+	// still rejects a request that does not decode or lacks its session ID, tool
+	// call ID or options, and denies one for another session, without asking.
+	// Everything else in the params is unchecked.
+	RequestPermissionRaw func(context.Context, json.RawMessage) acp.RequestPermissionOutcome
 	// OnNotification sees each notification other than session/update, such
 	// as provider extensions, unfiltered by session. An error ends the session.
 	OnNotification func(method string, params json.RawMessage) error
@@ -558,7 +565,8 @@ func (s *ACPSession) Done() <-chan struct{} { return s.done }
 func (s *ACPSession) Close() error {
 	err := s.close()
 	s.mu.Lock() // release callbacks after the last in-flight handler
-	s.opts.OnUpdate, s.opts.OnRawUpdate, s.opts.RequestPermission, s.opts.OnNotification, s.observer = nil, nil, nil, nil, nil
+	s.opts.OnUpdate, s.opts.OnRawUpdate, s.opts.OnNotification, s.observer = nil, nil, nil, nil
+	s.opts.RequestPermission, s.opts.RequestPermissionRaw = nil, nil
 	s.mu.Unlock()
 	return err
 }
@@ -625,8 +633,12 @@ func (s *ACPSession) request(method string, raw json.RawMessage) (any, *wire.Err
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	outcome := PermissionOutcome(false, p)
-	if s.ctx.Err() == nil && s.session != nil && string(p.SessionId) == s.ID && s.opts.RequestPermission != nil {
-		outcome = s.opts.RequestPermission(s.ctx, p)
+	if s.ctx.Err() == nil && s.session != nil && string(p.SessionId) == s.ID {
+		if s.opts.RequestPermissionRaw != nil {
+			outcome = s.opts.RequestPermissionRaw(s.ctx, raw)
+		} else if s.opts.RequestPermission != nil {
+			outcome = s.opts.RequestPermission(s.ctx, p)
+		}
 	}
 	return acp.RequestPermissionResponse{Outcome: outcome}, nil
 }

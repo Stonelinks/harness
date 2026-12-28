@@ -817,6 +817,49 @@ func TestACPSessionDone(t *testing.T) {
 	}
 }
 
+func TestACPSessionRequestPermissionRaw(t *testing.T) {
+	const options = `"options":[{"optionId":"yes","name":"Yes","kind":"allow_once"},{"optionId":"no","name":"No","kind":"reject_once"}]`
+	const params = `{"sessionId":"s","toolCall":{"toolCallId":"t","locations":[{"path":"/ok"},{"path":7}]},` + options + `}`
+	var seen []string
+	s, err := harness.OpenACPSession(t.Context(), harness.ACPSessionOptions{
+		Via: scripted(t, func(p peer) {
+			p.handshake(false)
+			prompt := p.read("session/prompt")
+			for _, c := range []struct{ params, want string }{
+				{params, `"optionId":"yes"`},
+				{strings.Replace(params, `"s"`, `"other"`, 1), `"optionId":"no"`},
+				{strings.Replace(params, `"t"`, `""`, 1), "-32602"},
+				{strings.Replace(params, options, `"title":"x"`, 1), "-32602"},
+			} {
+				p.send(`{"id":"perm","method":"session/request_permission","params":%s}`, c.params)
+				var reply json.RawMessage
+				if err := p.in.Decode(&reply); err != nil || !strings.Contains(string(reply), c.want) {
+					t.Errorf("reply to %s = %s, %v; want %s", c.params, reply, err, c.want)
+				}
+			}
+			p.respond(prompt, `{"stopReason":"end_turn"}`)
+		}),
+		RequestPermission: func(context.Context, acp.RequestPermissionRequest) acp.RequestPermissionOutcome {
+			t.Error("asked the decoded callback")
+			return acp.NewRequestPermissionOutcomeCancelled()
+		},
+		RequestPermissionRaw: func(_ context.Context, raw json.RawMessage) acp.RequestPermissionOutcome {
+			seen = append(seen, string(raw))
+			return acp.NewRequestPermissionOutcomeSelected("yes")
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	if _, err := s.Prompt(t.Context(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(seen, []string{params}) {
+		t.Errorf("callback saw %q", seen)
+	}
+}
+
 // brokenConn fails writes once broken, as when an agent has died and its output
 // has not ended yet.
 type brokenConn struct {
