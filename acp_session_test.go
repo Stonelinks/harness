@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -813,6 +814,39 @@ func TestACPSessionDone(t *testing.T) {
 				t.Errorf("prompt = %v, want %v", err, want)
 			}
 		})
+	}
+}
+
+// brokenConn fails writes once broken, as when an agent has died and its output
+// has not ended yet.
+type brokenConn struct {
+	net.Conn
+	broken *atomic.Bool
+}
+
+func (c brokenConn) Connect(context.Context, string) (io.ReadWriteCloser, error) { return c, nil }
+
+func (c brokenConn) Write(p []byte) (int, error) {
+	if c.broken.Load() {
+		return 0, syscall.EPIPE
+	}
+	return c.Conn.Write(p)
+}
+
+func TestACPSessionCancelAfterAgentDied(t *testing.T) {
+	var broken atomic.Bool
+	via := scripted(t, func(p peer) {
+		p.handshake(false)
+		_, _ = p.in.Token() // keep the output open until the client hangs up
+	}).(hookedConn)
+	s, err := harness.OpenACPSession(t.Context(), harness.ACPSessionOptions{Harness: "fixture", Via: brokenConn{via.Conn, &broken}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	broken.Store(true)
+	if err := s.Cancel(); !errors.Is(err, wire.ErrClosed) || !errors.Is(err, syscall.EPIPE) || !strings.Contains(err.Error(), "fixture exited during session/cancel") {
+		t.Errorf("cancel = %v", err)
 	}
 }
 

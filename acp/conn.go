@@ -266,6 +266,7 @@ func (c *Conn) write(ctx context.Context, f frame) error {
 	}
 	if err != nil {
 		c.end(err) // a partial frame makes further writes unsafe
+		return fmt.Errorf("%w: %w", ErrClosed, err)
 	}
-	return err
+	return nil
 }
