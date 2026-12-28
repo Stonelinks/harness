@@ -57,7 +57,12 @@ func TestLocalSessionAgent(t *testing.T) {
 		if _, err := p.in.Token(); !errors.Is(err, io.EOF) {
 			t.Fatalf("want EOF on shutdown, got %v", err)
 		}
-		if mode == "group" {
+		if seconds, ok := strings.CutPrefix(mode, "linger"); ok {
+			cmd := exec.Command("sh", "-c", `sleep "$1"; echo done >flushed`, "sh", seconds) //nolint:gosec // the test's own duration
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+		} else if mode == "group" {
 			// The CLI persists its transcript after its adapter has exited.
 			cmd := exec.Command("sh", "-c", `while kill -0 "$1" 2>/dev/null; do sleep 0.01; done; echo done >flushed`, "sh", id) //nolint:gosec // the only argument is our own PID
 			if err := cmd.Start(); err != nil {
@@ -145,6 +150,65 @@ func TestLocalSessionTeardown(t *testing.T) {
 			}
 		})
 	}
+}
+
+// openLingering finishes a turn with an agent whose group lives on for seconds
+// after its stdin closes and then writes flushed.
+func openLingering(ctx context.Context, t *testing.T, dir, seconds string) *harness.ACPSession {
+	t.Helper()
+	s, err := harness.OpenACPSession(ctx, harness.ACPSessionOptions{Harness: "fixture", Dir: dir, Via: harness.Local{
+		Dir: dir, Argv: []string{os.Args[0], "-test.run=^TestLocalSessionAgent$"}, CloseGrace: time.Minute,
+		Env: append(os.Environ(), "GORACE=atexit_sleep_ms=0", "HARNESS_TEST_SESSION_AGENT=linger"+seconds),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	if _, err := s.Prompt(ctx, "go"); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func TestLocalCloseGrace(t *testing.T) {
+	t.Run("waits for the group", func(t *testing.T) {
+		dir := t.TempDir()
+		s := openLingering(t.Context(), t, dir, "2") // longer than the default grace
+		start := time.Now()
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "flushed")); err != nil {
+			t.Errorf("group killed before it finished: %v", err)
+		}
+		if d := time.Since(start); d > 30*time.Second {
+			t.Errorf("Close took %v after the group emptied", d)
+		}
+	})
+	t.Run("cancel during close", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		s := openLingering(ctx, t, t.TempDir(), "120")
+		pid, err := strconv.Atoi(s.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		time.AfterFunc(200*time.Millisecond, cancel)
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if d := time.Since(start); d > 30*time.Second {
+			t.Errorf("Close took %v after the context was canceled", d)
+		}
+		// The killed orphans stay in the group until init reaps them.
+		for syscall.Kill(-pid, 0) == nil {
+			if time.Since(start) > 30*time.Second {
+				t.Fatal("group survived cancellation")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
 }
 
 func TestLocalWrapAndStderr(t *testing.T) {

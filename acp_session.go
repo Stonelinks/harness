@@ -121,15 +121,23 @@ func openACPSession(ctx context.Context, opts ACPSessionOptions, observer *ACPOb
 	if opts.Via == nil {
 		opts.Via = Local{Dir: opts.Dir}
 	}
+	// The transport kills the agent when its context ends, so an orderly Close
+	// ends only the session's. Canceling the caller's context ends both.
+	connCtx, abort := context.WithCancelCause(ctx)
 	ctx, cancel := context.WithCancelCause(ctx)
-	rw, err := opts.Via.Connect(ctx, opts.Harness)
+	rw, err := opts.Via.Connect(connCtx, opts.Harness)
 	if err != nil {
 		cancel(err)
+		abort(err)
 		return nil, err
 	}
 	s := &ACPSession{ctx: ctx, cancel: cancel, opts: opts, observer: observer}
 	s.close = sync.OnceValue(func() error {
 		cancel(wire.ErrClosed)
+		if cause := context.Cause(ctx); !errors.Is(cause, wire.ErrClosed) {
+			abort(cause)
+		}
+		defer abort(wire.ErrClosed)
 		return rw.Close()
 	})
 	context.AfterFunc(ctx, func() { _ = s.close() })

@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -39,6 +40,12 @@ type Local struct {
 	// Stderr receives the agent's standard error; nil discards it. Writes come
 	// from one goroutine and stop before the connection's Close returns.
 	Stderr io.Writer
+	// CloseGrace bounds an orderly Close: how long after its stdin closes the
+	// agent, and then the rest of its process group (a CLI still writing its
+	// transcript), may keep running before the group is killed. Close returns
+	// as soon as the group is empty. Zero means one second. Canceling the
+	// context kills at once, also during a Close.
+	CloseGrace time.Duration
 }
 
 // acpAdapters serve ACP for the CLIs that have no ACP server of their own. Each
@@ -135,11 +142,12 @@ func (l Local) Connect(ctx context.Context, harnessID string) (io.ReadWriteClose
 	if stderr == nil {
 		stderr = io.Discard
 	}
-	return startConn(ctx, cmd, stderr)
+	return startConn(ctx, cmd, stderr, cmp.Or(l.CloseGrace, localCloseGrace))
 }
 
-// startConn runs cmd as an ACP connection. Closing it ends and reaps cmd's group.
-func startConn(ctx context.Context, cmd *exec.Cmd, stderr io.Writer) (io.ReadWriteCloser, error) {
+// startConn runs cmd as an ACP connection. Closing it ends and reaps cmd's
+// group, which gets grace to finish unless ctx is canceled.
+func startConn(ctx context.Context, cmd *exec.Cmd, stderr io.Writer, grace time.Duration) (io.ReadWriteCloser, error) {
 	p, err := wire.StartProcess(cmd)
 	if err != nil {
 		return nil, err
@@ -153,13 +161,8 @@ func startConn(ctx context.Context, cmd *exec.Cmd, stderr io.Writer) (io.ReadWri
 	}()
 	go func() {
 		_ = p.Wait()
-		if syscall.Kill(-cmd.Process.Pid, 0) == nil {
-			// The adapter can exit before its CLI finishes writing the transcript.
-			select {
-			case <-time.After(localCloseGrace):
-			case <-force:
-			}
-		}
+		// The adapter can exit before its CLI finishes writing the transcript.
+		waitGroup(cmd.Process.Pid, grace, force)
 		_ = p.Kill()
 		c.readDeadline()
 		close(exited)
@@ -167,14 +170,10 @@ func startConn(ctx context.Context, cmd *exec.Cmd, stderr io.Writer) (io.ReadWri
 
 	closeConn := sync.OnceValue(func() error {
 		_ = p.Stdin.Close() // give the adapter EOF to finish its transcript
-		abort := ctx.Done()
-		if errors.Is(context.Cause(ctx), wire.ErrClosed) {
-			abort = nil // an orderly session close still allows the EOF grace
-		}
 		select {
 		case <-exited:
-		case <-abort:
-		case <-time.After(localCloseGrace):
+		case <-ctx.Done():
+		case <-time.After(grace):
 		}
 		close(force)
 		err := p.Kill()
@@ -194,6 +193,26 @@ func startConn(ctx context.Context, cmd *exec.Cmd, stderr io.Writer) (io.ReadWri
 		return closeConn()
 	}
 	return c, nil
+}
+
+// waitGroup returns when process group pgid is empty, after grace, or on force.
+// The group's leader must have been reaped.
+func waitGroup(pgid int, grace time.Duration, force <-chan struct{}) {
+	deadline := time.After(grace)
+	for syscall.Kill(-pgid, 0) == nil {
+		// Where this process adopts orphans (PID 1 or a child subreaper), a dead
+		// member stays in the group until it is reaped here.
+		if pid, _ := syscall.Wait4(-pgid, nil, syscall.WNOHANG, nil); pid > 0 {
+			continue
+		}
+		select {
+		case <-time.After(20 * time.Millisecond):
+		case <-deadline:
+			return
+		case <-force:
+			return
+		}
+	}
 }
 
 const localCloseGrace = time.Second

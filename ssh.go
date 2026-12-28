@@ -55,7 +55,7 @@ func (s SSH) Connect(ctx context.Context, harnessID string) (io.ReadWriteCloser,
 	if stderr == nil {
 		stderr = io.Discard
 	}
-	return startConn(ctx, cmd, stderr)
+	return startConn(ctx, cmd, stderr, localCloseGrace)
 }
 
 // SSHHost identifies the destination even when another transport embeds SSH.
