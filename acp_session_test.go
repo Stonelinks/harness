@@ -52,8 +52,9 @@ func scripted(t *testing.T, script func(peer)) harness.Transport {
 		script(peer{t, json.NewDecoder(agent), agent})
 	}()
 	t.Cleanup(func() {
+		// The script sees EOF. Closing agent here too could make a read that has
+		// not begun yet report a closed pipe instead.
 		_ = client.Close()
-		_ = agent.Close()
 		<-done
 	})
 	return hookedConn{client}
