@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
@@ -122,6 +123,8 @@ func Probe(ctx context.Context, res harness.Resolution) ProbeResult {
 	return ProbeResult{Status: status, Duration: time.Since(start), Observed: obs, Detail: detail}
 }
 
+var geminiVersion = regexp.MustCompile(`^gemini-[0-9.]+-`)
+
 // verdict judges a probe from the expected hash and what was observed.
 func verdict(res harness.Resolution, want string, obs Observation, code int, errText string) (status, detail string) {
 	if !strings.Contains(obs.Reply, want) {
@@ -150,6 +153,12 @@ func verdict(res harness.Resolution, want string, obs Observation, code int, err
 	case harness.Kimi: // fixed model: any observed model will do
 		modelOK = len(models) > 0
 	case harness.Antigravity: // effort is the model-id suffix, e.g. gemini-4-neon-xhigh
+		// agy records some models without the version their id has: "Gemini Neon"
+		// for gemini-4-neon-xhigh.
+		unversioned := geminiVersion.ReplaceAllString(res.Model, "gemini-")
+		for _, m := range models {
+			modelOK = modelOK || strings.HasPrefix(unversioned, m+"-")
+		}
 		if res.Model != "" {
 			effortOK = obs.Effort != "" && strings.HasSuffix(res.Model, "-"+obs.Effort)
 		}

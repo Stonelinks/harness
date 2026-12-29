@@ -150,12 +150,15 @@
           "id": "gemini-3.8-flash-low"
         },
         {
+          "id": "gemini-helium-low"
+        },
+        {
           "id": "gemini-4-neon-xhigh"
         }
       ],
       "tiers": {
         "easy": {
-          "model": "gemini-3.8-flash-low"
+          "model": "gemini-helium-low"
         },
         "medium": {
           "model": "gemini-4-carbon-medium"

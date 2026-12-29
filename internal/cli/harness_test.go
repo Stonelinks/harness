@@ -132,6 +132,8 @@ func TestVerdict(t *testing.T) {
 		{"wrong effort", codex, Observation{Reply: "abc12345", Models: []string{"gpt"}, Effort: "low"}, 0, "", Fail, "effort low"},
 		{"effort not observed", codex, Observation{Reply: "abc12345", Models: []string{"gpt"}}, 0, "", Unverified, ""},
 		{"agy pass", agy, Observation{Reply: "abc12345", Models: []string{"gemini-4-neon"}, Effort: "xhigh"}, 0, "", Pass, ""},
+		{"agy label without a version", agy, Observation{Reply: "abc12345", Models: []string{"gemini-neon"}, Effort: "xhigh"}, 0, "", Pass, ""},
+		{"agy wrong model without a version", agy, Observation{Reply: "abc12345", Models: []string{"gemini-carbon"}, Effort: "xhigh"}, 0, "", Fail, "ran on gemini-carbon"},
 		{"agy wrong effort", agy, Observation{Reply: "abc12345", Models: []string{"gemini-4-neon"}, Effort: "high"}, 0, "", Fail, "effort high"},
 		{"agy unobserved", agy, Observation{Reply: "abc12345"}, 0, "", Unverified, ""},
 		{"kimi pass", kimi, Observation{Reply: "abc12345", Models: []string{"whatever"}, Effort: "max"}, 0, "", Pass, ""},
@@ -196,9 +198,16 @@ func TestObservers(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	_ = db.Close()
 	obs = observeAntigravity(probeRun{stdout: "out", started: started, session: "c"})
 	if !reflect.DeepEqual(obs.Models, []string{"gemini-4-neon"}) || obs.Effort != "xhigh" {
+		t.Errorf("antigravity: %+v", obs)
+	}
+	if _, err := db.Exec("insert into gen_metadata values ('Gemini Helium (Low) Gemini for business (Team Standard)')"); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+	obs = observeAntigravity(probeRun{stdout: "out", started: started, session: "c"})
+	if !reflect.DeepEqual(obs.Models, []string{"gemini-helium"}) || obs.Effort != "low" {
 		t.Errorf("antigravity: %+v", obs)
 	}
 	if obs := observeAntigravity(probeRun{started: time.Now().Add(time.Hour), session: "c"}); obs.Models != nil {

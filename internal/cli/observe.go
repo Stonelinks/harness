@@ -133,8 +133,9 @@ func readRollout(file string) (models []string, effort, cwd string) {
 	}
 }
 
-// e.g. "Gemini 4 Neon (High)"; xhigh is written "Extra High", or "XHigh" by older CLIs.
-var geminiGeneration = regexp.MustCompile(`Gemini ([0-9.]+) ([A-Za-z]+) \(([A-Za-z ]+)\)`)
+// e.g. "Gemini 3.8 Flash (Low)" or, with no version, "Gemini Neon (High)"; xhigh
+// is written "Extra High", or "XHigh" by older CLIs.
+var geminiGeneration = regexp.MustCompile(`Gemini ((?:[0-9.]+ )?[A-Za-z]+) \(([A-Za-z ]+)\)`)
 
 // observeAntigravity reads the run's own conversation database. Other agy
 // sessions write beside it, so the newest file is not necessarily this run's.
@@ -146,8 +147,8 @@ func observeAntigravity(run probeRun) Observation {
 	}
 	if gens := geminiGeneration.FindAllStringSubmatch(generationMetadata(file), -1); len(gens) > 0 {
 		last := gens[len(gens)-1]
-		obs.Models = []string{"gemini-" + last[1] + "-" + strings.ToLower(last[2])}
-		obs.Effort = strings.Replace(strings.ToLower(last[3]), "extra high", "xhigh", 1)
+		obs.Models = []string{"gemini-" + strings.ToLower(strings.ReplaceAll(last[1], " ", "-"))}
+		obs.Effort = strings.Replace(strings.ToLower(last[2]), "extra high", "xhigh", 1)
 	}
 	return obs
 }
