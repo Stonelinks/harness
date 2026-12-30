@@ -247,6 +247,172 @@ func TestACPSessionSteeringSupport(t *testing.T) {
 	}
 }
 
+func TestACPSessionSupportsImages(t *testing.T) {
+	for _, c := range []struct {
+		raw  string
+		want bool
+	}{
+		{`{"agentCapabilities":{"promptCapabilities":{"image":true}}}`, true},
+		{`{"agentCapabilities":{"promptCapabilities":{"image":false}}}`, false},
+		{`{"agentCapabilities":{"promptCapabilities":{}}}`, false},
+		{`{"agentCapabilities":{"promptCapabilities":{"image":"true"}}}`, false},
+		{`{"agentCapabilities":{}}`, false},
+		{`not json`, false},
+	} {
+		s := &harness.ACPSession{InitializeResult: json.RawMessage(c.raw)}
+		if got := s.SupportsImages(); got != c.want {
+			t.Errorf("%q = %v, want %v", c.raw, got, c.want)
+		}
+	}
+}
+
+func TestACPSessionPromptWithImages(t *testing.T) {
+	for _, resume := range []bool{false, true} {
+		t.Run(fmt.Sprintf("resume=%v", resume), func(t *testing.T) {
+			received := make(chan struct{})
+			resumeID := ""
+			if resume {
+				resumeID = "s"
+			}
+			s, err := harness.OpenACPSession(t.Context(), harness.ACPSessionOptions{
+				SystemPrompt: "be brief",
+				ResumeID:     resumeID,
+				Via: scripted(t, func(p peer) {
+					p.respond(p.read("initialize"), `{"agentCapabilities":{"promptCapabilities":{"image":true}}}`)
+					method := "session/new"
+					if resume {
+						method = "session/resume"
+					}
+					p.respond(p.read(method), `{"sessionId":"s"}`)
+					first := p.read("session/prompt")
+					var params struct {
+						Prompt []map[string]string `json:"prompt"`
+					}
+					if err := json.Unmarshal(first.Params, &params); err != nil {
+						p.t.Fatal(err)
+					}
+					wantText := "be brief\n\nlook"
+					if resume {
+						wantText = "look"
+					}
+					if len(params.Prompt) != 3 || params.Prompt[0]["type"] != "text" || params.Prompt[0]["text"] != wantText ||
+						params.Prompt[1]["type"] != "image" || params.Prompt[1]["mimeType"] != "image/test" || params.Prompt[1]["data"] != "AAE=" ||
+						params.Prompt[2]["type"] != "image" || params.Prompt[2]["mimeType"] != "image/other" || params.Prompt[2]["data"] != "/w==" {
+						p.t.Errorf("image prompt = %s", first.Params)
+					}
+					p.update("s", "partial")
+					close(received)
+					p.respond(p.read("_session/steering"), `{"outcome":"injected"}`)
+					if f := p.read("session/cancel"); len(f.ID) != 0 {
+						p.t.Errorf("cancel carried an id: %s", f.ID)
+					}
+					p.respond(first, `{"stopReason":"cancelled"}`)
+					second := p.read("session/prompt")
+					params.Prompt = nil
+					if err := json.Unmarshal(second.Params, &params); err != nil {
+						p.t.Fatal(err)
+					}
+					if len(params.Prompt) != 1 || params.Prompt[0]["type"] != "text" || params.Prompt[0]["text"] != "next" {
+						p.t.Errorf("empty image prompt = %s", second.Params)
+					}
+					p.update("s", "done")
+					p.respond(second, `{"stopReason":"end_turn"}`)
+				}),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = s.Close() }()
+			if !s.SupportsImages() {
+				t.Fatal("explicit image capability not reported")
+			}
+			images := []harness.ACPImage{{MIMEType: "image/test", Data: []byte{0, 1}}, {MIMEType: "image/other", Data: []byte{255}}}
+			first := make(chan struct {
+				turn harness.ACPTurn
+				err  error
+			}, 1)
+			go func() {
+				turn, err := s.PromptWithImages(t.Context(), "look", images)
+				first <- struct {
+					turn harness.ACPTurn
+					err  error
+				}{turn, err}
+			}()
+			<-received
+			if _, err := s.PromptWithImages(t.Context(), "overlap", images); err == nil {
+				t.Fatal("accepted an overlapping image prompt")
+			}
+			if outcome, err := s.Steer(t.Context(), "steer"); err != nil || outcome != "injected" {
+				t.Fatalf("steer = %q, %v", outcome, err)
+			}
+			if err := s.Cancel(); err != nil {
+				t.Fatal(err)
+			}
+			result := <-first
+			if result.err != nil || result.turn.Text != "partial" || result.turn.StopReason != acp.StopReasonCancelled {
+				t.Fatalf("image turn = %+v, %v", result.turn, result.err)
+			}
+			turn, err := s.PromptWithImages(t.Context(), "next", []harness.ACPImage{})
+			if err != nil || turn.Text != "done" || turn.StopReason != acp.StopReasonEndTurn {
+				t.Fatalf("empty image turn = %+v, %v", turn, err)
+			}
+		})
+	}
+}
+
+func TestACPSessionImageValidation(t *testing.T) {
+	for _, c := range []struct {
+		name, init, want string
+		images           []harness.ACPImage
+	}{
+		{name: "unsupported", init: `{}`, want: "does not support", images: []harness.ACPImage{{MIMEType: "image/test", Data: []byte("raw-secret")}}},
+		{name: "empty MIME", init: `{"agentCapabilities":{"promptCapabilities":{"image":true}}}`, want: "empty MIME type", images: []harness.ACPImage{{Data: []byte("raw-secret")}}},
+		{name: "blank MIME", init: `{"agentCapabilities":{"promptCapabilities":{"image":true}}}`, want: "empty MIME type", images: []harness.ACPImage{{MIMEType: " ", Data: []byte("raw-secret")}}},
+		{name: "malformed MIME", init: `{"agentCapabilities":{"promptCapabilities":{"image":true}}}`, want: "invalid MIME type", images: []harness.ACPImage{{MIMEType: "not a MIME", Data: []byte("raw-secret")}}},
+		{name: "non-image MIME", init: `{"agentCapabilities":{"promptCapabilities":{"image":true}}}`, want: "non-image MIME type", images: []harness.ACPImage{{MIMEType: "text/plain", Data: []byte("raw-secret")}}},
+		{name: "empty data", init: `{"agentCapabilities":{"promptCapabilities":{"image":true}}}`, want: "has no data", images: []harness.ACPImage{{MIMEType: "image/test"}}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, err := harness.OpenACPSession(t.Context(), harness.ACPSessionOptions{Via: scripted(t, func(p peer) {
+				p.respond(p.read("initialize"), c.init)
+				p.respond(p.read("session/new"), `{"sessionId":"s"}`)
+				if _, err := p.in.Token(); !errors.Is(err, io.EOF) {
+					p.t.Errorf("invalid image was transmitted: %v", err)
+				}
+			})})
+			if err != nil {
+				t.Fatal(err)
+			}
+			turn, err := s.PromptWithImages(t.Context(), "look", c.images)
+			if err == nil || !strings.Contains(err.Error(), c.want) || strings.Contains(err.Error(), "raw-secret") || turn.Text != "" {
+				t.Fatalf("validation = %+v, %v", turn, err)
+			}
+			_ = s.Close()
+		})
+	}
+}
+
+func TestACPSessionImageErrorIsRedacted(t *testing.T) {
+	s, err := harness.OpenACPSession(t.Context(), harness.ACPSessionOptions{Via: scripted(t, func(p peer) {
+		p.respond(p.read("initialize"), `{"agentCapabilities":{"promptCapabilities":{"image":true}}}`)
+		p.respond(p.read("session/new"), `{"sessionId":"s"}`)
+		f := p.read("session/prompt")
+		p.send(`{"id":%s,"error":{"code":-32055,"message":"raw-secret encoded-secret","data":{"raw":"raw-secret","encoded":"encoded-secret"}}}`, f.ID)
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	_, err = s.PromptWithImages(t.Context(), "look", []harness.ACPImage{{MIMEType: "image/test", Data: []byte("raw-secret")}})
+	var rpc *wire.Error
+	if !errors.As(err, &rpc) || rpc.Code != -32055 || rpc.Message != "image prompt failed" || len(rpc.Data) != 0 {
+		t.Fatalf("image RPC error = %#v, %v", rpc, err)
+	}
+	if err.Error() != "session/prompt: image prompt failed" || strings.Contains(err.Error(), "raw-secret") || strings.Contains(err.Error(), "encoded-secret") {
+		t.Fatalf("image error leaked input: %v", err)
+	}
+}
+
 func TestACPSessionSteerAndCancel(t *testing.T) {
 	active := make(chan struct{})
 	s, err := harness.OpenACPSession(t.Context(), harness.ACPSessionOptions{Via: scripted(t, func(p peer) {

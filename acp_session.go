@@ -76,6 +76,9 @@ type ACPTurn struct {
 	Raw        json.RawMessage // complete session/prompt result, including provider fields
 }
 
+// ACPImage is an image's media type and unencoded bytes.
+type ACPImage = wire.Image
+
 // ACPSession owns one transport and one provider session. ID, InitializeResult
 // and OpenResult are read-only after OpenACPSession returns. OpenResult is the
 // reply as it came: Mode and Model give the values since.
@@ -474,12 +477,33 @@ func (e *ACPMethodError) Error() string { return e.Method + ": " + e.Err.Message
 // Unwrap returns the agent's *acp.Error.
 func (e *ACPMethodError) Unwrap() error { return e.Err }
 
+// SupportsImages reports whether the initialize response explicitly advertises
+// agentCapabilities.promptCapabilities.image.
+func (s *ACPSession) SupportsImages() bool {
+	var initialized acp.InitializeResponse
+	return json.Unmarshal(s.InitializeResult, &initialized) == nil && initialized.AgentCapabilities.PromptCapabilities.Image
+}
+
 // Prompt runs one turn. Cancel can stop it cooperatively and leave the session
 // usable. Canceling the prompt context abandons an in-flight turn and ends the
 // session, since later updates carry only a session ID. Overlapping prompts fail.
 func (s *ACPSession) Prompt(ctx context.Context, text string) (ACPTurn, error) {
+	return s.PromptWithImages(ctx, text, nil)
+}
+
+// PromptWithImages runs one turn with raw image bytes sent as ACP image blocks
+// after text. An empty image list is equivalent to Prompt.
+func (s *ACPSession) PromptWithImages(ctx context.Context, text string, images []ACPImage) (ACPTurn, error) {
 	if err := ctx.Err(); err != nil {
 		return ACPTurn{}, err
+	}
+	if len(images) != 0 {
+		if !s.SupportsImages() {
+			return ACPTurn{}, errors.New("ACP provider does not support image prompts")
+		}
+		if err := wire.ValidateImages(images); err != nil {
+			return ACPTurn{}, err
+		}
 	}
 	var buf strings.Builder
 	s.mu.Lock()
@@ -504,9 +528,15 @@ func (s *ACPSession) Prompt(ctx context.Context, text string) (ACPTurn, error) {
 	}
 	s.mu.Unlock()
 
-	raw, err := s.session.Prompt(ctx, text)
+	raw, err := s.session.PromptWithImages(ctx, text, images)
 	if err != nil && ctx.Err() != nil {
 		s.cancel(context.Cause(ctx))
+	}
+	if len(images) > 0 {
+		var rpc *wire.Error
+		if errors.As(err, &rpc) {
+			err = &wire.Error{Code: rpc.Code, Message: "image prompt failed"}
+		}
 	}
 	s.mu.Lock()
 	if err == nil {

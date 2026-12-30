@@ -2,9 +2,12 @@ package acp
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"maps"
+	"mime"
+	"strings"
 )
 
 // Initialize offers protocol version 1 and the caller's client capabilities.
@@ -79,21 +82,59 @@ type Session struct {
 	conn *Conn
 }
 
-func (s *Session) prompt(text string) map[string]any {
-	return map[string]any{"sessionId": s.ID, "prompt": []map[string]string{{"type": "text", "text": text}}}
+// Image is a raw image for a prompt. JSON transport encodes Data as base64.
+type Image struct {
+	MIMEType string
+	Data     []byte
+}
+
+func (s *Session) prompt(text string, images []Image) map[string]any {
+	blocks := []map[string]string{{"type": "text", "text": text}}
+	for _, image := range images {
+		blocks = append(blocks, map[string]string{"type": "image", "mimeType": image.MIMEType, "data": base64.StdEncoding.EncodeToString(image.Data)})
+	}
+	return map[string]any{"sessionId": s.ID, "prompt": blocks}
 }
 
 // Prompt sends one text turn and returns the full provider reply.
 func (s *Session) Prompt(ctx context.Context, text string) (json.RawMessage, error) {
+	return s.PromptWithImages(ctx, text, nil)
+}
+
+// ValidateImages rejects invalid media types and empty data without quoting input.
+func ValidateImages(images []Image) error {
+	for _, image := range images {
+		if strings.TrimSpace(image.MIMEType) == "" {
+			return errors.New("ACP image has an empty MIME type")
+		}
+		mediaType, _, err := mime.ParseMediaType(image.MIMEType)
+		if err != nil {
+			return errors.New("ACP image has an invalid MIME type")
+		}
+		if !strings.HasPrefix(mediaType, "image/") {
+			return errors.New("ACP image has a non-image MIME type")
+		}
+		if len(image.Data) == 0 {
+			return errors.New("ACP image has no data")
+		}
+	}
+	return nil
+}
+
+// PromptWithImages sends text followed by images as standard ACP content blocks.
+func (s *Session) PromptWithImages(ctx context.Context, text string, images []Image) (json.RawMessage, error) {
+	if err := ValidateImages(images); err != nil {
+		return nil, err
+	}
 	var raw json.RawMessage
-	err := s.conn.Call(ctx, "session/prompt", s.prompt(text), &raw)
+	err := s.conn.Call(ctx, "session/prompt", s.prompt(text, images), &raw)
 	return raw, err
 }
 
 // Steer asks to inject text into a running turn and returns the agent's outcome.
 // An idle agent is asked to require a separate prompt.
 func (s *Session) Steer(ctx context.Context, text string) (string, error) {
-	params := s.prompt(text)
+	params := s.prompt(text, nil)
 	params["_meta"] = map[string]any{"steering": map[string]string{"idleBehavior": "promptRequired"}}
 	var result struct {
 		Outcome string `json:"outcome"`

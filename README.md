@@ -165,6 +165,12 @@ if err != nil {
 fmt.Println(turn.Text)
 ```
 
+Call `s.SupportsImages()` to check whether the agent advertises image input. Both `harness.ACPSession` and `history.Session` accept `s.PromptWithImages(ctx, text, []harness.ACPImage{{MIMEType: "image/png", Data: pngBytes}})`. Pass the original bytes. Harness sends the text first and encodes each image for ACP in slice order without resizing. A nil or empty slice behaves like `Prompt`. Missing support, an invalid image MIME type or empty data causes an error before transmission or recording.
+
+Recorded sessions keep the text prompt and reply. Harness removes image block data and complete payload echoes from the recorded updates before writing ACP traces, events or memory uploads. Provider errors on image prompts keep the RPC code and omit the provider message and error data. Raw callbacks can still contain images. Treat them as sensitive. Providers can retain their own transcripts, and a later native CLI resume can import those unredacted transcripts into local history.
+
+For synthetic live checks, try a 512×512 PNG. Codex easy identified both colors in repeated tests at that size but sometimes misidentified smaller images even when the provider received the original bytes.
+
 To run on a machine set up with `harness remote setup`, pass `harness.SSH` as `Via`, in either call. `Dir` must be an absolute path on that machine. The connection uploads its versioned payload under `~/.harness/builds/<sha256>` on the remote — never stopping or replacing the CLI's daemon or another version's build — using `SSH.Runtime`, a private `<exe-dir>/.harness` bundle, payloads built beside the executable, `HARNESS_REMOTE_PAYLOADS`, or a `harness` on PATH. `Args` holds extra SSH flags, `Client` optionally names a remote client ID under `~/.harness/clients/` to reuse logins from (defaulting to the local CLI's `client-id` when present), and `Out` receives provisioning progress and remote diagnostics. Cancelling the context or closing the session ends the remote agent. `ResumeID` works as it does locally, and `history.Config` records the host. Old builds under `~/.harness/builds/` are immutable and may be pruned manually when unused.
 
 ```go

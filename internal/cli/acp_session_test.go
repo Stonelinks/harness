@@ -2,7 +2,9 @@ package cli
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/Stonelinks/harness"
 	"github.com/Stonelinks/harness/internal/store"
+	acp "github.com/coder/acp-go-sdk"
 )
 
 // A session reopened per turn under one ID keeps one recorded, uploaded
@@ -117,5 +120,198 @@ func TestRecordedSession(t *testing.T) {
 	}
 	if _, err := os.Stat(d.pidFile); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("the agent started although its required bank was down")
+	}
+}
+
+func TestRecordedSessionImages(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(recallTurnEnv, "")
+	t.Setenv("HARNESS_TEST_IMAGE_SUPPORT", "true")
+	const firstSecret = "raw-image-secret\nwith\"quotes"
+	t.Setenv("HARNESS_TEST_RAW_ECHO", firstSecret)
+	const secondSecret = "other-image-secret"
+	var mu sync.Mutex
+	var uploads []string
+	mockBank(t, func(req *http.Request) (*http.Response, error) {
+		var body []byte
+		if req.Body != nil {
+			var err error
+			body, err = io.ReadAll(req.Body)
+			if err != nil {
+				return nil, err
+			}
+		}
+		mu.Lock()
+		uploads = append(uploads, string(body))
+		mu.Unlock()
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	})
+	d := testDaemon(t)
+	// The race detector sleeps for one second before the fixture exits.
+	d.local.CloseGrace = 3 * time.Second
+	path := filepath.Join(t.TempDir(), "history.db")
+	cfg := Config{History: path, Bank: "http://bank.test/app", Upload: true, Required: true}
+	s, err := cfg.OpenACPSession(t.Context(), "image-session", harness.ACPSessionOptions{Harness: "fake", Dir: t.TempDir(), Model: "image", Via: d.local})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, err := s.PromptWithImages(t.Context(), "inspect", []harness.ACPImage{
+		{MIMEType: "image/test", Data: []byte(firstSecret)},
+		{MIMEType: "image/other", Data: []byte(secondSecret)},
+	})
+	if err != nil || turn.Text != "answered" {
+		t.Fatalf("image turn = %+v, %v", turn, err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := store.Open(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	events := recordedEvents(t, db, "image-session")
+	if len(events) != 3 || events[0].Role != "user" || events[0].Body != "inspect" ||
+		events[1].Role != "tool call" || !strings.Contains(events[1].Body, "Echo") ||
+		!strings.Contains(events[1].Body, "ordinary raw echo") || !strings.Contains(events[1].Body, "ordinary encoded echo") ||
+		events[2].Role != "assistant" || events[2].Body != "answered" {
+		t.Fatalf("recorded image turn = %v", events)
+	}
+	traces := recordedTraces(t, db, "image-session", "acp")
+	if len(traces) != 5 {
+		t.Fatalf("recorded traces = %d, want 5", len(traces))
+	}
+	var title string
+	if err := db.QueryRow("SELECT title FROM sessions WHERE id='image-session'").Scan(&title); err != nil || title != "inspect" {
+		t.Fatalf("recorded title = %q, %v", title, err)
+	}
+	var stored strings.Builder
+	for _, event := range events {
+		stored.WriteString(event.Body)
+	}
+	for _, trace := range traces {
+		stored.Write(trace.Payload)
+	}
+	stored.WriteString(title)
+	mu.Lock()
+	stored.WriteString(strings.Join(uploads, "\n"))
+	mu.Unlock()
+	for _, secret := range []string{"raw-image-secret", secondSecret, base64.StdEncoding.EncodeToString([]byte(firstSecret)), base64.StdEncoding.EncodeToString([]byte(secondSecret))} {
+		if strings.Contains(stored.String(), secret) {
+			t.Fatalf("history or bank retained image bytes %q", secret)
+		}
+	}
+	mu.Lock()
+	bankText := strings.Join(uploads, "\n")
+	mu.Unlock()
+	if !strings.Contains(bankText, "inspect") || !strings.Contains(bankText, "answered") {
+		t.Fatalf("bank did not receive the text turn: %q", bankText)
+	}
+}
+
+func TestRecordedSessionImageValidation(t *testing.T) {
+	for _, c := range []struct {
+		name, support string
+		images        []harness.ACPImage
+	}{
+		{name: "unsupported", support: "false", images: []harness.ACPImage{{MIMEType: "image/test", Data: []byte("secret")}}},
+		{name: "missing MIME", support: "true", images: []harness.ACPImage{{Data: []byte("secret")}}},
+		{name: "malformed MIME", support: "true", images: []harness.ACPImage{{MIMEType: "not a MIME", Data: []byte("secret")}}},
+		{name: "non-image MIME", support: "true", images: []harness.ACPImage{{MIMEType: "text/plain", Data: []byte("secret")}}},
+		{name: "missing data", support: "true", images: []harness.ACPImage{{MIMEType: "image/test"}}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv(recallTurnEnv, "")
+			t.Setenv("HARNESS_TEST_IMAGE_SUPPORT", c.support)
+			d := testDaemon(t)
+			path := filepath.Join(t.TempDir(), "history.db")
+			s, err := (Config{History: path}).OpenACPSession(t.Context(), "rejected", harness.ACPSessionOptions{Harness: "fake", Dir: t.TempDir(), Model: "image", Via: d.local})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.PromptWithImages(t.Context(), "never recorded", c.images); err == nil || strings.Contains(err.Error(), "secret") {
+				t.Fatalf("validation error = %v", err)
+			}
+			_ = s.Close()
+			db, err := store.Open(t.Context(), path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = db.Close() }()
+			for _, table := range []string{"events", "trace_events", "invocations"} {
+				var count int
+				if err := db.QueryRow("SELECT count(*) FROM " + table).Scan(&count); err != nil || count != 0 {
+					t.Fatalf("%s after rejected prompt = %d, %v", table, count, err)
+				}
+			}
+		})
+	}
+}
+
+func TestRecordedSessionPromptOverlap(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(recallTurnEnv, "")
+	t.Setenv("HARNESS_TEST_IMAGE_SUPPORT", "true")
+	d := testDaemon(t)
+	path := filepath.Join(t.TempDir(), "history.db")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	started, release := make(chan struct{}), make(chan struct{})
+	s, err := (Config{History: path}).OpenACPSession(ctx, "overlap", harness.ACPSessionOptions{
+		Harness: "fake", Dir: t.TempDir(), Model: "pause", Via: d.local,
+		OnUpdate: func(update acp.SessionUpdate) {
+			if chunk := update.AgentMessageChunk; chunk != nil && chunk.Content.Text != nil && chunk.Content.Text.Text == "model=" {
+				close(started)
+				select {
+				case <-release:
+				case <-ctx.Done():
+				}
+			}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := make(chan error, 1)
+	go func() {
+		_, err := s.Prompt(ctx, "first")
+		first <- err
+	}()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if _, err := s.Prompt(ctx, "second"); err == nil {
+		t.Fatal("accepted an overlapping recorded prompt")
+	}
+	close(release)
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Close()
+	db, err := store.Open(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	events := recordedEvents(t, db, "overlap")
+	finalReply := false
+	for _, event := range events {
+		if event.Body == "second" {
+			t.Fatalf("overlapping prompt replaced the active turn: %v", event)
+		}
+		if event.Role == "assistant" && strings.Contains(event.Body, "model=pause") {
+			finalReply = true
+		}
+	}
+	if !finalReply {
+		t.Fatalf("first turn's final reply was not preserved: %v", events)
+	}
+	var invocations int
+	if err := db.QueryRow("SELECT count(*) FROM invocations").Scan(&invocations); err != nil || invocations != 1 {
+		t.Fatalf("recorded invocations = %d, %v", invocations, err)
 	}
 }

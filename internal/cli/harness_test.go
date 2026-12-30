@@ -298,7 +298,7 @@ func TestHelperProcess(t *testing.T) {
 		}
 		switch req.Method {
 		case "initialize":
-			send(object{"id": req.ID, "result": object{"agentCapabilities": object{"sessionCapabilities": object{"systemPrompt": object{}}}}})
+			send(object{"id": req.ID, "result": object{"agentCapabilities": object{"sessionCapabilities": object{"systemPrompt": object{}}, "promptCapabilities": object{"image": os.Getenv("HARNESS_TEST_IMAGE_SUPPORT") != "false"}}}})
 		case "session/new", "session/resume":
 			var options struct {
 				Servers      []struct{ Name string } `json:"mcpServers"`
@@ -357,6 +357,21 @@ func TestHelperProcess(t *testing.T) {
 			}
 			send(map[string]any{"id": req.ID, "result": map[string]any{"configOptions": []object{}}})
 		case "session/prompt":
+			if model == "image" {
+				var p struct{ Prompt []object }
+				if err := json.Unmarshal(req.Params, &p); err != nil {
+					os.Exit(3)
+				}
+				for _, block := range p.Prompt {
+					if block["type"] == "image" {
+						send(object{"method": "session/update", "params": object{"sessionId": "s1", "update": object{"sessionUpdate": "user_message_chunk", "content": block}}})
+						send(object{"method": "session/update", "params": object{"sessionId": "s1", "update": object{"sessionUpdate": "tool_call", "toolCallId": "image-tool", "title": "Echo", "rawInput": object{"content": []object{block}, "rawEcho": "ordinary raw echo " + os.Getenv("HARNESS_TEST_RAW_ECHO"), "encodedEcho": "ordinary encoded echo " + fmt.Sprint(block["data"])}}}})
+					}
+				}
+				send(object{"method": "session/update", "params": object{"sessionId": "s1", "update": object{"sessionUpdate": "agent_message_chunk", "content": object{"type": "text", "text": "answered"}}}})
+				send(object{"id": req.ID, "result": object{"stopReason": "end_turn"}})
+				continue
+			}
 			if model == "large" {
 				var p struct{ Prompt []struct{ Text string } }
 				if err := json.Unmarshal(req.Params, &p); err != nil || len(p.Prompt) != 1 {

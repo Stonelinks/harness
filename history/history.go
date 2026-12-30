@@ -97,6 +97,12 @@ func (s *Session) Prompt(ctx context.Context, text string) (harness.ACPTurn, err
 	return s.s.Prompt(ctx, text)
 }
 
+// PromptWithImages sends text and raw images, recording only text and the
+// agent's reply.
+func (s *Session) PromptWithImages(ctx context.Context, text string, images []harness.ACPImage) (harness.ACPTurn, error) {
+	return s.s.PromptWithImages(ctx, text, images)
+}
+
 // Close ends the session, then gives recorded turns a bounded chance to reach
 // the bank.
 func (s *Session) Close() error { return s.s.Close() }

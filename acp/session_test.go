@@ -48,6 +48,8 @@ func TestSessionWireContract(t *testing.T) {
 		expect("session/set_model", `{"sessionId":"bound","modelId":"model"}`, empty)
 		expect("session/set_config_option", `{"sessionId":"bound","configId":"effort","value":"high"}`, empty)
 		expect("session/prompt", `{"sessionId":"bound","prompt":[{"type":"text","text":"hello"}]}`, `"result":{"stopReason":"end_turn","usage":{"output":3}}`)
+		expect("session/prompt", `{"sessionId":"bound","prompt":[{"type":"text","text":"look"},{"type":"image","mimeType":"image/test","data":"AAE="},{"type":"image","mimeType":"image/other","data":"/w=="}]}`, `"result":{"stopReason":"end_turn"}`)
+		expect("session/prompt", `{"sessionId":"bound","prompt":[{"type":"text","text":"text only"}]}`, `"result":{"stopReason":"end_turn"}`)
 		expect("_session/steering", `{"sessionId":"bound","prompt":[{"type":"text","text":"wait"}],"_meta":{"steering":{"idleBehavior":"promptRequired"}}}`, `"result":{"outcome":"promptRequired"}`)
 		expect("session/cancel", `{"sessionId":"bound"}`, "")
 		expect("session/close", `{"sessionId":"bound"}`, empty)
@@ -88,6 +90,12 @@ func TestSessionWireContract(t *testing.T) {
 	}
 	if raw, err := s.Prompt(ctx, "hello"); err != nil || string(raw) != `{"stopReason":"end_turn","usage":{"output":3}}` {
 		t.Fatalf("prompt = %s, %v", raw, err)
+	}
+	if _, err := s.PromptWithImages(ctx, "look", []Image{{MIMEType: "image/test", Data: []byte{0, 1}}, {MIMEType: "image/other", Data: []byte{255}}}); err != nil {
+		t.Fatalf("image prompt: %v", err)
+	}
+	if _, err := s.PromptWithImages(ctx, "text only", nil); err != nil {
+		t.Fatalf("text-only image prompt: %v", err)
 	}
 	if outcome, err := s.Steer(ctx, "wait"); err != nil || outcome != "promptRequired" {
 		t.Fatalf("steer = %q, %v", outcome, err)

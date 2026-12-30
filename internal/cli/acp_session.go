@@ -1,16 +1,20 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"maps"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/Stonelinks/harness"
+	wire "github.com/Stonelinks/harness/acp"
 	pb "github.com/Stonelinks/harness/harness/v1"
 	"github.com/Stonelinks/harness/internal/store"
 )
@@ -26,9 +30,10 @@ type RecordedSession struct {
 	db         *sql.DB
 	stopUpload func()
 
-	mu   sync.Mutex
-	turn *acpEvents // the prompt in flight, or nil
-	base store.NextSeqsRow
+	mu         sync.Mutex
+	turn       *acpEvents // the prompt in flight, or nil
+	base       store.NextSeqsRow
+	redactions []string
 }
 
 // OpenACPSession opens an ACP session as the configuration says: the bank is
@@ -89,25 +94,47 @@ func (c Config) OpenACPSession(ctx context.Context, id string, opts harness.ACPS
 }
 
 // Prompt sends text and records the turn, its outcome and what the agent said.
-func (s *RecordedSession) Prompt(ctx context.Context, text string) (turn harness.ACPTurn, err error) {
-	if s.db == nil {
-		return s.ACPSession.Prompt(ctx, text)
+func (s *RecordedSession) Prompt(ctx context.Context, text string) (harness.ACPTurn, error) {
+	return s.PromptWithImages(ctx, text, nil)
+}
+
+// PromptWithImages validates and rejects image prompts before recording, then
+// uses the same turn path as Prompt.
+func (s *RecordedSession) PromptWithImages(ctx context.Context, text string, images []harness.ACPImage) (turn harness.ACPTurn, err error) {
+	if len(images) > 0 {
+		if err := ctx.Err(); err != nil {
+			return harness.ACPTurn{}, err
+		}
+		if !s.SupportsImages() {
+			return harness.ACPTurn{}, errors.New("ACP provider does not support image prompts")
+		}
+		if err := wire.ValidateImages(images); err != nil {
+			return harness.ACPTurn{}, err
+		}
 	}
-	invocation, err := s.begin(ctx, text)
+	if s.db == nil {
+		return s.ACPSession.PromptWithImages(ctx, text, images)
+	}
+	invocation, err := s.begin(ctx, text, images)
 	if err != nil {
 		return harness.ACPTurn{}, err
 	}
 	defer func() {
 		s.mu.Lock()
-		s.turn = nil
+		s.turn, s.redactions = nil, nil
 		s.mu.Unlock()
 		finishInvocation(s.db, invocation, acpOutcome(turn.StopReason, err, ctx.Err()), nil)
 	}()
-	return s.ACPSession.Prompt(ctx, text)
+	return s.ACPSession.PromptWithImages(ctx, text, images)
 }
 
 // begin creates the session on its first prompt and records the prompt.
-func (s *RecordedSession) begin(ctx context.Context, text string) (int64, error) {
+func (s *RecordedSession) begin(ctx context.Context, text string, images []harness.ACPImage) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.turn != nil {
+		return 0, errors.New("ACP session already has a prompt in progress")
+	}
 	q := store.New(s.db)
 	err := q.GetSession(ctx, &pb.Session{Id: s.id})
 	resumed := err == nil
@@ -126,10 +153,15 @@ func (s *RecordedSession) begin(ctx context.Context, text string) (int64, error)
 	}
 	h := &acpEvents{session: s.id}
 	u := &pb.Update{Native: s.ID, Replace: []*pb.Event{h.event(h.sequence(), "user", text)}}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.turn, s.base = h, base
-	return invocation, s.save(u)
+	for _, image := range images {
+		s.redactions = append(s.redactions, string(image.Data), base64.StdEncoding.EncodeToString(image.Data))
+	}
+	if err := s.save(u); err != nil {
+		s.turn, s.redactions = nil, nil
+		return 0, err
+	}
+	return invocation, nil
 }
 
 // record saves an update that arrives while a prompt is in flight.
@@ -139,7 +171,7 @@ func (s *RecordedSession) record(raw json.RawMessage) error {
 	if s.turn == nil {
 		return nil
 	}
-	if u := s.turn.update(raw); u != nil {
+	if u := s.turn.update(redactImageData(raw, s.redactions)); u != nil {
 		return s.save(u)
 	}
 	return nil
@@ -159,6 +191,67 @@ func (s *RecordedSession) save(u *pb.Update) error {
 		u.Trace.Seq += s.base.Trace
 	}
 	return saveUpdate(s.db, s.id, u)
+}
+
+// Scrub decoded values so escaped JSON is covered without changing field names.
+func redactImageData(raw json.RawMessage, secrets []string) json.RawMessage {
+	if len(secrets) == 0 && !bytes.Contains(raw, []byte(`"image"`)) {
+		return raw
+	}
+	var value any
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if decoder.Decode(&value) != nil {
+		return nil
+	}
+	redacted, changed := withoutImageData(value, secrets)
+	if !changed {
+		return raw
+	}
+	data, err := json.Marshal(redacted)
+	if err != nil {
+		return nil
+	}
+	return data
+}
+
+func withoutImageData(value any, secrets []string) (any, bool) {
+	switch value := value.(type) {
+	case string:
+		text := value
+		for _, secret := range secrets {
+			text = strings.ReplaceAll(text, secret, "[image omitted]")
+		}
+		return text, text != value
+	case map[string]any:
+		changed := false
+		if value["type"] == "image" {
+			if _, present := value["data"]; present {
+				delete(value, "data")
+				changed = true
+			}
+		}
+		for key, child := range value {
+			redacted, childChanged := withoutImageData(child, secrets)
+			if childChanged {
+				value[key] = redacted
+				changed = true
+			}
+		}
+		return value, changed
+	case []any:
+		changed := false
+		for i, child := range value {
+			redacted, childChanged := withoutImageData(child, secrets)
+			if childChanged {
+				value[i] = redacted
+				changed = true
+			}
+		}
+		return value, changed
+	default:
+		return value, false
+	}
 }
 
 // Close ends the session, then gives recorded turns a bounded chance to reach
