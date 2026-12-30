@@ -358,6 +358,13 @@ func TestHelperProcess(t *testing.T) {
 			}
 			send(map[string]any{"id": req.ID, "result": map[string]any{"configOptions": []object{}}})
 		case "session/prompt":
+			if model == "denied" || model == "quiet" {
+				if model == "denied" {
+					permission(901, "printf PROBE")
+				}
+				send(map[string]any{"id": req.ID, "result": map[string]any{"stopReason": "end_turn"}})
+				continue
+			}
 			if model == "image" {
 				var p struct{ Prompt []object }
 				if err := json.Unmarshal(req.Params, &p); err != nil {

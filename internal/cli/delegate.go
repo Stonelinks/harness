@@ -133,6 +133,7 @@ func remoteTurn(ctx context.Context, addr string, start *pb.Start, approve func(
 	if err := stream.Send(&pb.RunRequest{Value: &pb.RunRequest_Start{Start: start}}); err != nil && !errors.Is(err, io.EOF) {
 		return "", err
 	}
+	denied, answered := false, false
 	for {
 		response, err := stream.Recv()
 		if err != nil {
@@ -140,6 +141,9 @@ func remoteTurn(ctx context.Context, addr string, start *pb.Start, approve func(
 		}
 		switch v := response.Value.(type) {
 		case *pb.RunResponse_Update:
+			if u := v.Update; u.Append != nil && strings.TrimSpace(u.Append.Body) != "" {
+				answered = true
+			}
 			if err := emit(v.Update); err != nil {
 				return "", err
 			}
@@ -165,13 +169,18 @@ func remoteTurn(ctx context.Context, addr string, start *pb.Start, approve func(
 				decision.Allow = start.Session.Provider == harness.Claude && policy.remoteAllow(ctx, q.Command, q.AcpRequest)
 				decision.Cancel = !decision.Allow
 			}
+			denied = denied || !decision.Allow
 			if err := stream.Send(&pb.RunRequest{Value: &pb.RunRequest_Decision{Decision: decision}}); err != nil && !errors.Is(err, io.EOF) {
 				return "", err
 			}
 		case *pb.RunResponse_StopReason:
 			_, err := stream.Recv()
 			if errors.Is(err, io.EOF) {
-				return acp.StopReason(v.StopReason), nil
+				reason := acp.StopReason(v.StopReason)
+				if reason == acp.StopReasonEndTurn && denied && !answered && !start.Session.Yolo && start.Session.Provider == harness.Antigravity {
+					return reason, errors.New("permission denied and no answer from antigravity")
+				}
+				return reason, nil
 			}
 			if err == nil {
 				err = errors.New("unexpected message after end of turn")

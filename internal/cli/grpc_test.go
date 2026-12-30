@@ -104,6 +104,31 @@ func TestGRPCTurnMatchesLocal(t *testing.T) {
 	}
 }
 
+func TestDelegateDeniedWithoutAnswer(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(HistoryEnv, "")
+	t.Setenv(MemoryBankEnv, "off")
+	d := testDaemon(t)
+	id, reply, err := Delegate(t.Context(), d.addr, "", harness.Resolution{Harness: harness.Antigravity, Model: "denied"}, t.TempDir(), "go", false, false, "", nil)
+	if id == "" || reply.Text != "" || err == nil || !strings.Contains(err.Error(), "permission denied") || !strings.Contains(err.Error(), "no answer") {
+		t.Fatalf("denied Antigravity turn: id %q reply %+v error %v", id, reply, err)
+	}
+	var outcome string
+	if err := testHistoryDB(t).QueryRow("SELECT outcome FROM invocations WHERE session=?", id).Scan(&outcome); err != nil || outcome != "failed" {
+		t.Fatalf("recorded outcome %q, %v", outcome, err)
+	}
+	for _, test := range []struct{ provider, model, text string }{
+		{"fake", "denied", ""},
+		{harness.Antigravity, "quiet", ""},
+		{harness.Antigravity, "denied_reply", "model=denied_reply good=no evil=no unsupported=refused"},
+	} {
+		id, reply, err := Delegate(t.Context(), d.addr, "", harness.Resolution{Harness: test.provider, Model: test.model}, t.TempDir(), "go", false, false, "", nil)
+		if id == "" || reply.Text != test.text || err != nil {
+			t.Errorf("%s/%s: id %q reply %+v error %v; want text %q", test.provider, test.model, id, reply, err, test.text)
+		}
+	}
+}
+
 func TestNestedDelegateHistory(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
