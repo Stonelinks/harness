@@ -7,3 +7,4 @@ for script in scripts/*; do
 done
 shellcheck -x "${files[@]}"
 shfmt -d -i 4 -ci "${files[@]}"
+bash scripts/test-verify-bootstrap

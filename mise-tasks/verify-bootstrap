@@ -1,8 +1,47 @@
 #!/usr/bin/env bash
 #MISE description="Bootstrap a clean Linux image and run the unsigned checks inside it"
 set -euo pipefail
-image=$(mktemp)
-trap 'rm -f "$image"' EXIT
-docker build --iidfile "$image" .
+
+dir=$(mktemp -d "${TMPDIR:-/tmp}/harness-bootstrap.XXXXXXXXXXXX")
+trap 'rmdir "$dir"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+id=${dir##*.}
+tag=harness-bootstrap:$id
+
+existing=$(docker image ls --quiet "$tag")
+if [[ -n $existing ]]; then
+    echo "Refusing to overwrite $tag" >&2
+    exit 1
+fi
+
+owns_tag() {
+    local owner
+    owner=$(docker image inspect --format '{{ index .Config.Labels "harness.bootstrap" }}' "$tag") || return 1
+    [[ $owner == "$id" ]] || {
+        echo "Ownership changed for $tag" >&2
+        return 1
+    }
+}
+
+cleanup() {
+    local status=$? failed=0 current
+    trap '' INT TERM
+    if ! current=$(docker image ls --quiet "$tag"); then
+        failed=1
+    elif [[ -n $current ]]; then
+        if ! owns_tag || ! docker image rm --no-prune "$tag"; then
+            echo "Failed to clean up $tag" >&2
+            failed=1
+        fi
+    fi
+    rmdir "$dir" || failed=1
+    exit "$((status ? status : failed))"
+}
+trap cleanup EXIT
+
+# A unique label keeps the final image distinct even on a full cache hit.
+docker build --tag "$tag" --label "harness.bootstrap=$id" .
+owns_tag
 # Reap orphaned processes so they do not remain zombies in the container.
-docker run --rm --init "$(cat "$image")"
+docker run --rm --init --pull=never "$tag"

@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# Run with an empty command search path, even on a host with Docker installed.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+mktemp() {
+    [[ $* == "-d $TMPDIR/harness-bootstrap.XXXXXXXXXXXX" ]] || return 90
+    echo "$TMPDIR/harness-bootstrap.$RUN_ID"
+}
+
+rmdir() {
+    [[ $* == "$TMPDIR/harness-bootstrap.$RUN_ID" ]] || return 91
+    echo "done $RUN_ID"
+}
+
+docker() {
+    local ref=harness-bootstrap:$RUN_ID
+    case "$*" in
+        "image ls --quiet $ref")
+            if [[ -n $stored ]]; then echo present; fi
+            ;;
+        "build --tag $ref --label harness.bootstrap=$RUN_ID .")
+            echo "build $RUN_ID"
+            [[ -z $stored ]] || return 92
+            [[ $SCENARIO != build ]] || return 42
+            stored=$RUN_ID
+            ;;
+        "image inspect --format {{ index .Config.Labels \"harness.bootstrap\" }} $ref")
+            echo "$stored"
+            ;;
+        "run --rm --init --pull=never $ref")
+            echo "run $RUN_ID"
+            case $SCENARIO in
+                run | both) return 43 ;;
+                replace) stored=other ;;
+                overlap) RUN_ID=inner stored='' SCENARIO=ok "$BASH" "$0" ;;
+                term) kill -TERM "$$" ;;
+                int) kill -INT "$$" ;;
+            esac
+            ;;
+        "image rm --no-prune $ref")
+            echo "remove $RUN_ID"
+            [[ $stored == "$RUN_ID" ]] || return 93
+            [[ $SCENARIO != cleanup && $SCENARIO != both ]] || return 44
+            stored=
+            ;;
+        *)
+            echo "Unexpected docker $*" >&2
+            return 94
+            ;;
+    esac
+}
+export -f mktemp rmdir docker
+
+check() {
+    local output status=0
+    output=$(PATH=/dev/null TMPDIR=/tmp RUN_ID=outer stored=${4:-} SCENARIO=$1 "$BASH" mise-tasks/verify-bootstrap 2>&1) || status=$?
+    output=${output//$'\n'/ }
+    if [[ $status != "$2" || $output != "$3" ]]; then
+        echo "$1 exited $status with output $output" >&2
+        exit 1
+    fi
+}
+
+success="build outer run outer remove outer done outer"
+check ok 0 "$success"
+check run 43 "$success"
+check term 143 "$success"
+check int 130 "$success"
+check build 42 "build outer done outer"
+check collision 1 "Refusing to overwrite harness-bootstrap:outer done outer" outer
+check replace 1 "build outer run outer Ownership changed for harness-bootstrap:outer Failed to clean up harness-bootstrap:outer done outer"
+failure="build outer run outer remove outer Failed to clean up harness-bootstrap:outer done outer"
+check cleanup 1 "$failure"
+check both 43 "$failure"
+check overlap 0 "build outer run outer build inner run inner remove inner done inner remove outer done outer"

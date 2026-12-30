@@ -212,6 +212,7 @@ session, reply, err := cfg.Prompt(ctx, harness.ACPRequest{Harness: choice.Harnes
 After `bin/bootstrap`, run `source env.sh` or enable direnv in the checkout. Setup installs the pinned Ponytail coding rules for contributors. Run `mise tasks` to list the available tasks.
 
 - `mise run check` runs setup, generated-code checks, linters, Go race tests, clean Linux bootstrap, SSH provisioning and upgrades, and signed-in provider tests. The full check needs Docker, tmux, network access and provider logins. The live tests spend provider turns.
+- `mise run verify-bootstrap` builds a local image with a unique tag and label. Docker removes the container when it exits. On success, failure, or interruption, the task checks the label before removing its tag. Shared layers and Docker's build cache remain available for later runs.
 - `mise run test-go` runs the Go tests and test fixtures. `mise run generate --check` compares the committed protobuf and SQLite bindings against their sources.
 - `mise run test-live` checks sessions and delegation. `mise run check-tools` exercises model selection and a temporary MCP fixture across the providers. Fixture servers and skills are built or installed only for their tests.
 - `mise run prune-cli` removes only provider version directories under `dist/cli` that no local build references. `harness remote prune DEST` does the same for unused versions under the remote `~/.harness/cli`, including stale client-link checks. Neither removes harness builds or arbitrary user files; no build runs cleanup automatically.
