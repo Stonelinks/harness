@@ -31,6 +31,9 @@ func nativeHelperArgs(f execFlags) []string {
 	if f.dir != "" {
 		args = append(args, "--dir", f.dir)
 	}
+	if f.title != "" {
+		args = append(args, "--title", f.title)
+	}
 	if !f.yolo {
 		args = append(args, "--safe")
 	}
@@ -67,7 +70,7 @@ func runRemote(f execFlags, stdout, stderr io.Writer) error {
 		if f.hasExtra {
 			return usageErr("%s is an agent and does not take extra CLI arguments", t.harness)
 		}
-		to := target{on: f.on, dir: f.dir, sshArgs: cli.SavedSSHArgs(f.on)}
+		to := target{on: f.on, dir: f.dir, sshArgs: cli.SavedSSHArgs(f.on), title: f.title}
 		return delegateOut(to, t.harness, t.pin, t.prompt, f.yolo, false, "", stdout, stderr)
 	}
 	return nativeSSH(f, nil, tui, stdout, stderr)
@@ -160,7 +163,7 @@ func cmdNative(args []string, stdout, stderr io.Writer) (err error) {
 	if err != nil {
 		return err
 	}
-	if f.on != "" || (f.continueID != "" && (f.continueID != id || f.dir != "" || len(f.rest) > 1 || f.hasExtra || f.tui)) {
+	if f.on != "" || (f.continueID != "" && (f.continueID != id || f.dir != "" || f.title != "" || len(f.rest) > 1 || f.hasExtra || f.tui)) {
 		return usageErr(runUsage)
 	}
 	if err := os.Setenv(cli.MemoryBankEnv, "off"); err != nil {

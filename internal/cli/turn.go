@@ -138,7 +138,12 @@ func saveUpdate(db *sql.DB, id string, u *pb.Update) error {
 		}
 	}
 	if u.Append != nil || len(u.Replace) > 0 {
-		if err := q.UpdateSessionTitleAndTime(ctx, &pb.Session{Id: id, Updated: time.Now().UnixMilli()}); err != nil {
+		if err := q.TouchSession(ctx, &pb.Session{Id: id, Updated: time.Now().UnixMilli()}); err != nil {
+			return err
+		}
+	}
+	if u.Title != "" {
+		if err := saveProviderTitle(ctx, q, id, u.Title); err != nil {
 			return err
 		}
 	}

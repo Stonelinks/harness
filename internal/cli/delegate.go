@@ -57,7 +57,16 @@ func dialDaemon(addr string) (*grpc.ClientConn, error) {
 // streamed output belong to the caller. The returned ID names the
 // conversation for Continue.
 func Delegate(ctx context.Context, addr, host string, res harness.Resolution, dir, prompt string, yolo, chrome bool, systemPrompt string, observe func(*pb.Update)) (string, harness.ACPReply, error) {
+	return DelegateWithTitle(ctx, addr, host, res, dir, prompt, yolo, chrome, systemPrompt, "", observe)
+}
+
+// DelegateWithTitle is Delegate with a label for the conversation. An empty
+// title derives one.
+func DelegateWithTitle(ctx context.Context, addr, host string, res harness.Resolution, dir, prompt string, yolo, chrome bool, systemPrompt, title string, observe func(*pb.Update)) (string, harness.ACPReply, error) {
 	start := newTurn(res, dir, prompt, yolo)
+	if err := setTitle(start.Session, title); err != nil {
+		return "", harness.ACPReply{}, err
+	}
 	start.Session.Host = host
 	start.Session.Chrome = chrome
 	start.SystemPrompt = systemPrompt

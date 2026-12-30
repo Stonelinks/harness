@@ -193,7 +193,7 @@ func TestLiveSessions(t *testing.T) {
 	// mapping is independent of the native ID chosen by the recorder.
 	for _, prefilled := range []bool{false, true} {
 		for i, p := range providers {
-			args := []string{"run", "--safe", "--tui", p, "easy"}
+			args := []string{"run", "--safe", "--tui", "--title", "Native " + p, p, "easy"}
 			other := ""
 			if prefilled {
 				args = append(args, livePrompt(first))
@@ -291,7 +291,7 @@ func TestLiveSessions(t *testing.T) {
 			t.Fatal(err)
 		}
 		s := &liveSession{provider: harness.Antigravity, words: []string{"acorn"}}
-		if err := db.QueryRow("SELECT id FROM sessions WHERE provider=? AND title=?", harness.Antigravity, shortTitle(livePrompt("acorn"))).Scan(&s.id); err != nil {
+		if err := db.QueryRow("SELECT s.id FROM sessions s JOIN events e ON e.session=s.id WHERE s.provider=? AND e.seq=0 AND e.role='user' AND e.body=?", harness.Antigravity, livePrompt("acorn")).Scan(&s.id); err != nil {
 			t.Fatal(err)
 		}
 		if !liveMatches(recordedEvents(t, db, s.id), s.words) {
@@ -314,6 +314,11 @@ func TestLiveSessions(t *testing.T) {
 	paths := map[string]bool{}
 	for _, s := range sessions {
 		m.waitExit(s)
+		if s.words[0] == first {
+			if title, source := titleOf(t, db, s.id); title != "Native "+s.provider || source != titleExplicit {
+				t.Fatalf("%s title after native continuation: %q (%s)", s.provider, title, source)
+			}
+		}
 		var native, path string
 		if err := db.QueryRow("SELECT native,COALESCE(a.path,s.path) FROM sessions s LEFT JOIN acp_resume a ON a.session=s.id WHERE s.id=?", s.id).Scan(&native, &path); err != nil {
 			t.Fatal(err)

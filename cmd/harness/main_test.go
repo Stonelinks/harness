@@ -83,13 +83,19 @@ func TestExecutionFlags(t *testing.T) {
 		{"--system-prompt-file", file("binary.md", "\xff\xfe")},
 		{"--system-prompt-file", prompt, "--system-prompt-file", prompt},
 		{"--system-prompt-file"},
+		{"--title"},
+		{"--title", " \n"},
+		{"--title", "\xff"},
+		{"--title", " -x"},
+		{"--title", "a", "--title", "b"},
 	} {
 		var e *exit
 		if _, err := parseExecFlags(args); !errors.As(err, &e) || e.code != 2 {
 			t.Errorf("%q: %v", args, err)
 		}
 	}
-	for _, args := range [][]string{{"--safe", "--yolo"}, {"--bogus"}, {"--on", "-bad"}, {"--dir", ""}, {"--continue", "id", "--on", "box"}, {"resume", "--dir", "x", "id"}, {"delegate", "--continue", "id", ""}} {
+	for _, args := range [][]string{{"--safe", "--yolo"}, {"--bogus"}, {"--on", "-bad"}, {"--dir", ""}, {"--continue", "id", "--on", "box"}, {"resume", "--dir", "x", "id"}, {"delegate", "--continue", "id", ""},
+		{"--continue", "id", "--title", "x", "hi"}, {"resume", "--title", "x", "id"}, {"delegate", "--continue", "id", "--title", "x", "hi"}} {
 		var e *exit
 		var out bytes.Buffer
 		if err := run(args, &out, &out); !errors.As(err, &e) || e.code != 2 {

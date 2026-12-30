@@ -210,6 +210,50 @@ func TestRecordedSessionImages(t *testing.T) {
 	}
 }
 
+// A title can follow an image turn, when the bytes to redact are gone.
+func TestRecordedSessionImageTitles(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(recallTurnEnv, "")
+	t.Setenv("HARNESS_TEST_IMAGE_SUPPORT", "true")
+	d := testDaemon(t)
+	path := filepath.Join(t.TempDir(), "history.db")
+	cfg := Config{History: path}
+	opts := harness.ACPSessionOptions{Harness: "fake", Dir: t.TempDir(), Model: "image", Via: d.local}
+	s, err := cfg.OpenACPSession(t.Context(), "image-title", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.Open(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	check := func(when string) {
+		t.Helper()
+		if err := s.record([]byte(`{"sessionId":"s1","update":{"sessionUpdate":"session_info_update","title":"c2VjcmV0"}}`)); err != nil {
+			t.Fatal(err)
+		}
+		if title, source := titleOf(t, db, "image-title"); title != "inspect" || source != "" {
+			t.Fatalf("title %s = %q (%s)", when, title, source)
+		}
+	}
+	if _, err := s.PromptWithImages(t.Context(), "inspect", []harness.ACPImage{{MIMEType: "image/test", Data: []byte("secret")}}); err != nil {
+		t.Fatal(err)
+	}
+	check("after the image turn")
+	if _, err := s.Prompt(t.Context(), "again"); err != nil {
+		t.Fatal(err)
+	}
+	check("after a later text turn")
+	opts.ResumeID = s.ID
+	_ = s.Close()
+	if s, err = cfg.OpenACPSession(t.Context(), "image-title", opts); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	check("after resuming")
+}
+
 func TestRecordedSessionImageValidation(t *testing.T) {
 	for _, c := range []struct {
 		name, support string

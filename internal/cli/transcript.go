@@ -241,6 +241,11 @@ func (r *sessionLaunch) capture(db *sql.DB, root string) error {
 			modified = wal.ModTime()
 		}
 	}
+	if r.Provider == harness.Kimi && r.TitleSource != titleExplicit {
+		if title := kimiTitle(path, r.Native); title != "" && title != r.sidecarTitle {
+			r.sidecarTitle, r.readAt = title, time.Time{}
+		}
+	}
 	if modified.Equal(r.readAt) {
 		return nil
 	}
@@ -329,14 +334,28 @@ func (r *sessionLaunch) save(db *sql.DB, path string, events transcript, raw []*
 		changed = changed || n > 0
 	}
 	if changed {
-		title, err := queries.FirstUserMessage(ctx, r.Id)
-		if err != nil {
+		if r.TitleSource != titleExplicit {
+			title, err := queries.FirstUserMessage(ctx, r.Id)
+			if err != nil {
+				return err
+			}
+			if title != "" {
+				if err := queries.SetFallbackTitle(ctx, &pb.Session{Id: r.Id, Title: shortTitle(title)}); err != nil {
+					return err
+				}
+			}
+		}
+		if err = queries.TouchSession(ctx, &pb.Session{Id: r.Id, Updated: time.Now().UnixMilli()}); err != nil {
 			return err
 		}
-		if title != "" {
-			title = shortTitle(title)
+	}
+	if r.Provider == harness.Kimi && r.TitleSource != titleExplicit {
+		if err := saveProviderTitle(ctx, queries, r.Id, r.sidecarTitle); err != nil {
+			return err
 		}
-		if err = queries.UpdateSessionTitleAndTime(ctx, &pb.Session{Id: r.Id, Title: title, Updated: time.Now().UnixMilli()}); err != nil {
+	}
+	if r.Provider == harness.Claude && r.TitleSource != titleExplicit {
+		if err := saveClaudeTitles(ctx, queries, r.Session, raw); err != nil {
 			return err
 		}
 	}

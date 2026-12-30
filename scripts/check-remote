@@ -190,7 +190,7 @@ remote_ssh "$remote_env $transport harness delegate antigravity easy legacy" >"$
 old_turn=$!
 # shellcheck disable=SC2016 # expanded on the remote
 until_remote 'grep -qx legacy "$HOME/.harness/home/executions" 2>/dev/null'
-harness delegate --on "$dest" antigravity easy first >"$tmp/turn-first" 2>"$tmp/first.log" &
+harness delegate --title "Remote delegation" --on "$dest" antigravity easy first >"$tmp/turn-first" 2>"$tmp/first.log" &
 first_turn=$!
 harness delegate --on "$dest" antigravity easy second >"$tmp/turn-second" 2>"$tmp/second.log" &
 second_turn=$!
@@ -219,6 +219,7 @@ test "$(harness delegate --continue "$session" third 2>"$tmp/third.log")" = "res
     cat "$tmp/third.log" >&2
     exit 1
 }
+grep -q "^$session .*Remote delegation" <<<"$(harness history 'Remote delegation')"
 
 # The Go module reaches the same machine through harness.SSH with a DIFFERENT
 # build checksum without stopping or replacing the CLI daemon.
@@ -250,7 +251,7 @@ runs() { remote_ssh 'wc -l <"$HOME/.harness/home/native-runs"'; }
 # A one-shot run takes its directory relative to the remote home, forwards
 # provider arguments intact and exits with the provider's code.
 code=0
-harness --on "$dest" --dir proj claude easy "exit 3" -- "two words" >"$tmp/oneshot" 2>"$tmp/oneshot.log" || code=$?
+harness --on "$dest" --title "Remote native" --dir proj claude easy "exit 3" -- "two words" >"$tmp/oneshot" 2>"$tmp/oneshot.log" || code=$?
 test "$code" = 3 || {
     cat "$tmp/oneshot" "$tmp/oneshot.log" >&2
     exit 1
@@ -274,6 +275,7 @@ harness --continue "$safe" --safe "safe again" >>"$tmp/safe-again" 2>&1
 harness --continue "$oneshot" --safe "lowered" >>"$tmp/safe-again" 2>&1
 test "$(grep -c "^yolo no$" "$tmp/safe-again")" = 3
 grep -qx "resumed lowered" "$tmp/safe-again"
+grep -q '"title": "Remote native"' <<<"$(harness history --session "$oneshot")"
 
 # Two native runs and a delegation share the machine at once, each in its own session.
 harness --on "$dest" claude easy "wait a" >"$tmp/native-a" 2>&1 &

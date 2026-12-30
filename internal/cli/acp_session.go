@@ -26,6 +26,7 @@ type RecordedSession struct {
 	*harness.ACPSession
 	c          Config
 	id         string
+	title      string // labels the history row the first prompt creates
 	opts       harness.ACPSessionOptions
 	db         *sql.DB
 	stopUpload func()
@@ -34,6 +35,7 @@ type RecordedSession struct {
 	turn       *acpEvents // the prompt in flight, or nil
 	base       store.NextSeqsRow
 	redactions []string
+	sentImages bool // the current session has had image input
 }
 
 // OpenACPSession opens an ACP session as the configuration says: the bank is
@@ -42,6 +44,19 @@ type RecordedSession struct {
 // empty. Opening again with the same id, as a caller that reopens a session per
 // turn does, extends that session's history.
 func (c Config) OpenACPSession(ctx context.Context, id string, opts harness.ACPSessionOptions) (*RecordedSession, error) {
+	return c.OpenACPSessionWithTitle(ctx, id, opts, "")
+}
+
+// OpenACPSessionWithTitle is OpenACPSession with a label for the session its
+// first prompt records. A session already in history keeps its title, and an
+// empty title derives one.
+func (c Config) OpenACPSessionWithTitle(ctx context.Context, id string, opts harness.ACPSessionOptions, title string) (*RecordedSession, error) {
+	if title != "" {
+		var err error
+		if title, err = CleanTitle(title); err != nil {
+			return nil, err
+		}
+	}
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}
@@ -62,7 +77,7 @@ func (c Config) OpenACPSession(ctx context.Context, id string, opts harness.ACPS
 	if err != nil {
 		return nil, err
 	}
-	s := &RecordedSession{c: c, id: id, opts: opts, stopUpload: func() {}}
+	s := &RecordedSession{c: c, id: id, title: title, opts: opts, stopUpload: func() {}}
 	s.opts.Dir = dir
 	if c.History != "" {
 		if s.db, err = c.historyDB(); err != nil {
@@ -87,9 +102,11 @@ func (c Config) OpenACPSession(ctx context.Context, id string, opts harness.ACPS
 		}
 		return nil, err
 	}
+	s.mu.Lock() // a title update can already be reading the ID
 	if s.id == "" {
 		s.id = s.ID
 	}
+	s.mu.Unlock()
 	return s, nil
 }
 
@@ -142,6 +159,9 @@ func (s *RecordedSession) begin(ctx context.Context, text string, images []harne
 		return 0, err
 	}
 	session := newSession(harness.Resolution{Harness: s.opts.Harness, Model: s.opts.Model, Effort: s.opts.Effort}, s.opts.Dir, text, false)
+	if s.title != "" {
+		session.Title, session.TitleSource = s.title, titleExplicit
+	}
 	session.Id, session.Updated = s.id, time.Now().UnixMilli()
 	invocation, err := startInvocation(s.db, session, "acp", resumed)
 	if err != nil {
@@ -151,9 +171,10 @@ func (s *RecordedSession) begin(ctx context.Context, text string, images []harne
 	if err != nil {
 		return 0, err
 	}
-	h := &acpEvents{session: s.id}
+	h := &acpEvents{session: s.id, systemPrompt: s.opts.SystemPrompt}
 	u := &pb.Update{Native: s.ID, Replace: []*pb.Event{h.event(h.sequence(), "user", text)}}
 	s.turn, s.base = h, base
+	s.sentImages = s.sentImages || len(images) > 0
 	for _, image := range images {
 		s.redactions = append(s.redactions, string(image.Data), base64.StdEncoding.EncodeToString(image.Data))
 	}
@@ -165,13 +186,26 @@ func (s *RecordedSession) begin(ctx context.Context, text string, images []harne
 }
 
 // record saves an update that arrives while a prompt is in flight.
+// Between prompts it saves only a title, which can follow the turn it names.
+// After image input it skips that too: the bytes to redact are no longer held.
 func (s *RecordedSession) record(raw json.RawMessage) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.turn == nil {
+		// A resumed session may have had image input in another process.
+		if s.db == nil || s.sentImages || s.opts.ResumeID != "" {
+			return nil
+		}
+		if u := (&acpEvents{systemPrompt: s.opts.SystemPrompt}).update(raw); u != nil && u.Title != "" {
+			// Optional metadata should never cancel an idle agent.
+			_ = saveUpdate(s.db, s.id, &pb.Update{Title: u.Title})
+		}
 		return nil
 	}
 	if u := s.turn.update(redactImageData(raw, s.redactions)); u != nil {
+		if s.sentImages {
+			u.Title = ""
+		}
 		return s.save(u)
 	}
 	return nil

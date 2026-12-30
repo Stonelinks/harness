@@ -121,7 +121,7 @@ func TestLiveDelegate(t *testing.T) {
 		}
 		served = append(served, p)
 		word := words[p]
-		if out := run("delegate", p, "easy", livePrompt(word)); !strings.EqualFold(strings.Trim(out, " \r\n.!*`"), word) {
+		if out := run("delegate", "--title", "Delegate "+p, p, "easy", livePrompt(word)); !strings.EqualFold(strings.Trim(out, " \r\n.!*`"), word) {
 			t.Fatalf("delegate %s printed %q, want %s", p, out, word)
 		}
 		if !recorded(p, livePrompt(word), word) {
@@ -129,12 +129,15 @@ func TestLiveDelegate(t *testing.T) {
 		}
 		// Only the first turn's conversation can answer the follow-up.
 		var id string
-		if err := db.QueryRow("SELECT id FROM sessions WHERE provider=? AND dir=? AND title=?", p, work, shortTitle(livePrompt(word))).Scan(&id); err != nil {
+		if err := db.QueryRow("SELECT s.id FROM sessions s JOIN events e ON e.session=s.id WHERE s.provider=? AND s.dir=? AND e.seq=0 AND e.role='user' AND e.body=?", p, work, livePrompt(word)).Scan(&id); err != nil {
 			t.Fatal(err)
 		}
 		const again = "Reply again with only the same word as before."
 		if out := run("delegate", "--continue", id, again); !strings.EqualFold(strings.Trim(out, " \r\n.!*`"), word) {
 			t.Fatalf("delegate --continue %s printed %q, want %s", p, out, word)
+		}
+		if title, source := titleOf(t, db, id); title != "Delegate "+p || source != titleExplicit {
+			t.Fatalf("delegate --continue %s: title %q (%s)", p, title, source)
 		}
 		var users, runs int
 		if err := db.QueryRow("SELECT (SELECT count(*) FROM events WHERE session=?1 AND role='user'), (SELECT count(*) FROM invocations WHERE session=?1)", id).Scan(&users, &runs); err != nil || users != 2 || runs != 2 {
@@ -256,7 +259,7 @@ func TestLiveDelegate(t *testing.T) {
 			t.Fatalf("%s delegating to %s through the MCP tool: output %q", driver, target, out)
 		}
 		var linked int
-		if err := db.QueryRow("SELECT count(*) FROM sessions AS child JOIN sessions AS parent ON parent.id = child.parent_session_id WHERE child.title=? AND parent.provider=?", shortTitle(inner), driver).Scan(&linked); err != nil || linked != 1 {
+		if err := db.QueryRow("SELECT count(*) FROM sessions AS child JOIN sessions AS parent ON parent.id = child.parent_session_id JOIN events AS e ON e.session = child.id WHERE e.seq=0 AND e.role='user' AND e.body=? AND parent.provider=?", inner, driver).Scan(&linked); err != nil || linked != 1 {
 			t.Fatalf("MCP child linked to %s: count %d, %v", driver, linked, err)
 		}
 		t.Logf("%d shell delegations (%s) and one from %s to %s through the MCP tool, each verified in SQLite", len(served), strings.Join(served, ", "), driver, target)

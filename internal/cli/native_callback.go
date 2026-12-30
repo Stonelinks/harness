@@ -130,7 +130,13 @@ func (r *nativeReceiver) Open(ctx context.Context, req *pb.NativeStart) (*pb.Nat
 		if s.Native != "" && (s.Provider != harness.Claude || s.Native != r.Id) {
 			return nil, errors.New("unexpected initial provider ID")
 		}
-		s.Host, s.Title = r.Host, shortTitle(s.Title)
+		title, source := s.Title, s.TitleSource
+		s.Host, s.Title, s.TitleSource = r.Host, shortTitle(title), ""
+		if source == titleExplicit {
+			if err := setTitle(s, title); err != nil {
+				return nil, err
+			}
+		}
 		r.Session = s
 	}
 	r.Updated = time.Now().UnixMilli()
@@ -176,6 +182,7 @@ func (r *nativeReceiver) Sync(_ context.Context, req *pb.NativeSnapshot) (*pb.Na
 		}
 	}
 	r.Native, r.firstSeq = req.Native, first
+	r.sidecarTitle = clipTitle(req.ProviderTitle)
 	if err := r.save(r.db, req.Path, req.Events, req.Traces); err != nil {
 		return nil, err
 	}
@@ -189,6 +196,7 @@ func (r *nativeReceiver) Sync(_ context.Context, req *pb.NativeSnapshot) (*pb.Na
 type nativePrefix struct {
 	events, traces int
 	digest         []byte
+	title          string
 }
 
 func (r *sessionLaunch) sendChanges(path string, events transcript, raw []*pb.TraceEvent) error {
@@ -205,19 +213,25 @@ func (r *sessionLaunch) sendChanges(path string, events transcript, raw []*pb.Tr
 		h.Write(e.Payload)
 	}
 	digest := h.Sum(nil)
-	if len(raw) != previous.traces || !bytes.Equal(digest, previous.digest) {
-		if err := r.syncNative(path, events[start:], raw[offset:], maxRecordSize); err != nil {
-			return err
+	if len(raw) == previous.traces && bytes.Equal(digest, previous.digest) {
+		if r.sidecarTitle == previous.title {
+			r.sent = previous
+			return nil
 		}
+		// Only the separate session metadata changed.
+		start, offset = len(events), len(raw)
 	}
-	r.sent = nativePrefix{len(events), len(raw), digest}
+	if err := r.syncNative(path, events[start:], raw[offset:], maxRecordSize); err != nil {
+		return err
+	}
+	r.sent = nativePrefix{len(events), len(raw), digest, r.sidecarTitle}
 	return nil
 }
 
 // Bound each RPC, not the length of the conversation. A dropped batch is
 // recovered by replaying the file with the same event and trace keys.
 func (r *sessionLaunch) syncNative(path string, events transcript, raw []*pb.TraceEvent, limit int) error {
-	batch := &pb.NativeSnapshot{Session: r.Id, Native: r.Native, Path: path, Events: events, Traces: raw}
+	batch := &pb.NativeSnapshot{Session: r.Id, Native: r.Native, Path: path, Events: events, Traces: raw, ProviderTitle: r.sidecarTitle}
 	if proto.Size(batch) > limit {
 		if len(events)+len(raw) < 2 {
 			return errors.New("native record exceeds callback size limit")

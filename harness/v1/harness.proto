@@ -19,6 +19,7 @@ message Session {
   optional string parent_session_id = 11;
   string host = 12; // SSH destination, empty for this machine
   bool chrome = 13; // enable Claude in Chrome for this invocation only
+  string title_source = 14; // explicit, custom, provider, or empty for a title from the prompt
 }
 
 message Invocation {
@@ -62,6 +63,7 @@ message NativeSnapshot {
   string path = 3;
   repeated Event events = 4;
   repeated TraceEvent traces = 5;
+  string provider_title = 6; // session metadata stored outside the transcript
 }
 
 message NativeAck {}
@@ -125,6 +127,7 @@ message Update {
   repeated Event replace = 3;
   TraceEvent trace = 4;
   optional string tool_title = 5;
+  string title = 6; // the provider's own name for the conversation
 }
 
 message RunRequest {

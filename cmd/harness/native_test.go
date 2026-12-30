@@ -40,6 +40,11 @@ func TestNativeHelperArgs(t *testing.T) {
 			want: []string{"_native", "--dir", "proj", "claude", "easy", "exit 3", "--", "two words", "--flag"},
 		},
 		{
+			name: "title",
+			in:   []string{"--on", "box", "--title", " two\nwords ", "claude", "easy", "hi"},
+			want: []string{"_native", "--title", "two words", "claude", "easy", "hi"},
+		},
+		{
 			name:    "safe tui with prompt",
 			in:      []string{"--safe", "--on", "box", "--tui", "claude", "easy", "hi"},
 			want:    []string{"_native", "--safe", "--tui", "claude", "easy", "hi"},

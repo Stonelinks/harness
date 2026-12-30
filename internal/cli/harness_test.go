@@ -452,6 +452,9 @@ func TestHelperProcess(t *testing.T) {
 			update("s1", object{"sessionUpdate": "tool_call", "toolCallId": "t", "title": "Read", "rawInput": object{"token": "hidden"}})
 			update("s1", object{"sessionUpdate": "tool_call_update", "toolCallId": "t", "content": []object{{"type": "content", "content": object{"type": "text", "text": "result"}}}})
 			update("s1", object{"sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "completed"})
+			if model == "title" {
+				update("s1", object{"sessionUpdate": "session_info_update", "title": "Named by provider"})
+			}
 			if model == "interrupt" {
 				os.Exit(0)
 			}
@@ -606,16 +609,16 @@ func TestAgentTurn(t *testing.T) {
 			streamed.WriteString(u.Append.Body)
 		}
 	}
-	id, reply, err := (Manifest{}).AgentTurn(t.Context(), nil, res, t.TempDir(), "go", true, false, "", observe)
+	id, reply, err := (Manifest{}).AgentTurn(t.Context(), nil, res, t.TempDir(), "go", true, false, "", "Named agent", observe)
 	if err != nil || reply.Session != "s1" || reply.Text == "" || streamed.String() != reply.Text {
 		t.Fatalf("AgentTurn = %q, %+v, %v, streamed %q", id, reply, err, streamed.String())
 	}
 	session, err := SavedSession(id, false)
-	if err != nil || session.Provider != "fake-bot" || session.Native != "s1" {
+	if err != nil || session.Provider != "fake-bot" || session.Native != "s1" || session.Title != "Named agent" {
 		t.Fatalf("SavedSession = %+v, %v", session, err)
 	}
 	// The helper exits 3 unless the continued turn resumes session s1.
-	if _, reply, err = (Manifest{}).AgentTurn(t.Context(), session, harness.Resolution{}, "", "again", false, false, "", nil); err != nil || reply.Text == "" {
+	if _, reply, err = (Manifest{}).AgentTurn(t.Context(), session, harness.Resolution{}, "", "again", false, false, "", "", nil); err != nil || reply.Text == "" {
 		t.Fatalf("continued AgentTurn = %+v, %v", reply, err)
 	}
 }

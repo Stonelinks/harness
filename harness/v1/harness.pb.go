@@ -36,8 +36,9 @@ type Session struct {
 	Path            string                 `protobuf:"bytes,9,opt,name=path,proto3" json:"path,omitempty"`
 	Updated         int64                  `protobuf:"varint,10,opt,name=updated,proto3" json:"updated,omitempty"`
 	ParentSessionId *string                `protobuf:"bytes,11,opt,name=parent_session_id,json=parentSessionId,proto3,oneof" json:"parent_session_id,omitempty"`
-	Host            string                 `protobuf:"bytes,12,opt,name=host,proto3" json:"host,omitempty"`      // SSH destination, empty for this machine
-	Chrome          bool                   `protobuf:"varint,13,opt,name=chrome,proto3" json:"chrome,omitempty"` // enable Claude in Chrome for this invocation only
+	Host            string                 `protobuf:"bytes,12,opt,name=host,proto3" json:"host,omitempty"`                                  // SSH destination, empty for this machine
+	Chrome          bool                   `protobuf:"varint,13,opt,name=chrome,proto3" json:"chrome,omitempty"`                             // enable Claude in Chrome for this invocation only
+	TitleSource     string                 `protobuf:"bytes,14,opt,name=title_source,json=titleSource,proto3" json:"title_source,omitempty"` // explicit, custom, provider, or empty for a title from the prompt
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -161,6 +162,13 @@ func (x *Session) GetChrome() bool {
 		return x.Chrome
 	}
 	return false
+}
+
+func (x *Session) GetTitleSource() string {
+	if x != nil {
+		return x.TitleSource
+	}
+	return ""
 }
 
 type Invocation struct {
@@ -450,6 +458,7 @@ type NativeSnapshot struct {
 	Path          string                 `protobuf:"bytes,3,opt,name=path,proto3" json:"path,omitempty"`
 	Events        []*Event               `protobuf:"bytes,4,rep,name=events,proto3" json:"events,omitempty"`
 	Traces        []*TraceEvent          `protobuf:"bytes,5,rep,name=traces,proto3" json:"traces,omitempty"`
+	ProviderTitle string                 `protobuf:"bytes,6,opt,name=provider_title,json=providerTitle,proto3" json:"provider_title,omitempty"` // session metadata stored outside the transcript
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -517,6 +526,13 @@ func (x *NativeSnapshot) GetTraces() []*TraceEvent {
 		return x.Traces
 	}
 	return nil
+}
+
+func (x *NativeSnapshot) GetProviderTitle() string {
+	if x != nil {
+		return x.ProviderTitle
+	}
+	return ""
 }
 
 type NativeAck struct {
@@ -979,6 +995,7 @@ type Update struct {
 	Replace       []*Event               `protobuf:"bytes,3,rep,name=replace,proto3" json:"replace,omitempty"`
 	Trace         *TraceEvent            `protobuf:"bytes,4,opt,name=trace,proto3" json:"trace,omitempty"`
 	ToolTitle     *string                `protobuf:"bytes,5,opt,name=tool_title,json=toolTitle,proto3,oneof" json:"tool_title,omitempty"`
+	Title         string                 `protobuf:"bytes,6,opt,name=title,proto3" json:"title,omitempty"` // the provider's own name for the conversation
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1044,6 +1061,13 @@ func (x *Update) GetTrace() *TraceEvent {
 func (x *Update) GetToolTitle() string {
 	if x != nil && x.ToolTitle != nil {
 		return *x.ToolTitle
+	}
+	return ""
+}
+
+func (x *Update) GetTitle() string {
+	if x != nil {
+		return x.Title
 	}
 	return ""
 }
@@ -1265,7 +1289,7 @@ var File_harness_v1_harness_proto protoreflect.FileDescriptor
 const file_harness_v1_harness_proto_rawDesc = "" +
 	"\n" +
 	"\x18harness/v1/harness.proto\x12\n" +
-	"harness.v1\"\xd8\x02\n" +
+	"harness.v1\"\xfb\x02\n" +
 	"\aSession\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1a\n" +
 	"\bprovider\x18\x02 \x01(\tR\bprovider\x12\x10\n" +
@@ -1280,7 +1304,8 @@ const file_harness_v1_harness_proto_rawDesc = "" +
 	" \x01(\x03R\aupdated\x12/\n" +
 	"\x11parent_session_id\x18\v \x01(\tH\x00R\x0fparentSessionId\x88\x01\x01\x12\x12\n" +
 	"\x04host\x18\f \x01(\tR\x04host\x12\x16\n" +
-	"\x06chrome\x18\r \x01(\bR\x06chromeB\x14\n" +
+	"\x06chrome\x18\r \x01(\bR\x06chrome\x12!\n" +
+	"\ftitle_source\x18\x0e \x01(\tR\vtitleSourceB\x14\n" +
 	"\x12_parent_session_id\"\xfa\x01\n" +
 	"\n" +
 	"Invocation\x12\x0e\n" +
@@ -1311,13 +1336,14 @@ const file_harness_v1_harness_proto_rawDesc = "" +
 	"\apayload\x18\x04 \x01(\fR\apayload\"N\n" +
 	"\vNativeStart\x12-\n" +
 	"\asession\x18\x01 \x01(\v2\x13.harness.v1.SessionR\asession\x12\x10\n" +
-	"\x03tui\x18\x02 \x01(\bR\x03tui\"\xb1\x01\n" +
+	"\x03tui\x18\x02 \x01(\bR\x03tui\"\xd8\x01\n" +
 	"\x0eNativeSnapshot\x12\x18\n" +
 	"\asession\x18\x01 \x01(\tR\asession\x12\x16\n" +
 	"\x06native\x18\x02 \x01(\tR\x06native\x12\x12\n" +
 	"\x04path\x18\x03 \x01(\tR\x04path\x12)\n" +
 	"\x06events\x18\x04 \x03(\v2\x11.harness.v1.EventR\x06events\x12.\n" +
-	"\x06traces\x18\x05 \x03(\v2\x16.harness.v1.TraceEventR\x06traces\"\v\n" +
+	"\x06traces\x18\x05 \x03(\v2\x16.harness.v1.TraceEventR\x06traces\x12%\n" +
+	"\x0eprovider_title\x18\x06 \x01(\tR\rproviderTitle\"\v\n" +
 	"\tNativeAck\"?\n" +
 	"\rRecallRequest\x12\x18\n" +
 	"\asession\x18\x01 \x01(\tR\asession\x12\x14\n" +
@@ -1348,14 +1374,15 @@ const file_harness_v1_harness_proto_rawDesc = "" +
 	"\x12PermissionDecision\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x14\n" +
 	"\x05allow\x18\x02 \x01(\bR\x05allow\x12\x16\n" +
-	"\x06cancel\x18\x03 \x01(\bR\x06cancel\"\xd9\x01\n" +
+	"\x06cancel\x18\x03 \x01(\bR\x06cancel\"\xef\x01\n" +
 	"\x06Update\x12\x16\n" +
 	"\x06native\x18\x01 \x01(\tR\x06native\x12)\n" +
 	"\x06append\x18\x02 \x01(\v2\x11.harness.v1.EventR\x06append\x12+\n" +
 	"\areplace\x18\x03 \x03(\v2\x11.harness.v1.EventR\areplace\x12,\n" +
 	"\x05trace\x18\x04 \x01(\v2\x16.harness.v1.TraceEventR\x05trace\x12\"\n" +
 	"\n" +
-	"tool_title\x18\x05 \x01(\tH\x00R\ttoolTitle\x88\x01\x01B\r\n" +
+	"tool_title\x18\x05 \x01(\tH\x00R\ttoolTitle\x88\x01\x01\x12\x14\n" +
+	"\x05title\x18\x06 \x01(\tR\x05titleB\r\n" +
 	"\v_tool_title\"\xb6\x01\n" +
 	"\n" +
 	"RunRequest\x12)\n" +

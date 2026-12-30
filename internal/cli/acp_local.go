@@ -27,6 +27,12 @@ func ACPPrompt(ctx context.Context, req harness.ACPRequest) (harness.ACPReply, e
 // bank, recorded, uploaded, and with the recall tool. It returns the turn's
 // history ID, which names nothing when history is off.
 func (c Config) Prompt(ctx context.Context, req harness.ACPRequest) (string, harness.ACPReply, error) {
+	return c.PromptWithTitle(ctx, req, "")
+}
+
+// PromptWithTitle is Prompt with a label for the turn's session. An empty
+// title derives one.
+func (c Config) PromptWithTitle(ctx context.Context, req harness.ACPRequest, title string) (string, harness.ACPReply, error) {
 	if err := c.Validate(); err != nil {
 		return "", harness.ACPReply{}, err
 	}
@@ -34,15 +40,15 @@ func (c Config) Prompt(ctx context.Context, req harness.ACPRequest) (string, har
 		return "", harness.ACPReply{}, err
 	}
 	_, own := req.MCP["harness"]
-	return c.acpPrompt(ctx, req, c.Recall && !own)
+	return c.acpPrompt(ctx, req, c.Recall && !own, title)
 }
 
 // ACPPrompt runs an ACP turn, recorded and uploaded as configured.
 func (c Config) ACPPrompt(ctx context.Context, req harness.ACPRequest) (string, harness.ACPReply, error) {
-	return c.acpPrompt(ctx, req, false)
+	return c.acpPrompt(ctx, req, false, "")
 }
 
-func (c Config) acpPrompt(ctx context.Context, req harness.ACPRequest, recall bool) (string, harness.ACPReply, error) {
+func (c Config) acpPrompt(ctx context.Context, req harness.ACPRequest, recall bool, title string) (string, harness.ACPReply, error) {
 	var host string
 	if ssh, remote := req.Via.(interface{ SSHHost() string }); remote {
 		if s, ok := req.Via.(*harness.SSH); ok && s == nil {
@@ -83,6 +89,9 @@ func (c Config) acpPrompt(ctx context.Context, req harness.ACPRequest, recall bo
 		}
 	}
 	start := newTurn(harness.Resolution{Harness: req.Harness, Model: req.Model, Effort: req.Effort}, dir, req.Prompt, false)
+	if err := setTitle(start.Session, title); err != nil {
+		return "", harness.ACPReply{}, err
+	}
 	start.Session.Host = host
 	if recall {
 		server := harness.Server{}
@@ -118,7 +127,8 @@ func (c Config) acpPrompt(ctx context.Context, req harness.ACPRequest, recall bo
 // AgentTurn runs one turn of an agent over ACP in this process,
 // recorded in history. A nil session starts a conversation; one from
 // SavedSession continues it. yolo approves what the agent asks.
-func (m Manifest) AgentTurn(ctx context.Context, session *pb.Session, res harness.Resolution, dir, prompt string, yolo, chrome bool, systemPrompt string, observe func(*pb.Update)) (string, harness.ACPReply, error) {
+// title labels a new conversation; an empty one is derived.
+func (m Manifest) AgentTurn(ctx context.Context, session *pb.Session, res harness.Resolution, dir, prompt string, yolo, chrome bool, systemPrompt, title string, observe func(*pb.Update)) (string, harness.ACPReply, error) {
 	start := &pb.Start{Session: session, Prompt: prompt}
 	if session == nil {
 		dir, err := filepath.Abs(dir)
@@ -126,6 +136,9 @@ func (m Manifest) AgentTurn(ctx context.Context, session *pb.Session, res harnes
 			return "", harness.ACPReply{}, err
 		}
 		start = newTurn(res, dir, prompt, yolo)
+		if err := setTitle(start.Session, title); err != nil {
+			return "", harness.ACPReply{}, err
+		}
 	}
 	turn, policy := m.bindTurn()
 	if policy != nil {
@@ -198,7 +211,7 @@ func acpOutcome(stop acp.StopReason, err, ctxErr error) string {
 }
 
 func driveACP(ctx context.Context, start *pb.Start, req harness.ACPRequest, emit emitUpdate) (acp.StopReason, error) {
-	h := acpEvents{session: start.Session.Id}
+	h := acpEvents{session: start.Session.Id, systemPrompt: req.SystemPrompt}
 	req.Harness, req.Dir, req.Model, req.Effort, req.Prompt = start.Session.Provider, start.Session.Dir, start.Session.Model, start.Session.Effort, start.Prompt
 	if start.Session.Native != "" { // a continued turn; otherwise keep the caller's ResumeID
 		req.ResumeID = start.Session.Native

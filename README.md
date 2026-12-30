@@ -33,6 +33,7 @@ harness --safe --tui claude easy
 harness setup
 harness check --harness codex --tier easy
 harness check --tools --manifest ./tools.json --harness codex
+harness --title "Flaky parser tests" codex medium "Find out why the parser tests are flaky."
 harness --continue SESSION_ID "Now fix the second finding too."
 harness history "tests"
 harness resume --safe SESSION_ID
@@ -64,6 +65,8 @@ harness delegate --safe --on my-host --dir /srv/project codex easy "Summarize th
 harness remote list
 harness remote stop my-host
 ```
+
+Use `--title <text>` to label a new session in `harness history`. Runs, the TUI and delegations take it, locally or with `--on`. The label stays through later turns, so `resume` and `--continue` reject the flag. Without it, history shows a title reported over ACP, in Claude's native transcript or in Kimi's session metadata. Recorded ACP sessions ignore provider titles after an image prompt and skip late title updates between prompts on resume. Otherwise it uses the prompt, skipping leading instruction blocks and long text ahead of a marked task such as `## Task` or `Task:`. The saved transcript is unchanged.
 
 `--on` runs the provider’s CLI on that machine. Without a prompt, it opens a terminal that follows resizes and passes Ctrl-C. With a prompt, it runs once and returns the provider’s exit code. Use `--tui` to open the terminal with a first prompt. Relative paths in `--dir` start at the current directory locally and at the remote home over SSH. Arguments after `--` go to the provider for a run and to SSH for a remote delegation or setup.
 
@@ -204,6 +207,8 @@ cfg := history.Config{
 }
 session, reply, err := cfg.Prompt(ctx, harness.ACPRequest{Harness: choice.Harness, Model: choice.Model, Dir: workdir, Prompt: prompt})
 ```
+
+To label the session, call `cfg.PromptWithTitle(ctx, req, title)` or `cfg.OpenACPSessionWithTitle(ctx, id, opts, title)`. The title applies to a new history row only. An empty title behaves like the call without one, and a blank or invalid UTF-8 title is an error.
 
 `Prompt` takes the same request as `harness.ACPPrompt` and also returns the turn's ID in the history file. `Recall` searches the bank directly and `Check` reports a configuration that cannot work or a required bank that does not answer. `OpenACPSession(ctx, id, opts)` does the same for a long-lived `harness.ACPSession`: it checks the bank, gives a local agent the recall tool unless `opts.MCP` already has a `harness` server, and records each prompt under `id`, or under the provider's session ID when `id` is empty. Opening again with the same `id`, or resuming the same provider session with an empty one, extends that history, so an application that opens a session per turn keeps one conversation. `history.FromEnv()` is the CLI's own configuration (its history file, its bank, required unless `HARNESS_MEMORY_OPTIONAL` is set), for an application that should share the CLI's history and memory. Explicit `history.Config` banks ignore any enclosing CLI delegation environment (`HARNESS_RECALL_TURN`). The recall tool is served by the `harness` binary from `Config.Runtime`, a private `<exe-dir>/.harness` bundle, or PATH. This package brings in SQLite; the other two do not.
 

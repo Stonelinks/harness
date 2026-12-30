@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"time"
 
@@ -20,14 +19,15 @@ import (
 
 type sessionLaunch struct {
 	*pb.Session
-	invocation int64
-	extra      []string
-	readAt     time.Time
-	resumed    bool
-	callback   pb.NativeClient
-	deadline   time.Time // remote native provider deadline, zero for unlimited
-	sent       nativePrefix
-	captureErr error
+	invocation   int64
+	extra        []string
+	readAt       time.Time
+	resumed      bool
+	callback     pb.NativeClient
+	deadline     time.Time // remote native provider deadline, zero for unlimited
+	sent         nativePrefix
+	captureErr   error
+	sidecarTitle string // native metadata delivered separately from raw records
 	// An ACP prefix can have different message boundaries from the native file.
 	skipNative, firstSeq int64
 }
@@ -302,12 +302,4 @@ func (r *sessionLaunch) follow(db *sql.DB, root string, process *os.Process, sta
 		}
 	}()
 	return func() { close(stop); <-done; finishUpload() }
-}
-
-func shortTitle(s string) string {
-	s = strings.Join(strings.Fields(s), " ")
-	if s == "" {
-		return "Untitled session"
-	}
-	return string([]rune(s)[:min(len([]rune(s)), 100)])
 }

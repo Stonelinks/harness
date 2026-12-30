@@ -76,16 +76,16 @@ func (q *Queries) FinishInvocation(ctx context.Context, record *pb.Invocation) e
 }
 
 func (q *Queries) CreateSession(ctx context.Context, record *pb.Session) error {
-	const query = "INSERT INTO sessions (id, provider, dir, title, model, effort, yolo, native, updated, parent_session_id, host)\nVALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+	const query = "INSERT INTO sessions (id, provider, dir, title, model, effort, yolo, native, updated, parent_session_id, host, title_source)\nVALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 
-	_, err := q.db.ExecContext(ctx, query, record.Id, record.Provider, record.Dir, record.Title, record.Model, record.Effort, record.Yolo, record.Native, record.Updated, record.ParentSessionId, record.Host)
+	_, err := q.db.ExecContext(ctx, query, record.Id, record.Provider, record.Dir, record.Title, record.Model, record.Effort, record.Yolo, record.Native, record.Updated, record.ParentSessionId, record.Host, record.TitleSource)
 	return err
 }
 
 func (q *Queries) GetSession(ctx context.Context, record *pb.Session) error {
-	const query = "SELECT id, provider, dir, title, model, effort, yolo, native, path, updated, parent_session_id, host FROM sessions WHERE id = ?"
+	const query = "SELECT id, provider, dir, title, model, effort, yolo, native, path, updated, parent_session_id, host, title_source FROM sessions WHERE id = ?"
 
-	return q.db.QueryRowContext(ctx, query, record.Id).Scan(&record.Id, &record.Provider, &record.Dir, &record.Title, &record.Model, &record.Effort, &record.Yolo, &record.Native, &record.Path, &record.Updated, &record.ParentSessionId, &record.Host)
+	return q.db.QueryRowContext(ctx, query, record.Id).Scan(&record.Id, &record.Provider, &record.Dir, &record.Title, &record.Model, &record.Effort, &record.Yolo, &record.Native, &record.Path, &record.Updated, &record.ParentSessionId, &record.Host, &record.TitleSource)
 }
 
 func (q *Queries) SetSessionNativeID(ctx context.Context, record *pb.Session) error {
@@ -102,10 +102,31 @@ func (q *Queries) SetSessionTranscript(ctx context.Context, record *pb.Session) 
 	return err
 }
 
-func (q *Queries) UpdateSessionTitleAndTime(ctx context.Context, record *pb.Session) error {
-	const query = "UPDATE sessions SET title = COALESCE(NULLIF(CAST(?1 AS TEXT), ''), title), updated = ?2\nWHERE id = ?3"
+func (q *Queries) TouchSession(ctx context.Context, record *pb.Session) error {
+	const query = "UPDATE sessions SET updated = ? WHERE id = ?"
 
-	_, err := q.db.ExecContext(ctx, query, record.Title, record.Updated, record.Id)
+	_, err := q.db.ExecContext(ctx, query, record.Updated, record.Id)
+	return err
+}
+
+func (q *Queries) SetFallbackTitle(ctx context.Context, record *pb.Session) error {
+	const query = "UPDATE sessions SET title = ? WHERE id = ? AND title_source = ''"
+
+	_, err := q.db.ExecContext(ctx, query, record.Title, record.Id)
+	return err
+}
+
+func (q *Queries) SetProviderTitle(ctx context.Context, record *pb.Session) error {
+	const query = "UPDATE sessions SET title = ?, title_source = 'provider' WHERE id = ? AND title_source IN ('', 'provider')"
+
+	_, err := q.db.ExecContext(ctx, query, record.Title, record.Id)
+	return err
+}
+
+func (q *Queries) SetCustomTitle(ctx context.Context, record *pb.Session) error {
+	const query = "UPDATE sessions SET title = ?, title_source = 'custom' WHERE id = ? AND title_source <> 'explicit'"
+
+	_, err := q.db.ExecContext(ctx, query, record.Title, record.Id)
 	return err
 }
 

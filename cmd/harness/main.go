@@ -36,7 +36,7 @@ const usage = `harness - one command for every agent CLI, at one tier ladder (ea
   harness tiers [--refresh]                      table of every harness x tier, with the registry revision;
                                                  --refresh fetches the published registry through gh api
   harness resolve <harness> <tier|model>         model + effort + the local command line it maps to
-  harness [run] [--on <ssh-destination>] [--dir <path>] [--safe] [--tui] [--chrome] [--system-prompt-file <path>] [harness] [tier|model] ["prompt"] [-- provider args]
+  harness [run] [--on <ssh-destination>] [--dir <path>] [--safe] [--tui] [--chrome] [--system-prompt-file <path>] [--title <text>] [harness] [tier|model] ["prompt"] [-- provider args]
                                                  run the native CLI locally or over SSH with the flags saved by remote setup.
                                                  Relative directories start at the current directory locally or the remote home.
                                                  harness: default a random installed one; tier: default hard;
@@ -50,6 +50,8 @@ const usage = `harness - one command for every agent CLI, at one tier ladder (ea
                                                  this invocation; codex and antigravity take it over ACP (a prompt, no TUI);
                                                  native runs on another machine reject it
                                                  Each run names its session on stderr
+                                                 --title labels the new session in harness history; without it the title is
+                                                 the provider's own, or drawn from the prompt. Continuations keep theirs
   harness [run] --continue <session> [--safe] [--chrome] [--system-prompt-file <path>] ["prompt"]
                                                  continue with the saved machine, provider, model, directory and permissions.
                                                  --safe can reduce permissions. Omit the prompt to reopen a native TUI.
@@ -61,7 +63,7 @@ const usage = `harness - one command for every agent CLI, at one tier ladder (ea
   harness serve [--listen host:port|unix:path]
                                                  serve in the foreground instead, on 127.0.0.1:4222 by default; commands
                                                  use it only when $HARNESS_GRPC_ADDR names it
-  harness delegate [--on <ssh-destination>] [--dir <path>] [--safe] [--chrome] [--system-prompt-file <path>] <harness> [tier|model] "prompt" [-- ssh flags]
+  harness delegate [--on <ssh-destination>] [--dir <path>] [--safe] [--chrome] [--system-prompt-file <path>] [--title <text>] <harness> [tier|model] "prompt" [-- ssh flags]
                                                  run the prompt on another harness through this machine's daemon and print
                                                  its reply. Every run gets the MCP server "harness mcp": a delegate tool,
                                                  and a recall tool that searches the Hindsight memory all harnesses save to. A delegated
@@ -340,6 +342,7 @@ type execFlags struct {
 	on         string
 	dir        string
 	continueID string
+	title      string
 	yolo       bool
 	tui        bool
 	chrome     bool
@@ -357,13 +360,13 @@ type runTarget struct {
 	prompt  string
 }
 
-const runUsage = `usage: harness [run] [--on <ssh-destination>] [--dir <path>] [--safe] [--tui] [--chrome] [--system-prompt-file <path>] [harness] [tier|model] ["prompt"] [-- extra CLI args]
+const runUsage = `usage: harness [run] [--on <ssh-destination>] [--dir <path>] [--safe] [--tui] [--chrome] [--system-prompt-file <path>] [--title <text>] [harness] [tier|model] ["prompt"] [-- extra CLI args]
        harness [run] --continue <session> [--safe] [--chrome] [--system-prompt-file <path>] ["prompt"]`
 
 func parseExecFlags(args []string) (execFlags, error) {
 	out := execFlags{yolo: true}
 	var promptFile string
-	values := map[string]*string{"--on": &out.on, "--dir": &out.dir, "--continue": &out.continueID, "--system-prompt-file": &promptFile}
+	values := map[string]*string{"--on": &out.on, "--dir": &out.dir, "--continue": &out.continueID, "--title": &out.title, "--system-prompt-file": &promptFile}
 	seenYolo := false
 	for len(args) > 0 {
 		a := args[0]
@@ -404,6 +407,16 @@ func parseExecFlags(args []string) (execFlags, error) {
 	}
 	if !out.yolo && seenYolo {
 		return out, usageErr("--safe and --yolo cannot be used together")
+	}
+	if out.title != "" {
+		title, err := cli.CleanTitle(out.title)
+		if err != nil {
+			return out, usageErr("--title: %v", err)
+		}
+		if strings.HasPrefix(title, "-") { // a remote helper parses it again
+			return out, usageErr("--title needs one value")
+		}
+		out.title = title
 	}
 	if promptFile != "" {
 		data, err := os.ReadFile(promptFile) //nolint:gosec // the caller names the file
@@ -456,7 +469,7 @@ func parseResume(args []string) (execFlags, error) {
 	if err != nil {
 		return f, err
 	}
-	if f.on != "" || f.dir != "" || f.continueID != "" || f.tui || f.hasExtra || len(f.rest) != 1 || f.rest[0] == "" {
+	if f.on != "" || f.dir != "" || f.continueID != "" || f.title != "" || f.tui || f.hasExtra || len(f.rest) != 1 || f.rest[0] == "" {
 		return f, usageErr("usage: harness resume [--safe] [--chrome] [--system-prompt-file <path>] <id>")
 	}
 	return f, nil
@@ -505,7 +518,7 @@ func cmdRun(args []string, explicit bool, stdout, stderr io.Writer) error {
 		return usageErr("--system-prompt-file does not reach a native run on another machine: use harness delegate --on %s", f.on)
 	}
 	if f.continueID != "" {
-		if f.on != "" || f.dir != "" || f.hasExtra || len(f.rest) > 1 {
+		if f.on != "" || f.dir != "" || f.title != "" || f.hasExtra || len(f.rest) > 1 {
 			return usageErr(runUsage)
 		}
 		prompt := ""
@@ -577,7 +590,7 @@ func runHere(f execFlags, id, path string, stdout, stderr io.Writer) error {
 		if tui {
 			return usageErr("%s is an agent with no TUI: give it a prompt", res.Harness)
 		}
-		return agentTurn(m, nil, res, dir, t.prompt, f.yolo, f.chrome, f.systemPrompt, stdout, stderr)
+		return agentTurn(m, nil, res, dir, t.prompt, f.yolo, f.chrome, f.systemPrompt, f.title, stdout, stderr)
 	}
 	note := fmt.Sprintf("harness: %s %s -> ", res.Harness, t.pin)
 	if res.Model == "" {
@@ -607,6 +620,9 @@ func runHere(f execFlags, id, path string, stdout, stderr io.Writer) error {
 		build = cli.TUICommand
 	}
 	c, err := build(res, opts)
+	if err == nil {
+		err = c.SetTitle(f.title)
+	}
 	if err != nil {
 		return err
 	}
@@ -635,10 +651,10 @@ func acpOnlyPrompt(provider string) bool {
 }
 
 // agentTurn prints one ACP turn, new or continued.
-func agentTurn(m cli.Manifest, session *pb.Session, res harness.Resolution, dir, prompt string, yolo, chrome bool, systemPrompt string, stdout, stderr io.Writer) error {
+func agentTurn(m cli.Manifest, session *pb.Session, res harness.Resolution, dir, prompt string, yolo, chrome bool, systemPrompt, title string, stdout, stderr io.Writer) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	id, _, err := m.AgentTurn(ctx, session, res, cmp.Or(dir, "."), prompt, yolo, chrome, systemPrompt, func(u *pb.Update) {
+	id, _, err := m.AgentTurn(ctx, session, res, cmp.Or(dir, "."), prompt, yolo, chrome, systemPrompt, title, func(u *pb.Update) {
 		if u.Append != nil {
 			sayf(stdout, "%s", u.Append.Body)
 		}

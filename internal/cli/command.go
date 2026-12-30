@@ -12,6 +12,15 @@ type Cmd struct {
 // SessionID is the history ID of the last recorded Run; pass it to --continue.
 func (c *Cmd) SessionID() string { return c.session }
 
+// SetTitle labels the session Run records. An empty title keeps the one drawn
+// from the prompt.
+func (c *Cmd) SetTitle(title string) error {
+	if c.record == nil {
+		return nil
+	}
+	return setTitle(c.record.Session, title)
+}
+
 // Command prepares a provider run for the CLI.
 func Command(res harness.Resolution, opts harness.Options) (*Cmd, error) {
 	return command(res, opts, harness.Command)

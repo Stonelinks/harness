@@ -36,6 +36,14 @@ func TestCheckConfiguration(t *testing.T) {
 	if _, err := (Config{}).Recall(t.Context(), "q"); err == nil || !strings.Contains(err.Error(), "not configured") {
 		t.Errorf("recall with no memory: %v", err)
 	}
+	for _, title := range []string{" ", "\xff"} {
+		if _, _, err := (Config{}).PromptWithTitle(t.Context(), harnessRequest, title); err == nil || !strings.Contains(err.Error(), "title is") {
+			t.Errorf("turn titled %q: %v", title, err)
+		}
+		if _, err := (Config{}).OpenACPSessionWithTitle(t.Context(), "s", harness.ACPSessionOptions{Harness: "claude"}, title); err == nil || !strings.Contains(err.Error(), "title is") {
+			t.Errorf("session titled %q: %v", title, err)
+		}
+	}
 }
 
 // An explicit library Config must ignore an enclosing CLI delegation's

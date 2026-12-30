@@ -13,6 +13,7 @@ import (
 // older message or revise a tool after other messages have arrived.
 type acpEvents struct {
 	session      string
+	systemPrompt string
 	next, rawSeq int64
 	messages     map[string]int64
 	tools        map[string]*acpTool
@@ -56,6 +57,13 @@ func (h *acpEvents) update(params json.RawMessage) *pb.Update {
 		}
 	case "tool_call", "tool_call_update":
 		h.tool(u, out)
+	case "session_info_update":
+		title := clipTitle(str(u["title"]))
+		// An adapter without system-prompt support can repeat its preamble
+		// at the start of a title derived from the first prompt.
+		if p := clipTitle(h.systemPrompt); p == "" || (!strings.HasPrefix(title, p) && !strings.HasPrefix(p, strings.TrimSuffix(title, "…"))) {
+			out.Title = title
+		}
 	}
 	return out
 }

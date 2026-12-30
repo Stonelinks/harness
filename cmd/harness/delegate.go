@@ -91,7 +91,7 @@ func cmdServe(args []string, stdout, stderr io.Writer) error {
 	})
 }
 
-const delegateUsage = `usage: harness delegate [--on <ssh-destination>] [--dir <path>] [--safe] [--chrome] [--system-prompt-file <path>] <harness> [tier|model] "prompt" [-- ssh flags]
+const delegateUsage = `usage: harness delegate [--on <ssh-destination>] [--dir <path>] [--safe] [--chrome] [--system-prompt-file <path>] [--title <text>] <harness> [tier|model] "prompt" [-- ssh flags]
        harness delegate --continue <session> [--safe] [--chrome] [--system-prompt-file <path>] "prompt"`
 
 func saySession(stderr io.Writer, id string) {
@@ -108,6 +108,7 @@ type target struct {
 	on         string      // an ssh destination
 	dir        string      // the agent's working directory there; empty means here's, or the remote's home
 	sshArgs    []string    // extra ssh flags
+	title      string      // labels a new conversation; empty derives a title
 }
 
 // delegate runs prompt on another harness through `harness serve`, sending
@@ -182,7 +183,7 @@ func delegate(ctx context.Context, to target, harnessID, pin, prompt string, yol
 		_, err = cli.Continue(ctx, addr, session, prompt, systemPrompt, observe)
 		return session.Id, err
 	}
-	id, _, err := cli.Delegate(ctx, addr, to.on, res, dir, prompt, yolo, chrome, systemPrompt, observe)
+	id, _, err := cli.DelegateWithTitle(ctx, addr, to.on, res, dir, prompt, yolo, chrome, systemPrompt, to.title, observe)
 	return id, err
 }
 
@@ -198,7 +199,7 @@ func cmdDelegate(args []string, stdout, stderr io.Writer) error {
 		return usageErr("chrome is only supported for local Claude sessions")
 	}
 	if f.continueID != "" {
-		if f.on != "" || f.dir != "" || f.hasExtra || len(f.rest) != 1 || f.rest[0] == "" {
+		if f.on != "" || f.dir != "" || f.title != "" || f.hasExtra || len(f.rest) != 1 || f.rest[0] == "" {
 			return usageErr(delegateUsage)
 		}
 		return continueSession(f.continueID, f.rest[0], !f.yolo, true, f.chrome, f.systemPrompt, stdout, stderr)
@@ -222,7 +223,7 @@ func cmdDelegate(args []string, stdout, stderr io.Writer) error {
 	if f.chrome && t.harness != harness.Claude {
 		return usageErr("chrome is only supported for local Claude sessions")
 	}
-	to := target{on: f.on, dir: f.dir, sshArgs: f.extra}
+	to := target{on: f.on, dir: f.dir, sshArgs: f.extra, title: f.title}
 	if to.on != "" && !f.hasExtra {
 		to.sshArgs = cli.SavedSSHArgs(to.on)
 	}

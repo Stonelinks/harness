@@ -153,6 +153,9 @@ if [ "$text" = stall ]; then exec sleep 8; fi
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := cmd.SetTitle("Named run"); err != nil {
+		t.Fatal(err)
+	}
 	code, err := RunNativeCallback(cmd, false, id, socket)
 	if err = finish(code, err); err != nil || code != 0 {
 		t.Fatalf("run: %d %v", code, err)
@@ -212,6 +215,16 @@ if [ "$text" = stall ]; then exec sleep 8; fi
 	}
 	if got := sessionDetail(t, id).Transcript; len(got) != 4 || got[0].Body != "first" {
 		t.Fatalf("rewrote history: %v", got)
+	}
+	for _, cfg := range []Config{FromEnv(), {History: filepath.Join(stateDir(), "native.db")}} {
+		db, err := cfg.historyDB()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if title, source := titleOf(t, db, id); title != "Named run" || source != titleExplicit {
+			t.Errorf("title in %s: %q (%s)", cfg.History, title, source)
+		}
+		_ = db.Close()
 	}
 }
 

@@ -401,6 +401,11 @@ cat "$HOME/turn" >> "$CLAUDE_CONFIG_DIR/projects/work/$id.jsonl"
 		if err != nil {
 			t.Fatal(err)
 		}
+		if prompt != "" {
+			if err := c.SetTitle("Named  run"); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if code, err := Run(c, true); err != nil || code != 0 {
 			t.Fatalf("launch %d: %v", code, err)
 		}
@@ -456,12 +461,18 @@ cat "$HOME/turn" >> "$CLAUDE_CONFIG_DIR/projects/work/$id.jsonl"
 			if got := recordedEvents(t, db, args[1]); !reflect.DeepEqual(got, want) || len(sessionDetail(t, args[1]).Invocations) != len(want) {
 				t.Fatalf("one-shot continue: %v", got)
 			}
+			if title, source := titleOf(t, db, args[1]); title != "Named run" || source != titleExplicit {
+				t.Fatalf("title after resumes: %q (%s)", title, source)
+			}
 		}
 	}
 
 	// Different message boundaries on the two transports must survive repeated
 	// resumes, even if a native write was never indexed by the previous run.
 	acp := sessionLaunch{Session: newSession(res, home, "", false)}
+	if err := setTitle(acp.Session, "Handed over"); err != nil {
+		t.Fatal(err)
+	}
 	acp.Native = uuid.NewString()
 	other, err := acp.open(home, "acp")
 	if err != nil {
@@ -480,6 +491,9 @@ cat "$HOME/turn" >> "$CLAUDE_CONFIG_DIR/projects/work/$id.jsonl"
 	want = append(want, &pb.Event{Role: "user", Body: "native turn"}, &pb.Event{Role: "assistant", Body: "missed before exit"}, &pb.Event{Role: "user", Body: "next turn"})
 	if got := recordedEvents(t, db, acp.Id); !reflect.DeepEqual(got, want) {
 		t.Fatalf("ACP resume: %v", got)
+	}
+	if title, source := titleOf(t, db, acp.Id); title != "Handed over" || source != titleExplicit {
+		t.Fatalf("title after ACP handoff: %q (%s)", title, source)
 	}
 	var rawCount int
 	if err := db.QueryRow("SELECT count(*) FROM trace_events WHERE session=?", acp.Id).Scan(&rawCount); err != nil {

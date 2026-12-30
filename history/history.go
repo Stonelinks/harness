@@ -41,6 +41,13 @@ func (c Config) Prompt(ctx context.Context, req harness.ACPRequest) (session str
 	return c.internal().Prompt(ctx, req)
 }
 
+// PromptWithTitle is Prompt with a label for the turn in the history file. It
+// must be UTF-8 text and not blank; its whitespace is normalized. An empty
+// title derives one from the provider or the prompt.
+func (c Config) PromptWithTitle(ctx context.Context, req harness.ACPRequest, title string) (session string, reply harness.ACPReply, err error) {
+	return c.internal().PromptWithTitle(ctx, req, title)
+}
+
 // Recall searches the bank and returns what it remembers about query, most
 // relevant first. An unreachable bank is an error, never an empty answer.
 func (c Config) Recall(ctx context.Context, query string) (string, error) {
@@ -85,7 +92,14 @@ type Session struct {
 // provider session with an empty one, extends that history, so a caller that
 // opens a session per turn keeps one conversation.
 func (c Config) OpenACPSession(ctx context.Context, id string, opts harness.ACPSessionOptions) (*Session, error) {
-	s, err := c.internal().OpenACPSession(ctx, id, opts)
+	return c.OpenACPSessionWithTitle(ctx, id, opts, "")
+}
+
+// OpenACPSessionWithTitle is OpenACPSession with a label for the history its
+// first prompt creates, as PromptWithTitle takes. History that already exists
+// under the session's ID keeps its title.
+func (c Config) OpenACPSessionWithTitle(ctx context.Context, id string, opts harness.ACPSessionOptions, title string) (*Session, error) {
+	s, err := c.internal().OpenACPSessionWithTitle(ctx, id, opts, title)
 	if err != nil {
 		return nil, err
 	}

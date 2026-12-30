@@ -69,7 +69,7 @@ func continueSession(id, prompt string, safe, viaDelegate, chrome bool, systemPr
 		if prompt == "" {
 			return usageErr("%s is an agent with no TUI: give it a prompt", session.Provider)
 		}
-		return agentTurn(m, session, harness.Resolution{}, "", prompt, session.Yolo, chrome, systemPrompt, stdout, stderr)
+		return agentTurn(m, session, harness.Resolution{}, "", prompt, session.Yolo, chrome, systemPrompt, "", stdout, stderr)
 	}
 	ensureDaemon(stderr)
 	code, err := m.Resume(id, prompt, safe, chrome, systemPrompt)
