@@ -62,6 +62,7 @@ while read -r digest tarball; do
     chmod +x "$payload/bin/bun-run"
     cp "$work/claude-agent-acp.js" "$work/codex-acp.js" "$payload/lib/"
     cp -R node_modules/@moonshot-ai/kimi-code/{dist,native,package.json,LICENSE} "$payload/lib/kimi/"
+    bun internal/kimi/patch.js "$payload/lib/kimi"
     cp -R node_modules/@anthropic-ai/claude-agent-sdk "$payload/lib/node_modules/@anthropic-ai/"
     for tool in kimi claude-agent-acp codex-acp; do install -m 755 scripts/adapter "$payload/bin/$tool"; done
     read -r manifest_agy_digest _ manifest_agy_path < <(grep "  $goos-$goarch  " scripts/agy-sha512)

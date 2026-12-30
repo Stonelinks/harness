@@ -155,6 +155,8 @@ Use `OpenACPSession` when a conversation spans multiple turns. The context passe
 
 `SystemPrompt` gives the agent instructions alongside its own, and `SystemPromptReplace` asks to replace them. Claude and Codex take it in the session request (Codex can only append, so it appends), Antigravity in its own `_meta`, and an agent with no system prompt over ACP, such as Kimi, gets the text before the first prompt of a new session. A resumed session receives it again where the provider takes one; Kimi keeps the first prompt in its history. `Options.SystemPrompt` does the same for native commands, and `Command` returns an error for Codex and Antigravity.
 
+For bundled Kimi, pass `{"_meta":{"jetbrains":{"air":{"version":1,"capabilities":["asyncTasks"]}}}}` as `ClientCapabilities` to `OpenACPSession`. In `OnRawUpdate`, add each `async_task_spawned` ID (`update.asyncTaskId`) to a set and remove it on `async_task_state_update` with state `completed`, `failed` or `stopped`. After `end_turn`, keep the session open until the set is empty. A detached Bash task (`shell`) includes its `toolCallId` and announces its follow-up (`turn`) before the shell's terminal update. Neither supports stopping over ACP. A session close or transport failure ends the event stream, so stop waiting if `Done()` closes.
+
 ```go
 session, err := harness.OpenACPSession(ctx, harness.ACPSessionOptions{
     Harness: choice.Harness, Model: choice.Model, Effort: choice.Effort, Dir: workdir,
