@@ -41,9 +41,9 @@ func (c Config) Prompt(ctx context.Context, req harness.ACPRequest) (session str
 	return c.internal().Prompt(ctx, req)
 }
 
-// PromptWithTitle is Prompt with a label for the turn in the history file. It
-// must be UTF-8 text and not blank; its whitespace is normalized. An empty
-// title derives one from the provider or the prompt.
+// PromptWithTitle is Prompt with a label for the new history entry. An empty
+// title uses the provider or prompt title. Other labels must contain nonblank
+// UTF-8 text. Their whitespace is normalized.
 func (c Config) PromptWithTitle(ctx context.Context, req harness.ACPRequest, title string) (session string, reply harness.ACPReply, err error) {
 	return c.internal().PromptWithTitle(ctx, req, title)
 }
@@ -111,8 +111,11 @@ func (s *Session) Prompt(ctx context.Context, text string) (harness.ACPTurn, err
 	return s.s.Prompt(ctx, text)
 }
 
-// PromptWithImages sends text and raw images, recording only text and the
-// agent's reply.
+// PromptWithImages sends text and raw images. Recorded updates omit image
+// blocks' data and exact payload echoes within individual strings for the
+// lifetime of the open session. Close discards the fingerprints used for
+// matching. Split, transformed or earlier-session echoes can remain in text.
+// Raw callbacks and provider transcripts can include the original images.
 func (s *Session) PromptWithImages(ctx context.Context, text string, images []harness.ACPImage) (harness.ACPTurn, error) {
 	return s.s.PromptWithImages(ctx, text, images)
 }

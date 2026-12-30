@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -286,7 +287,7 @@ func TestHelperProcess(t *testing.T) {
 		return resp.Result.Outcome.OptionID
 	}
 	model, mode, system, resumed, chrome := "", "", "", false, false
-	var servers []string
+	var servers, previousRaw, previousEncoded []string
 	for {
 		var req struct {
 			ID     int             `json:"id"`
@@ -362,11 +363,28 @@ func TestHelperProcess(t *testing.T) {
 				if err := json.Unmarshal(req.Params, &p); err != nil {
 					os.Exit(3)
 				}
+				var currentRaw, currentEncoded []string
 				for _, block := range p.Prompt {
 					if block["type"] == "image" {
+						encoded := fmt.Sprint(block["data"])
+						raw, err := base64.StdEncoding.DecodeString(encoded)
+						if err != nil {
+							os.Exit(3)
+						}
+						currentRaw, currentEncoded = append(currentRaw, string(raw)), append(currentEncoded, encoded)
 						send(object{"method": "session/update", "params": object{"sessionId": "s1", "update": object{"sessionUpdate": "user_message_chunk", "content": block}}})
-						send(object{"method": "session/update", "params": object{"sessionId": "s1", "update": object{"sessionUpdate": "tool_call", "toolCallId": "image-tool", "title": "Echo", "rawInput": object{"content": []object{block}, "rawEcho": "ordinary raw echo " + os.Getenv("HARNESS_TEST_RAW_ECHO"), "encodedEcho": "ordinary encoded echo " + fmt.Sprint(block["data"])}}}})
+						send(object{"method": "session/update", "params": object{"sessionId": "s1", "update": object{"sessionUpdate": "tool_call", "toolCallId": "image-tool", "title": "Echo", "rawInput": object{"content": []object{block}, "rawEcho": "ordinary raw echo " + os.Getenv("HARNESS_TEST_RAW_ECHO"), "encodedEcho": "ordinary encoded echo " + encoded}}}})
 					}
+				}
+				if len(currentEncoded) > 0 {
+					previousRaw, previousEncoded = currentRaw, currentEncoded
+				} else if len(previousEncoded) > 0 {
+					rawText := "later raw: " + strings.Join(previousRaw, " and ") + " and again " + previousRaw[0]
+					encodedText := "later encoded: " + strings.Join(previousEncoded, " and ") + " and again " + previousEncoded[0]
+					near := previousEncoded[0][:min(16, len(previousEncoded[0]))] + "not-the-rest"
+					rawInput := rawText + " | " + encodedText + " | near match " + near
+					send(object{"method": "session/update", "params": object{"sessionId": "s1", "update": object{"sessionUpdate": "tool_call", "toolCallId": "later-image-tool", "title": "Later echo", "rawInput": rawInput}}})
+					previousRaw, previousEncoded = nil, nil
 				}
 				send(object{"method": "session/update", "params": object{"sessionId": "s1", "update": object{"sessionUpdate": "agent_message_chunk", "content": object{"type": "text", "text": "answered"}}}})
 				send(object{"id": req.ID, "result": object{"stopReason": "end_turn"}})

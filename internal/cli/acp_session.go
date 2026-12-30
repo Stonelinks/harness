@@ -3,12 +3,14 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -31,11 +33,15 @@ type RecordedSession struct {
 	db         *sql.DB
 	stopUpload func()
 
-	mu         sync.Mutex
-	turn       *acpEvents // the prompt in flight, or nil
-	base       store.NextSeqsRow
-	redactions []string
-	sentImages bool // the current session has had image input
+	mu           sync.Mutex
+	turn         *acpEvents // the prompt in flight, or nil
+	base         store.NextSeqsRow
+	fingerprints map[int][]imageFingerprint
+}
+
+type imageFingerprint struct {
+	rolling uint64
+	digest  [sha256.Size]byte
 }
 
 // OpenACPSession opens an ACP session as the configuration says: the bank is
@@ -138,7 +144,7 @@ func (s *RecordedSession) PromptWithImages(ctx context.Context, text string, ima
 	}
 	defer func() {
 		s.mu.Lock()
-		s.turn, s.redactions = nil, nil
+		s.turn = nil
 		s.mu.Unlock()
 		finishInvocation(s.db, invocation, acpOutcome(turn.StopReason, err, ctx.Err()), nil)
 	}()
@@ -174,26 +180,41 @@ func (s *RecordedSession) begin(ctx context.Context, text string, images []harne
 	h := &acpEvents{session: s.id, systemPrompt: s.opts.SystemPrompt}
 	u := &pb.Update{Native: s.ID, Replace: []*pb.Event{h.event(h.sequence(), "user", text)}}
 	s.turn, s.base = h, base
-	s.sentImages = s.sentImages || len(images) > 0
 	for _, image := range images {
-		s.redactions = append(s.redactions, string(image.Data), base64.StdEncoding.EncodeToString(image.Data))
+		s.rememberImage(image.Data)
 	}
 	if err := s.save(u); err != nil {
-		s.turn, s.redactions = nil, nil
+		s.turn = nil
 		return 0, err
 	}
 	return invocation, nil
 }
 
+// rememberImage keeps only rolling fingerprints and digests of raw and encoded input.
+func (s *RecordedSession) rememberImage(data []byte) {
+	if s.fingerprints == nil {
+		s.fingerprints = make(map[int][]imageFingerprint)
+	}
+	for _, payload := range [][]byte{data, base64.StdEncoding.AppendEncode(nil, data)} {
+		fp := imageFingerprint{digest: sha256.Sum256(payload)}
+		for _, b := range payload {
+			fp.rolling = fp.rolling*257 + uint64(b) + 1
+		}
+		if !slices.Contains(s.fingerprints[len(payload)], fp) {
+			s.fingerprints[len(payload)] = append(s.fingerprints[len(payload)], fp)
+		}
+	}
+}
+
 // record saves an update that arrives while a prompt is in flight.
 // Between prompts it saves only a title, which can follow the turn it names.
-// After image input it skips that too: the bytes to redact are no longer held.
+// Skip late titles after an image prompt, including partial echoes.
 func (s *RecordedSession) record(raw json.RawMessage) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.turn == nil {
 		// A resumed session may have had image input in another process.
-		if s.db == nil || s.sentImages || s.opts.ResumeID != "" {
+		if s.db == nil || len(s.fingerprints) > 0 || s.opts.ResumeID != "" {
 			return nil
 		}
 		if u := (&acpEvents{systemPrompt: s.opts.SystemPrompt}).update(raw); u != nil && u.Title != "" {
@@ -202,8 +223,8 @@ func (s *RecordedSession) record(raw json.RawMessage) error {
 		}
 		return nil
 	}
-	if u := s.turn.update(redactImageData(raw, s.redactions)); u != nil {
-		if s.sentImages {
+	if u := s.turn.update(redactImageData(raw, s.fingerprints)); u != nil {
+		if len(s.fingerprints) > 0 {
 			u.Title = ""
 		}
 		return s.save(u)
@@ -228,7 +249,7 @@ func (s *RecordedSession) save(u *pb.Update) error {
 }
 
 // Scrub decoded values so escaped JSON is covered without changing field names.
-func redactImageData(raw json.RawMessage, secrets []string) json.RawMessage {
+func redactImageData(raw json.RawMessage, secrets map[int][]imageFingerprint) json.RawMessage {
 	if len(secrets) == 0 && !bytes.Contains(raw, []byte(`"image"`)) {
 		return raw
 	}
@@ -249,14 +270,10 @@ func redactImageData(raw json.RawMessage, secrets []string) json.RawMessage {
 	return data
 }
 
-func withoutImageData(value any, secrets []string) (any, bool) {
+func withoutImageData(value any, secrets map[int][]imageFingerprint) (any, bool) {
 	switch value := value.(type) {
 	case string:
-		text := value
-		for _, secret := range secrets {
-			text = strings.ReplaceAll(text, secret, "[image omitted]")
-		}
-		return text, text != value
+		return redactImageText(value, secrets)
 	case map[string]any:
 		changed := false
 		if value["type"] == "image" {
@@ -288,10 +305,72 @@ func withoutImageData(value any, secrets []string) (any, bool) {
 	}
 }
 
+// Scan only windows that fit this field. The rolling checksum filters possible
+// matches cheaply. Confirm the whole payload before replacing any text.
+func redactImageText(text string, fingerprints map[int][]imageFingerprint) (string, bool) {
+	type window struct {
+		length      int
+		power, hash uint64
+		candidates  []imageFingerprint
+	}
+	var windows []window
+	for length, candidates := range fingerprints {
+		if length > len(text) {
+			continue
+		}
+		w := window{length: length, power: 1, candidates: candidates}
+		for i := 0; i < length; i++ {
+			w.hash = w.hash*257 + uint64(text[i]) + 1
+			w.power *= 257
+		}
+		windows = append(windows, w)
+	}
+	if len(windows) == 0 {
+		return text, false
+	}
+	var out strings.Builder
+	pending := 0
+	for offset := 0; offset < len(text); offset++ {
+		longest := 0
+		for i := range windows {
+			w := &windows[i]
+			end := offset + w.length
+			if end > len(text) {
+				continue
+			}
+			if offset > 0 {
+				w.hash = w.hash*257 + uint64(text[end-1]) + 1 - (uint64(text[offset-1])+1)*w.power
+			}
+			if offset < pending || w.length <= longest {
+				continue
+			}
+			for _, candidate := range w.candidates {
+				if w.hash == candidate.rolling && sha256.Sum256([]byte(text[offset:end])) == candidate.digest {
+					longest = w.length
+					break
+				}
+			}
+		}
+		if longest > 0 {
+			out.WriteString(text[pending:offset])
+			out.WriteString("[image omitted]")
+			pending = offset + longest
+		}
+	}
+	if pending == 0 {
+		return text, false
+	}
+	out.WriteString(text[pending:])
+	return out.String(), true
+}
+
 // Close ends the session, then gives recorded turns a bounded chance to reach
 // the bank.
 func (s *RecordedSession) Close() error {
 	err := s.ACPSession.Close()
+	s.mu.Lock()
+	s.fingerprints = nil
+	s.mu.Unlock()
 	s.stopUpload()
 	s.stopUpload = func() {}
 	if s.db != nil {

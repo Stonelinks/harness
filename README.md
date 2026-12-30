@@ -170,7 +170,9 @@ fmt.Println(turn.Text)
 
 Call `s.SupportsImages()` to check whether the agent advertises image input. Both `harness.ACPSession` and `history.Session` accept `s.PromptWithImages(ctx, text, []harness.ACPImage{{MIMEType: "image/png", Data: pngBytes}})`. Pass the original bytes. Harness sends the text first and encodes each image for ACP in slice order without resizing. A nil or empty slice behaves like `Prompt`. Missing support, an invalid image MIME type or empty data causes an error before transmission or recording.
 
-Recorded sessions keep the text prompt and reply. Harness removes image block data and complete payload echoes from the recorded updates before writing ACP traces, events or memory uploads. Provider errors on image prompts keep the RPC code and omit the provider message and error data. Raw callbacks can still contain images. Treat them as sensitive. Providers can retain their own transcripts, and a later native CLI resume can import those unredacted transcripts into local history.
+Recorded sessions keep the text prompt and reply. Harness removes image block data from recorded ACP updates before writing traces, events or memory uploads. While a session stays open, it also removes complete raw and standard base64 image payloads echoed in individual text values, including those in later turns. The filter keeps only lengths, rolling checksums and SHA-256 digests. Closing the session discards them. Reopening with the same ID extends history but cannot filter text echoes of earlier images. Partial, split and transformed echoes can also survive.
+
+Provider errors on image prompts keep the RPC code and omit the provider message and error data. Raw callbacks and provider transcripts can still contain images. Treat them as sensitive. A later native CLI resume can import unredacted provider transcripts into local history.
 
 For synthetic live checks, try a 512×512 PNG. Codex easy identified both colors in repeated tests at that size but sometimes misidentified smaller images even when the provider received the original bytes.
 

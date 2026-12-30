@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -151,7 +152,14 @@ func TestRecordedSessionImages(t *testing.T) {
 	d.local.CloseGrace = 3 * time.Second
 	path := filepath.Join(t.TempDir(), "history.db")
 	cfg := Config{History: path, Bank: "http://bank.test/app", Upload: true, Required: true}
-	s, err := cfg.OpenACPSession(t.Context(), "image-session", harness.ACPSessionOptions{Harness: "fake", Dir: t.TempDir(), Model: "image", Via: d.local})
+	var rawUpdates []json.RawMessage
+	s, err := cfg.OpenACPSession(t.Context(), "image-session", harness.ACPSessionOptions{
+		Harness: "fake", Dir: t.TempDir(), Model: "image", Via: d.local,
+		OnRawUpdate: func(raw json.RawMessage) error {
+			rawUpdates = append(rawUpdates, append(json.RawMessage(nil), raw...))
+			return nil
+		},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,8 +170,21 @@ func TestRecordedSessionImages(t *testing.T) {
 	if err != nil || turn.Text != "answered" {
 		t.Fatalf("image turn = %+v, %v", turn, err)
 	}
+	if turn, err = s.Prompt(t.Context(), "follow up without images"); err != nil || turn.Text != "answered" {
+		t.Fatalf("later text turn = %+v, %v", turn, err)
+	}
+	entries := 0
+	for _, candidates := range s.fingerprints {
+		entries += len(candidates)
+	}
+	if entries != 4 {
+		t.Fatalf("fingerprints for two images = %d, want 4", entries)
+	}
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
+	}
+	if s.fingerprints != nil {
+		t.Fatal("image fingerprints outlived the recorded session")
 	}
 
 	db, err := store.Open(t.Context(), path)
@@ -172,15 +193,55 @@ func TestRecordedSessionImages(t *testing.T) {
 	}
 	defer func() { _ = db.Close() }()
 	events := recordedEvents(t, db, "image-session")
-	if len(events) != 3 || events[0].Role != "user" || events[0].Body != "inspect" ||
+	if len(events) != 6 || events[0].Role != "user" || events[0].Body != "inspect" ||
 		events[1].Role != "tool call" || !strings.Contains(events[1].Body, "Echo") ||
 		!strings.Contains(events[1].Body, "ordinary raw echo") || !strings.Contains(events[1].Body, "ordinary encoded echo") ||
-		events[2].Role != "assistant" || events[2].Body != "answered" {
-		t.Fatalf("recorded image turn = %v", events)
+		events[2].Role != "assistant" || events[2].Body != "answered" ||
+		events[3].Role != "user" || events[3].Body != "follow up without images" ||
+		events[4].Role != "tool call" || !strings.Contains(events[4].Body, "Later echo") ||
+		events[5].Role != "assistant" || events[5].Body != "answered" {
+		t.Fatalf("recorded image turns = %v", events)
 	}
 	traces := recordedTraces(t, db, "image-session", "acp")
-	if len(traces) != 5 {
-		t.Fatalf("recorded traces = %d, want 5", len(traces))
+	if len(traces) != 7 {
+		t.Fatalf("recorded traces = %d, want 7", len(traces))
+	}
+	encodedFirst := base64.StdEncoding.EncodeToString([]byte(firstSecret))
+	encodedSecond := base64.StdEncoding.EncodeToString([]byte(secondSecret))
+	near := encodedFirst[:16] + "not-the-rest"
+	rawEcho := "later raw: " + firstSecret + " and " + secondSecret + " and again " + firstSecret +
+		" | later encoded: " + encodedFirst + " and " + encodedSecond + " and again " + encodedFirst + " | near match " + near
+	redactedEcho := "later raw: [image omitted] and [image omitted] and again [image omitted]" +
+		" | later encoded: [image omitted] and [image omitted] and again [image omitted] | near match " + near
+	var recorded struct {
+		Update struct {
+			RawInput string `json:"rawInput"`
+		} `json:"update"`
+	}
+	if err := json.Unmarshal(traces[5].Payload, &recorded); err != nil || recorded.Update.RawInput != redactedEcho {
+		t.Fatalf("later rawInput = %q, %v; want %q", recorded.Update.RawInput, err, redactedEcho)
+	}
+	if !strings.Contains(events[4].Body, redactedEcho) {
+		t.Fatalf("later event lost surrounding prose: %q", events[4].Body)
+	}
+	var callbackEcho string
+	for _, raw := range rawUpdates {
+		var update struct {
+			Update struct {
+				ToolCallID string `json:"toolCallId"`
+				RawInput   string `json:"rawInput"`
+			} `json:"update"`
+		}
+		if json.Unmarshal(raw, &update) == nil && update.Update.ToolCallID == "later-image-tool" {
+			callbackEcho = update.Update.RawInput
+		}
+	}
+	if callbackEcho != rawEcho {
+		t.Fatalf("raw callback = %q, want original %q", callbackEcho, rawEcho)
+	}
+	var pending int
+	if err := db.QueryRow("SELECT count(*) FROM events WHERE synced = FALSE").Scan(&pending); err != nil || pending != 0 {
+		t.Fatalf("events left out of the bank: %d, %v", pending, err)
 	}
 	var title string
 	if err := db.QueryRow("SELECT title FROM sessions WHERE id='image-session'").Scan(&title); err != nil || title != "inspect" {
@@ -197,20 +258,45 @@ func TestRecordedSessionImages(t *testing.T) {
 	mu.Lock()
 	stored.WriteString(strings.Join(uploads, "\n"))
 	mu.Unlock()
-	for _, secret := range []string{"raw-image-secret", secondSecret, base64.StdEncoding.EncodeToString([]byte(firstSecret)), base64.StdEncoding.EncodeToString([]byte(secondSecret))} {
+	for _, secret := range []string{"raw-image-secret", secondSecret, encodedFirst, encodedSecond} {
 		if strings.Contains(stored.String(), secret) {
 			t.Fatalf("history or bank retained image bytes %q", secret)
 		}
 	}
+	if !strings.Contains(stored.String(), near) {
+		t.Fatalf("a same-prefix non-match was redacted: %q", stored.String())
+	}
 	mu.Lock()
 	bankText := strings.Join(uploads, "\n")
 	mu.Unlock()
-	if !strings.Contains(bankText, "inspect") || !strings.Contains(bankText, "answered") {
-		t.Fatalf("bank did not receive the text turn: %q", bankText)
+	if !strings.Contains(bankText, "inspect") || !strings.Contains(bankText, "answered") ||
+		!strings.Contains(bankText, "later raw: [image omitted]") || !strings.Contains(bankText, near) {
+		t.Fatalf("bank did not receive the redacted text turns: %q", bankText)
 	}
 }
 
-// A title can follow an image turn, when the bytes to redact are gone.
+func TestOverlapFingerprint(t *testing.T) {
+	var session RecordedSession
+	payload := []byte(strings.Repeat("a", 16) + "b")
+	session.rememberImage(payload)
+	got, changed := redactImageText("a"+string(payload), session.fingerprints)
+	if !changed || got != "a[image omitted]" {
+		t.Fatalf("overlapping full match = %q, %v; want preserved prefix and one redacted span", got, changed)
+	}
+}
+
+func TestNestedAndSmallFingerprints(t *testing.T) {
+	var session RecordedSession
+	for _, payload := range []string{"a", "abc", "abcdef"} {
+		session.rememberImage([]byte(payload))
+	}
+	got, changed := redactImageText("a abcdef abc", session.fingerprints)
+	if !changed || got != "[image omitted] [image omitted] [image omitted]" {
+		t.Fatalf("nested matches = %q, %v", got, changed)
+	}
+}
+
+// A title can follow an image turn, when only fingerprints remain.
 func TestRecordedSessionImageTitles(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv(recallTurnEnv, "")
@@ -252,6 +338,22 @@ func TestRecordedSessionImageTitles(t *testing.T) {
 	}
 	defer func() { _ = s.Close() }()
 	check("after resuming")
+	const resumedImage = "resumed-image-fixture"
+	if _, err := s.PromptWithImages(t.Context(), "again with image", []harness.ACPImage{{MIMEType: "image/test", Data: []byte(resumedImage)}}); err != nil {
+		t.Fatal(err)
+	}
+	check("after another image on the resumed session")
+	stored := recordedEvents(t, db, "image-title")
+	for _, event := range stored {
+		if strings.Contains(event.Body, resumedImage) || strings.Contains(event.Body, base64.StdEncoding.EncodeToString([]byte(resumedImage))) {
+			t.Fatalf("resumed structured image data survived in %q", event.Body)
+		}
+	}
+	for _, trace := range recordedTraces(t, db, "image-title", "acp") {
+		if strings.Contains(string(trace.Payload), resumedImage) || strings.Contains(string(trace.Payload), base64.StdEncoding.EncodeToString([]byte(resumedImage))) {
+			t.Fatalf("resumed structured image data survived in trace %s", trace.Payload)
+		}
+	}
 }
 
 func TestRecordedSessionImageValidation(t *testing.T) {
@@ -291,6 +393,22 @@ func TestRecordedSessionImageValidation(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func BenchmarkRedactImageDataMultiTurn(b *testing.B) {
+	var session RecordedSession
+	session.rememberImage([]byte("synthetic-image-payload"))
+	near := base64.StdEncoding.EncodeToString([]byte("synthetic-image-payload"))[:16] + "not-the-rest"
+	raw, err := json.Marshal(map[string]string{"text": strings.Repeat("ordinary prose "+near+" ; ", 128)})
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if redactImageData(raw, session.fingerprints) == nil {
+			b.Fatal("redaction dropped ordinary text")
+		}
 	}
 }
 
