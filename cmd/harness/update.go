@@ -157,7 +157,7 @@ func (i installation) notice(stderr io.Writer) {
 
 func cmdUpdate(args []string, stdout, stderr io.Writer) error {
 	if len(args) != 0 && !slices.Equal(args, []string{"--check"}) {
-		return usageErr("usage: harness update [--check]")
+		return usageErr(updateUsage)
 	}
 	i, err := installedCLI()
 	if err != nil {

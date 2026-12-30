@@ -107,6 +107,42 @@ func TestExecutionFlags(t *testing.T) {
 	}
 }
 
+func TestCommandHelp(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(harness.RegistryEnv, filepath.Join(t.TempDir(), "missing"))
+	all := append([]string{"remote list", "remote setup", "remote status", "remote stop", "remote prune", "remote forget", "serve stop", "serve status", "mcp install"}, commands...)
+	for _, flag := range []string{"--help", "-h"} {
+		for _, command := range all {
+			var out, stderr bytes.Buffer
+			err := run(append(strings.Fields(command), flag), &out, &stderr)
+			want := "usage: harness " + command
+			switch command {
+			case "run":
+				want = "usage: harness [run]"
+			case "help":
+				want = usage
+			}
+			if err != nil || stderr.Len() != 0 || !strings.HasPrefix(out.String(), want) {
+				t.Errorf("%s %s: stdout=%q stderr=%q err=%v", command, flag, out.String(), stderr.String(), err)
+			}
+			if strings.Contains(command, " ") && strings.Count(out.String(), "\n") != 1 {
+				t.Errorf("%s %s: expected one synopsis, got %q", command, flag, out.String())
+			}
+		}
+	}
+	if got := helpUsage([]string{"run", "--safe", "--help"}); got != runUsage {
+		t.Errorf("help after a flag: %q", got)
+	}
+	for _, args := range [][]string{
+		{"run", "codex", "--", "--help"}, {"delegate", "--", "-h"}, {"remote", "setup", "box", "--", "-h"},
+		{"run", "--help me"}, {"_native", "--help"}, {"_acp", "-h"},
+	} {
+		if got := helpUsage(args); got != "" {
+			t.Errorf("unexpected help for %q: %q", args, got)
+		}
+	}
+}
+
 // TestStrictArgs: a mistyped command or flag is a usage error that starts nothing.
 func TestStrictArgs(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
@@ -121,6 +157,7 @@ func TestStrictArgs(t *testing.T) {
 		{"remote"}, {"remote", "list", "--", "-v"}, {"remote", "list", "box"}, {"remote", "forget", "box", "--force"}, {"remote", "stop", "box", "--harness", "claude"},
 		{"remote", "status", "box", "--no-login"}, {"remote", "setup", "box", "--harness", "--no-login"}, {"remote", "bogus", "box"},
 		{"history", "--sesion", "x"},
+		{"bogus", "--help"}, {"remote", "bogus", "--help"}, {"serve", "bogus", "-h"}, {"mcp", "bogus", "--help"},
 	} {
 		var e *exit
 		var out bytes.Buffer

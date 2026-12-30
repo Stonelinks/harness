@@ -115,7 +115,7 @@ func cmdHistory(args []string, out io.Writer) error {
 		return encoder.Encode(details)
 	}
 	if _, _, err := parseArgs(args, nil, nil); err != nil {
-		return usageErr("%v\nusage: harness history [query]\n       harness history --session <id>", err)
+		return usageErr("%v\n%s", err, historyUsage)
 	}
 	q := strings.Join(args, " ")
 	rows, err := cli.History(q)

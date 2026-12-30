@@ -144,9 +144,6 @@ func usageErr(format string, args ...any) error {
 }
 
 func main() {
-	if term.IsTerminal(int(os.Stderr.Fd())) {
-		notifyUpdate(os.Args[1:], os.Stderr)
-	}
 	err := run(os.Args[1:], os.Stdout, os.Stderr)
 	var e *exit
 	switch {
@@ -164,7 +161,60 @@ func main() {
 // commands are the verbs run dispatches, for the unknown-command message.
 var commands = []string{"run", "update", "history", "resume", "tiers", "resolve", "check", "serve", "delegate", "remote", "setup", "skill", "mcp", "help"}
 
+const (
+	updateUsage  = "usage: harness update [--check]"
+	historyUsage = "usage: harness history [query]\n       harness history --session <id>"
+	resumeUsage  = "usage: harness resume [--safe] [--chrome] [--system-prompt-file <path>] <id>"
+	tiersUsage   = "usage: harness tiers [--refresh]"
+	resolveUsage = "usage: harness resolve <harness> <tier|model>"
+	skillUsage   = "usage: harness skill"
+	mcpUsage     = "usage: harness mcp install\n       harness mcp [--safe] [--no-delegate]   (the stdio MCP server agent CLIs start)"
+)
+
+var commandUsage = map[string]string{
+	"run": runUsage, "update": updateUsage, "history": historyUsage, "resume": resumeUsage,
+	"tiers": tiersUsage, "resolve": resolveUsage, "check": checkUsage, "serve": serveUsage,
+	"delegate": delegateUsage, "remote": remoteUsage, "setup": setupUsage, "skill": skillUsage, "mcp": mcpUsage,
+}
+
+func helpUsage(args []string) string {
+	if len(args) == 0 {
+		return ""
+	}
+	switch args[0] {
+	case "-h", "--help", "help":
+		return usage
+	}
+	command, rest := args[0], args[1:]
+	if i := slices.Index(rest, "--"); i >= 0 {
+		rest = rest[:i] // Remaining arguments belong to the provider or SSH.
+	}
+	if !slices.Contains(rest, "-h") && !slices.Contains(rest, "--help") {
+		return ""
+	}
+	text := commandUsage[command]
+	if strings.HasPrefix(rest[0], "-") || (command != "remote" && command != "serve" && command != "mcp") {
+		return text
+	}
+	// Nested commands each have one synopsis in their parent's usage.
+	prefix := "harness " + command + " " + rest[0]
+	for line := range strings.Lines(text) {
+		line = strings.TrimPrefix(strings.TrimSpace(line), "usage: ")
+		if line == prefix || strings.HasPrefix(line, prefix+" ") {
+			return "usage: " + line
+		}
+	}
+	return "" // Let the command reject an unknown verb.
+}
+
 func run(args []string, stdout, stderr io.Writer) error {
+	if help := helpUsage(args); help != "" {
+		_, err := fmt.Fprintln(stdout, help)
+		return err
+	}
+	if stderr == os.Stderr && term.IsTerminal(int(os.Stderr.Fd())) {
+		notifyUpdate(args, stderr)
+	}
 	if len(args) > 0 {
 		switch args[0] {
 		case "_native":
@@ -179,9 +229,6 @@ func run(args []string, stdout, stderr io.Writer) error {
 				version = info.Main.Version
 			}
 			_, err := fmt.Fprintln(stdout, version)
-			return err
-		case "-h", "--help", "help":
-			_, err := fmt.Fprintln(stdout, usage)
 			return err
 		case "history":
 			return cmdHistory(args[1:], stdout)
@@ -207,7 +254,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 			return cmdSetup(args[1:], stderr)
 		case "skill":
 			if len(args) != 1 {
-				return usageErr("usage: harness skill")
+				return usageErr(skillUsage)
 			}
 			return cmdSkill(stdout)
 		case "mcp":
@@ -215,7 +262,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 				return installMCP(stderr)
 			}
 			if _, pos, err := parseArgs(args[1:], []string{"--safe", "--no-delegate"}, nil); err != nil || len(pos) != 0 {
-				return usageErr("usage: harness mcp install\n       harness mcp [--safe] [--no-delegate]   (the stdio MCP server agent CLIs start)")
+				return usageErr(mcpUsage)
 			}
 			return cmdMCP(args[1:], os.Stdin, stdout)
 		case "run":
@@ -231,7 +278,7 @@ func cmdTiers(args []string, stdout io.Writer) error {
 	var src harness.Source
 	flags, pos, err := parseArgs(args, []string{"--refresh"}, nil)
 	if err != nil || len(pos) != 0 {
-		return usageErr("usage: harness tiers [--refresh]")
+		return usageErr(tiersUsage)
 	}
 	if _, ok := flags["--refresh"]; ok {
 		reg, src, err = harness.Refresh(context.Background(), harness.LoadOptions{})
@@ -301,7 +348,7 @@ func tierTable(reg *harness.Registry) (string, error) {
 
 func cmdResolve(args []string, stdout io.Writer) error {
 	if len(args) != 2 {
-		return usageErr("usage: harness resolve <harness> <tier|model>")
+		return usageErr(resolveUsage)
 	}
 	reg, src, err := harness.Load(harness.LoadOptions{})
 	if err != nil {
@@ -470,7 +517,7 @@ func parseResume(args []string) (execFlags, error) {
 		return f, err
 	}
 	if f.on != "" || f.dir != "" || f.continueID != "" || f.title != "" || f.tui || f.hasExtra || len(f.rest) != 1 || f.rest[0] == "" {
-		return f, usageErr("usage: harness resume [--safe] [--chrome] [--system-prompt-file <path>] <id>")
+		return f, usageErr(resumeUsage)
 	}
 	return f, nil
 }
