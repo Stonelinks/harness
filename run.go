@@ -226,20 +226,25 @@ func (out *agyStdout) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-const agyDenial = `no output produced — a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied.`
-const agyAdvice = agyDenial + " Add an allow-rule under permissions.allow in settings.json "
+const (
+	agyDenialStart = `no output produced — a tool required the "`
+	agyDenialEnd   = `" permission that headless mode cannot prompt for, so it was auto-denied.`
+	agyAdvice      = ` Add an allow-rule under permissions.allow in settings.json `
+)
+
+// The line buffer below allows for the longest identifier matched here.
+var agyDenialLine = regexp.MustCompile(`^(?:jetski|agy): ` + regexp.QuoteMeta(agyDenialStart) +
+	`[a-z][a-z0-9_]{0,63}` + regexp.QuoteMeta(agyDenialEnd) +
+	`(?:` + regexp.QuoteMeta(agyAdvice) + `|\r?$)`)
 
 type agyStderr struct {
-	line  [len("jetski: " + agyAdvice)]byte
+	line  [len("jetski: "+agyDenialStart+agyDenialEnd+agyAdvice) + 64]byte
 	n     int
 	found bool
 }
 
 func (d *agyStderr) denied() bool {
-	prefix, line, _ := bytes.Cut(d.line[:d.n], []byte(": "))
-	return d.found || (string(prefix) == "jetski" || string(prefix) == "agy") &&
-		(bytes.HasPrefix(line, []byte(agyAdvice)) ||
-			string(bytes.TrimSuffix(line, []byte("\r"))) == agyDenial)
+	return d.found || agyDenialLine.Match(d.line[:d.n])
 }
 
 func (d *agyStderr) Write(p []byte) (int, error) {

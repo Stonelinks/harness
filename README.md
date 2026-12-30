@@ -50,7 +50,7 @@ With a prompt and no `--tui`, local `harness run --safe` launches the built-in p
 - **Claude Code** (`claude -p`) can deny commands and file writes that need approval.
 - **Codex** (`codex exec`) can run in a read-only sandbox or lack network access, including loopback for local test servers.
 - **Kimi** (`kimi -p`) has been able to edit workspace files and run local checks without prompting in tested configurations.
-- **Antigravity** (`agy -p`) can automatically deny commands that need approval, leaving the run with no result.
+- **Antigravity** (`agy -p`) can deny a command or file read that needs approval and end the turn without an answer. Harness reports a nonzero status when it detects this denial. For read-only analysis, include the relevant non-sensitive excerpts in the prompt. Check for partial work before handing a failed task to another permitted worker.
 
 One-shot native Codex runs with a prompt argument use `/dev/null` for stdin. To pipe a prompt to a local Codex run, use `printf '%s\n' 'Explain the tests.' | harness run --safe codex medium -`. Remote one-shot runs reserve stdin for SSH connection monitoring.
 

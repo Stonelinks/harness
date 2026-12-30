@@ -44,6 +44,7 @@ func TestNativeAgyDenial(t *testing.T) {
 	}{
 		{"denied", warn, 1, 1},
 		{"denied-agy", warn, 1, 1},
+		{"denied-read_file", warn, 1, 1},
 		{"yolo", warn, 0, 1},
 		{"quiet", ":", 0, 0},
 		{"stdout", `echo "$msg"`, 0, 0},
@@ -56,6 +57,9 @@ func TestNativeAgyDenial(t *testing.T) {
 				msg := jetskiMsg
 				if tc.name == "denied-agy" {
 					msg = "agy:" + strings.TrimPrefix(jetskiMsg, "jetski:")
+				}
+				if tc.name == "denied-read_file" {
+					msg = strings.ReplaceAll(jetskiMsg, "command", "read_file")
 				}
 				home := t.TempDir()
 				t.Setenv("HOME", home)

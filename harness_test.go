@@ -134,7 +134,8 @@ func TestResolve(t *testing.T) {
 // The argv shapes are the contract with each CLI.
 func TestAgyStderr(t *testing.T) {
 	for _, prefix := range []string{"jetski: ", "agy: "} {
-		denial := prefix + agyDenial
+		denial := prefix + agyDenialStart + "command" + agyDenialEnd
+		named := func(id string) string { return strings.Replace(denial, "command", id, 1) }
 		full := denial + " Add an allow-rule under permissions.allow in settings.json (e.g. command(<target>)). Alternatively, re-run with --dangerously-skip-permissions to auto-approve all tools."
 		for _, tc := range []struct {
 			s    string
@@ -143,6 +144,19 @@ func TestAgyStderr(t *testing.T) {
 			{denial, true},
 			{denial + "\r\n", true},
 			{full, true},
+			{named("read_file"), true},
+			{named("read_file") + "\r\n", true},
+			{strings.ReplaceAll(full, "command", "read_file"), true},
+			{named("a"+strings.Repeat("1", 63)) + agyAdvice, true},
+			{named("a" + strings.Repeat("1", 64)), false},
+			{named(""), false},
+			{named("Read_file"), false},
+			{named("1read"), false},
+			{named("read-file"), false},
+			{named("read file"), false},
+			{named(`read_file" x "`), false},
+			{"wrapper: " + named("read_file"), false},
+			{named("read_file") + " extra", false},
 			{"log\n" + full + "\r\nmore", true},
 			{"quoted: " + full, false},
 			{"x" + full, false},
