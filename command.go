@@ -75,6 +75,7 @@ type Cmd struct {
 	cleanup     func()
 	bindSession func(*exec.Cmd, string) (func(), error)
 	safeAgy     bool
+	codexPrompt bool
 }
 
 // Cleanup removes any temporary files the command needed. Safe to call twice.
@@ -291,6 +292,7 @@ func build(res Resolution, opts Options, tui, dry bool) (*Cmd, error) {
 		if opts.SystemPrompt != "" {
 			return nil, errors.New("codex takes a system prompt only over ACP")
 		}
+		c.codexPrompt = !tui && prompt != "" && prompt != "-"
 		argv = []string{bin}
 		if !tui {
 			argv = append(argv, "exec", "--skip-git-repo-check")

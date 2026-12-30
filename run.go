@@ -18,8 +18,7 @@ import (
 
 // Run runs the command on this process's terminal, waits for it, cleans up
 // and returns its exit code. tui says the CLI's own TUI owns the terminal:
-// Ctrl-C is then left to it. A one-shot run gets no stdin unless stdin is a
-// terminal, because `codex exec` reads a piped stdin to EOF as extra prompt.
+// Ctrl-C is then left to it. A one-shot Codex prompt never inherits stdin.
 func Run(c *Cmd, tui bool) (int, error) { return RunObserved(c, tui, LaunchObserver{}) }
 
 // LaunchObserver binds a caller-owned session to the child and tracks its lifetime.
@@ -65,7 +64,15 @@ func RunObserved(c *Cmd, tui bool, observer LaunchObserver) (int, error) {
 	// A timed child runs in a separate process group. Reading the foreground
 	// terminal from that group would suspend it with SIGTTIN.
 	timed := !tui && !observer.Deadline.IsZero()
-	if tui || (!timed && term.IsTerminal(int(os.Stdin.Fd()))) {
+	var notice codexStderr
+	if !tui && c.codexPrompt {
+		// A nil Stdin gives Codex /dev/null. It still asks for EOF on stderr.
+		if cmd.Stdin == nil {
+			notice.dst = os.Stderr
+			cmd.Stderr = &notice
+			cmd.WaitDelay = time.Second
+		}
+	} else if tui || (!timed && term.IsTerminal(int(os.Stdin.Fd()))) {
 		cmd.Stdin = os.Stdin
 	}
 
@@ -155,12 +162,15 @@ func RunObserved(c *Cmd, tui bool, observer LaunchObserver) (int, error) {
 	}
 	close(done)
 	<-stopped
+	if (notice.dst != nil || (c.safeAgy && !tui)) && errors.Is(err, exec.ErrWaitDelay) {
+		err = nil // only descendants still have the pipes open
+	}
+	if flushErr := notice.flush(); err == nil {
+		err = flushErr
+	}
 	if status == 124 {
 		observer.notifyTimeout()
 		return 124, nil
-	}
-	if c.safeAgy && !tui && errors.Is(err, exec.ErrWaitDelay) {
-		err = nil // only descendants still have the pipes open
 	}
 	code, err := ExitCode(err)
 	if status != 0 {
@@ -169,6 +179,41 @@ func RunObserved(c *Cmd, tui bool, observer LaunchObserver) (int, error) {
 		code = 1
 	}
 	return code, err
+}
+
+const codexNotice = "Reading additional input from stdin. Close stdin to start the turn.\n"
+
+// Skip only the exact opening notice, including when it spans writes.
+type codexStderr struct {
+	dst     io.Writer
+	matched int
+}
+
+func (d *codexStderr) Write(p []byte) (int, error) {
+	rest := codexNotice[d.matched:]
+	n := min(len(p), len(rest))
+	if string(p[:n]) != rest[:n] {
+		if err := d.flush(); err != nil {
+			return 0, err
+		}
+		n = 0
+	}
+	d.matched += n
+	if n == len(p) {
+		return n, nil
+	}
+	written, err := d.dst.Write(p[n:])
+	return n + written, err
+}
+
+func (d *codexStderr) flush() error {
+	n := d.matched
+	d.matched = len(codexNotice)
+	if n == 0 || n == len(codexNotice) {
+		return nil
+	}
+	_, err := io.WriteString(d.dst, codexNotice[:n])
+	return err
 }
 
 // Antigravity can report an auto-denial on stderr and exit zero with no answer.

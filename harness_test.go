@@ -638,7 +638,29 @@ func TestRelay(t *testing.T) {
 	}
 }
 
+func TestCodexStderr(t *testing.T) {
+	for _, s := range []string{codexNotice, codexNotice + "error\n" + codexNotice, "other\n" + codexNotice, codexNotice[:25], codexNotice[:25] + "else\n"} {
+		for i := 0; i <= len(s); i++ {
+			var out bytes.Buffer
+			d := codexStderr{dst: &out}
+			for _, p := range []string{s[:i], s[i:]} {
+				if n, err := d.Write([]byte(p)); n != len(p) || err != nil {
+					t.Fatalf("write %q: %d, %v", p, n, err)
+				}
+			}
+			if err := d.flush(); err != nil || out.String() != strings.TrimPrefix(s, codexNotice) {
+				t.Fatalf("split %d of %q: %q, %v", i, s, out.String(), err)
+			}
+		}
+	}
+}
+
 func TestRun(t *testing.T) {
+	prepared := &Cmd{Argv: []string{"/bin/sh", "-c", "read -r s && test \"$s\" = provided"}, codexPrompt: true}
+	obs := LaunchObserver{Prepare: func(cmd *exec.Cmd) { cmd.Stdin = strings.NewReader("provided\n") }}
+	if code, err := RunObserved(prepared, false, obs); code != 0 || err != nil {
+		t.Fatalf("prepared stdin: %d %v", code, err)
+	}
 	cleaned := false
 	c := &Cmd{Argv: []string{"/bin/sh", "-c", "exit 7"}, Env: os.Environ(), cleanup: func() { cleaned = true }}
 	code, err := Run(c, false)

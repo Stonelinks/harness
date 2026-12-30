@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Stonelinks/harness"
+	"golang.org/x/term"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -30,8 +31,7 @@ func NativeTimeout(tui bool) (time.Duration, error) {
 
 // Run runs the command on this process's terminal, waits for it, cleans up
 // and returns its exit code. tui says the CLI's own TUI owns the terminal:
-// Ctrl-C is then left to it. A one-shot run gets no stdin unless stdin is a
-// terminal, because `codex exec` reads a piped stdin to EOF as extra prompt.
+// Ctrl-C is then left to it. Local Codex runs can request piped input with "-".
 func Run(c *Cmd, tui bool) (code int, err error) {
 	if c.record == nil {
 		return runLocal(c, tui, nil, nil)
@@ -103,6 +103,11 @@ func runLocal(c *Cmd, tui bool, record *sessionLaunch, db *sql.DB) (int, error) 
 	if c.record != nil {
 		obs.Prepare = func(cmd *exec.Cmd) {
 			cmd.Env = append(cmd.Environ(), sessionEnv+"="+obs.SessionID)
+			// Remote stdin is an SSH keepalive, never prompt data.
+			if !tui && c.record.Provider == harness.Codex && cmd.Args[len(cmd.Args)-1] == "-" &&
+				(record == nil || record.callback == nil) && !term.IsTerminal(int(os.Stdin.Fd())) {
+				cmd.Stdin = os.Stdin
+			}
 			if !c.record.Yolo && c.record.Provider == harness.Antigravity {
 				cmd.Env = append(cmd.Env, SafeMCPEnv+"=1")
 			}

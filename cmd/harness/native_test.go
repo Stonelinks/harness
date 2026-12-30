@@ -18,6 +18,7 @@ import (
 
 	"github.com/Stonelinks/harness"
 	"github.com/Stonelinks/harness/internal/cli"
+	"github.com/creack/pty"
 )
 
 func TestNativeHelperArgs(t *testing.T) {
@@ -162,6 +163,64 @@ func TestRunRemoteCustomAgentRoutesToDelegate(t *testing.T) {
 	}
 	if strings.Contains(string(logged), "_native") || !strings.Contains(string(logged), "serve.lock") {
 		t.Fatalf("custom agent did not route through daemon handshake:\n%s", logged)
+	}
+}
+
+func TestCodexStdin(t *testing.T) {
+	if os.Getenv("HARNESS_TEST_CODEX_STDIN") == "1" {
+		os.Args = append([]string{os.Args[0]}, os.Args[3:]...)
+		main()
+		os.Exit(0)
+	}
+	home := t.TempDir()
+	const notice = "Reading additional input from stdin. Close stdin to start the turn."
+	const stub = `#!/bin/sh
+for last do :; done
+if [ "$last" = "-" ]; then
+  cat
+  exit
+fi
+[ "$last" = "two words" ] && [ ! -t 0 ] || exit 90
+echo '` + notice + `' >&2
+cat
+echo diagnostic >&2
+exit 17
+`
+	if err := os.WriteFile(filepath.Join(home, "codex"), []byte(stub), 0o700); err != nil { //nolint:gosec // test provider
+		t.Fatal(err)
+	}
+	pt, tty, err := pty.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = pt.Close(); _ = tty.Close() }()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close(); _ = w.Close() }()
+	for _, tc := range []struct {
+		input  *os.File
+		prompt string
+		want   int
+		out    string
+	}{{tty, "two words", 17, ""}, {r, "two words", 17, ""}, {nil, "-", 0, "piped"}} {
+		ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCodexStdin$", "--", "run", "--safe", "codex", "medium", tc.prompt) //nolint:gosec // re-execing test binary
+		cmd.Env = []string{"HOME=" + home, "PATH=" + home + ":/usr/bin:/bin", "HARNESS_PATH_CLIS=1", "HARNESS_TEST_CODEX_STDIN=1", cli.GRPCAddrEnv + "=unix:" + filepath.Join(home, "unused"), cli.HistoryEnv + "=off"}
+		cmd.WaitDelay = time.Second
+		cmd.Stdin = strings.NewReader("piped")
+		if tc.input != nil {
+			cmd.Stdin = tc.input
+		}
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		cancel()
+		if cmd.ProcessState.ExitCode() != tc.want || string(out) != tc.out || strings.Contains(stderr.String(), notice) ||
+			(tc.want == 17 && !strings.Contains(stderr.String(), "diagnostic")) {
+			t.Fatalf("prompt %q: %v, stdout %q, stderr %q", tc.prompt, err, out, stderr.String())
+		}
 	}
 }
 
