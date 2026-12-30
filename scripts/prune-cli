@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Remove provider CLI versions no build in this distribution references.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+dist=${1:-${HARNESS_BUILD_DIR:-$PWD/dist}}
+. internal/sshremote/prune.sh
+prune_provider_clis "$dist/cli" "$dist"

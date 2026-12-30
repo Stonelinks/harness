@@ -22,6 +22,15 @@ bun install --frozen-lockfile --ignore-scripts
 for adapter in claude-agent-acp codex-acp; do
     bun build "node_modules/@agentclientprotocol/$adapter/dist/index.js" --target=bun --external '@anthropic-ai/claude-agent-sdk' --outfile "$work/$adapter.js"
 done
+case "$host" in
+    linux-amd64) plat=linux-x64 ;;
+    linux-arm64 | darwin-arm64) plat=$host ;;
+    *)
+        echo "No provider CLIs for $host" >&2
+        exit 1
+        ;;
+esac
+claude_expect=$(DISABLE_AUTOUPDATER=1 "node_modules/@anthropic-ai/claude-agent-sdk-$plat/claude" --version)
 
 # Each line pins the runtime used by Kimi and the ACP adapters on that target.
 while read -r digest tarball; do
@@ -55,6 +64,41 @@ while read -r digest tarball; do
     cp -R node_modules/@moonshot-ai/kimi-code/{dist,native,package.json,LICENSE} "$payload/lib/kimi/"
     cp -R node_modules/@anthropic-ai/claude-agent-sdk "$payload/lib/node_modules/@anthropic-ai/"
     for tool in kimi claude-agent-acp codex-acp; do install -m 755 scripts/adapter "$payload/bin/$tool"; done
+    read -r manifest_agy_digest _ manifest_agy_path < <(grep "  $goos-$goarch  " scripts/agy-sha512)
+    # shellcheck disable=SC2016 # the Bun manifest generator reads these environment variables
+    PLATFORM="$goos-$goarch" CLAUDE_EXPECT="$claude_expect" AGY_DIGEST="$manifest_agy_digest" AGY_PATH="$manifest_agy_path" bun -e '
+        const lock = Bun.JSONC.parse(await Bun.file("bun.lock").text());
+        const platform = process.env.PLATFORM;
+        const plat = platform === "linux-amd64" ? "linux-x64" : platform;
+        const pin = (id, entry, version, suffix) => {
+            const spec = entry[0];
+            const name = spec.slice(0, spec.lastIndexOf("@"));
+            const actual = spec.slice(name.length + 1);
+            return {
+                id,
+                version,
+                directory: `${id}-${version}-${suffix}`,
+                url: `https://registry.npmjs.org/${name}/-/${name.split("/").at(-1)}-${actual}.tgz`,
+                sha512: Buffer.from(entry[3].slice("sha512-".length), "base64").toString("hex"),
+            };
+        };
+        const claude = lock.packages[`@anthropic-ai/claude-agent-sdk-${plat}`];
+        const codexVersion = lock.packages["@openai/codex"][0].split("@").at(-1);
+        const release = process.env.AGY_PATH.split("/")[0];
+        const manifest = [
+            { ...pin("claude", claude, claude[0].split("@").at(-1), plat), expect: process.env.CLAUDE_EXPECT },
+            { ...pin("codex", lock.packages[`@openai/codex-${plat}`], codexVersion, plat), expect: `codex-cli ${codexVersion}` },
+            {
+                id: "antigravity",
+                version: release,
+                directory: `agy-${release}-${platform}`,
+                url: `https://storage.googleapis.com/antigravity-public/antigravity-cli/${process.env.AGY_PATH}`,
+                sha512: process.env.AGY_DIGEST,
+                expect: release.split("-")[0],
+            },
+        ];
+        console.log(JSON.stringify(manifest, null, 2));
+    ' >"$payload/lib/provider-cli.json"
     (cd "$payload" && find bin lib -type f -exec "${sha256[@]}" {} + | LC_ALL=C sort | "${sha256[@]}" | cut -d' ' -f1 >sha256)
 done <scripts/bun-sha512
 
@@ -68,61 +112,59 @@ ln -s "remote/$host/lib" "$tree/lib"
 # scripts/agy-sha512 (bump it from Google's manifest,
 # https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/<goos>_<goarch>.json).
 # Each version gets one read-only directory in $dist/cli, shared by every build
-# and made only when missing; nothing prunes old ones.
-case "$host" in
-    linux-amd64) plat=linux-x64 ;;
-    linux-arm64 | darwin-arm64) plat=$host ;;
-    *)
-        echo "No provider CLIs for $host" >&2
-        exit 1
-        ;;
-esac
+# and made only when missing. Only the explicit prune command removes versions.
 mkdir -p "$dist/cli"
-version() { bun -p "require('./node_modules/$1/package.json').version"; }
-read -r agy_digest _ agy_path < <(grep "  $host  " scripts/agy-sha512)
-agy_version=${agy_path%%-*}
-clis=("claude-$(version "@anthropic-ai/claude-agent-sdk-$plat")-$plat" "codex-$(version @openai/codex)-$plat" "agy-$agy_version-$host")
-for dir in "${clis[@]}"; do
-    [[ -d "$dist/cli/$dir" ]] && continue
-    new=$(mktemp -d "$dist/cli/.new.XXXXXXXX")
-    case "$dir" in
-        claude-*) install -m 755 "node_modules/@anthropic-ai/claude-agent-sdk-$plat/claude" "$new/" ;;
-        codex-*) cp -R "node_modules/@openai/codex-$plat/vendor/"*/. "$new/" ;;
-        agy-*)
-            curl -fsSL --retry 3 "https://storage.googleapis.com/antigravity-public/antigravity-cli/$agy_path" -o "$work/agy.tar.gz"
-            (cd "$work" && echo "$agy_digest  agy.tar.gz" | "${sha512[@]}" -c -)
-            tar -xzf "$work/agy.tar.gz" -C "$work" antigravity
-            install -m 755 "$work/antigravity" "$new/agy"
-            ;;
-    esac
-    chmod -R a+rX,a-w "$new"
-    mv "$new" "$dist/cli/$dir" || [[ -d "$dist/cli/$dir" ]]
-done
-ln -s "../../cli/${clis[0]}/claude" "$tree/bin/claude"
-ln -s "../../cli/${clis[1]}/bin/codex" "$tree/bin/codex"
-ln -s "../../cli/${clis[2]}/agy" "$tree/bin/agy"
+(
+    exec 9<>"$dist/cli/.lock"
+    if command -v flock >/dev/null; then flock -x 9; else /usr/bin/perl -e 'flock(STDIN, 2) or die $!' <&9; fi
+    version() { bun -p "require('./node_modules/$1/package.json').version"; }
+    read -r agy_digest _ agy_path < <(grep "  $host  " scripts/agy-sha512)
+    agy_release=${agy_path%%/*}
+    agy_version=${agy_release%%-*}
+    clis=("claude-$(version "@anthropic-ai/claude-agent-sdk-$plat")-$plat" "codex-$(version @openai/codex)-$plat" "agy-$agy_release-$host")
+    for dir in "${clis[@]}"; do
+        [[ -d "$dist/cli/$dir" ]] && continue
+        new=$(mktemp -d "$dist/cli/.new.XXXXXXXX")
+        case "$dir" in
+            claude-*) install -m 755 "node_modules/@anthropic-ai/claude-agent-sdk-$plat/claude" "$new/" ;;
+            codex-*) cp -R "node_modules/@openai/codex-$plat/vendor/"*/. "$new/" ;;
+            agy-*)
+                curl -fsSL --retry 3 "https://storage.googleapis.com/antigravity-public/antigravity-cli/$agy_path" -o "$work/agy.tar.gz"
+                (cd "$work" && echo "$agy_digest  agy.tar.gz" | "${sha512[@]}" -c -)
+                tar -xzf "$work/agy.tar.gz" -C "$work" antigravity
+                install -m 755 "$work/antigravity" "$new/agy"
+                ;;
+        esac
+        printf '%s\n' "$dir" >"$new/.harness-provider-version"
+        chmod -R a+rX,a-w "$new"
+        mv "$new" "$dist/cli/$dir" || [[ -d "$dist/cli/$dir" ]]
+    done
+    ln -s "../../cli/${clis[0]}/claude" "$tree/bin/claude"
+    ln -s "../../cli/${clis[1]}/bin/codex" "$tree/bin/codex"
+    ln -s "../../cli/${clis[2]}/agy" "$tree/bin/agy"
 
-"$tree/bin/harness" resolve codex easy >/dev/null
-for tool in claude-agent-acp codex-acp kimi; do "$tree/bin/$tool" --version >/dev/null; done
-ln -s ../cli "$work/cli" # so the links resolve before the tree moves into $dist
-for cli in claude codex agy; do
-    out=$(AGY_CLI_DISABLE_AUTO_UPDATE=1 DISABLE_AUTOUPDATER=1 "$tree/bin/$cli" --version)
-    [[ $cli != agy || $out == *"$agy_version"* ]] || {
-        echo "agy --version printed $out, want $agy_version" >&2
-        exit 1
-    }
-done
+    "$tree/bin/harness" resolve codex easy >/dev/null
+    for tool in claude-agent-acp codex-acp kimi; do "$tree/bin/$tool" --version >/dev/null; done
+    ln -s ../cli "$work/cli" # so the links resolve before the tree moves into $dist
+    for cli in claude codex agy; do
+        out=$(AGY_CLI_DISABLE_AUTO_UPDATE=1 DISABLE_AUTOUPDATER=1 "$tree/bin/$cli" --version)
+        [[ $cli != agy || $out == *"$agy_version"* ]] || {
+            echo "agy --version printed $out, want $agy_version" >&2
+            exit 1
+        }
+    done
 
-# Switch only after the whole build passes. Running commands keep their original files.
-# A rebuild of the same sources keeps the existing $dist/<id> and only re-points bin.
-id=$host-$({
-    cat "$tree"/remote/*/sha256
-    printf '%s\n' "${clis[@]}"
-} | "${sha256[@]}" | cut -d' ' -f1)
-if [[ ! -d "$dist/$id" ]]; then
-    mv "$tree" "$work/$id"
-    mv "$work/$id" "$dist/" || [[ -d "$dist/$id" ]]
-fi
-ln -s "$id/bin" "$work/bin"
-mv -f "$work/bin" "$dist/"
+    # Switch only after the whole build passes. Running commands keep their original files.
+    # A rebuild of the same sources keeps the existing $dist/<id> and only re-points bin.
+    id=$host-$({
+        cat "$tree"/remote/*/sha256
+        printf '%s\n' "${clis[@]}"
+    } | "${sha256[@]}" | cut -d' ' -f1)
+    if [[ ! -d "$dist/$id" ]]; then
+        mv "$tree" "$work/$id"
+        mv "$work/$id" "$dist/" || [[ -d "$dist/$id" ]]
+    fi
+    ln -s "$id/bin" "$work/bin"
+    mv -f "$work/bin" "$dist/"
+)
 echo "Built $dist/bin/harness"

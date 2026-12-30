@@ -21,6 +21,7 @@ const remoteUsage = `usage: harness remote list [--harness h,..]
        harness remote setup <ssh-destination> [--harness h,..] [--no-login] [--use-home] [-- ssh flags]
        harness remote status <ssh-destination> [--harness h,..] [-- ssh flags]
        harness remote stop <ssh-destination> [--force] [-- ssh flags]
+       harness remote prune <ssh-destination> [-- ssh flags]
        harness remote forget <ssh-destination>`
 
 // remoteFlags are the flags each remote subcommand takes, and whether it takes "-- ssh flags".
@@ -32,6 +33,7 @@ var remoteFlags = map[string]struct {
 	"setup":  {bools: []string{"--no-login", "--use-home"}, values: []string{"--harness"}, ssh: true},
 	"status": {values: []string{"--harness"}, ssh: true},
 	"stop":   {bools: []string{"--force"}, ssh: true},
+	"prune":  {ssh: true},
 	"forget": {},
 }
 
@@ -95,6 +97,8 @@ func cmdRemote(args []string, stderr io.Writer) error {
 		err = remote.Setup(ctx, reg, ids, login)
 	case "stop":
 		err = remote.Stop(ctx)
+	case "prune":
+		err = (sshremote.Target{Host: remote.Dest, Args: remote.SSHArgs, Out: stderr}).Prune(ctx)
 	default:
 		if line, err := remote.DaemonStatus(ctx); err == nil {
 			sayf(os.Stdout, "%s\n", line)

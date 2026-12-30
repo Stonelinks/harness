@@ -126,7 +126,9 @@ func remotePrelude(clientID string) string {
 		`if [ "$(uname)" = Darwin ]; then K="$HOME/Library/Keychains/login.keychain-db"; ` +
 		`if [ ! -e "$K" ]; then mkdir -p "$HOME/Library/Keychains" && security create-keychain -p "" "$K" && security set-keychain-settings "$K" && ` +
 		`security list-keychains -s "$K" && security default-keychain -s "$K"; fi; security unlock-keychain -p "" "$K"; fi; fi; ` +
-		`export PATH="$BP:$HOME/.local/bin:$HOME/.kimi-code/bin:$PATH"; cd "$HOME" || exit 1; `)
+		`export DISABLE_AUTOUPDATER=1 AGY_CLI_DISABLE_AUTO_UPDATE=1; ` +
+		`if [ -e "$R/use-home" ] || [ -e "$BASE/use-home" ]; then export PATH="$BP:$HOME/.local/bin:$HOME/.kimi-code/bin:$PATH:$R/bin"; ` +
+		`else export PATH="$R/bin:$BP:$HOME/.local/bin:$HOME/.kimi-code/bin:$PATH"; fi; cd "$HOME" || exit 1; `)
 	return b.String()
 }
 
@@ -137,15 +139,29 @@ func Quote(s string) string {
 
 // Shell prepares a trusted script in the remote environment.
 func (t Target) Shell(ctx context.Context, script string, flags ...string) (*exec.Cmd, error) {
-	if err := Validate(t.Host); err != nil {
-		return nil, err
-	}
 	if t.ClientID != "" {
 		if err := ValidateClientID(t.ClientID); err != nil {
 			return nil, err
 		}
 	}
-	args := append(slices.Concat(t.Args, flags), t.Host, "sh -c "+Quote(remotePrelude(t.ClientID)+script))
+	return t.command(ctx, remotePrelude(t.ClientID)+script, flags...)
+}
+
+// Prune only needs the provider cache. Skip provisioning the isolated home and keychain.
+func (t Target) Prune(ctx context.Context) error {
+	cmd, err := t.command(ctx, `BASE="$HOME/.harness"; `+PruneProviderCLIsScript())
+	if err != nil {
+		return err
+	}
+	cmd.Stdout, cmd.Stderr = t.Out, t.Out
+	return cmd.Run()
+}
+
+func (t Target) command(ctx context.Context, script string, flags ...string) (*exec.Cmd, error) {
+	if err := Validate(t.Host); err != nil {
+		return nil, err
+	}
+	args := append(slices.Concat(t.Args, flags), t.Host, "sh -c "+Quote(script))
 	return exec.CommandContext(ctx, "ssh", args...), nil //nolint:gosec // running ssh to the caller's host is the point
 }
 

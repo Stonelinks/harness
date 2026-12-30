@@ -576,6 +576,26 @@ func (r Remote) signIn(ctx context.Context, id string) error {
 	return r.ssh(ctx, `set -C; umask 077; mkdir -p "$(dirname `+dest+`)" && cat >`+dest, file, r.Out)
 }
 
+func (r Remote) pinnedProviders(ctx context.Context) (map[string]sshremote.ProviderCLI, bool, error) {
+	if r.Dest == "" {
+		return map[string]sshremote.ProviderCLI{}, false, nil
+	}
+	target, err := r.target()
+	if err != nil {
+		return nil, false, err
+	}
+	out, err := r.output(ctx, `uname -sm; if [ -e "$R/use-home" ] || [ -e "$BASE/use-home" ]; then printf 'use-home\n'; fi`)
+	if err != nil {
+		return nil, false, err
+	}
+	uname, _, _ := strings.Cut(out, "\n")
+	all, err := sshremote.ProviderCLIs(target.Runtime, uname)
+	if err != nil {
+		return nil, false, err
+	}
+	return all, strings.HasSuffix(strings.TrimSpace(out), "use-home"), nil
+}
+
 // Setup brings the remote to the point where every named harness can run:
 // harness uploaded, each CLI installed and signed in, and a probe passing.
 // It repeats only what is missing. Without login it stops after installing.
@@ -597,19 +617,40 @@ func (r Remote) Setup(ctx context.Context, reg *harness.Registry, ids []string, 
 			r.sayf("harness: %s is set up but not added to `harness remote list`: %v\n", r.Dest, err)
 		}
 	}
+	pinned, useHome, err := r.pinnedProviders(ctx)
+	if err != nil {
+		return err
+	}
 	statuses, err := r.Status(ctx, reg, ids)
 	if err != nil {
 		return err
 	}
 	changed := false
 	for _, s := range statuses {
-		if s.Version == "" {
+		if cli, ok := pinned[s.ID]; ok && (!useHome || s.Version == "") {
+			script, err := sshremote.ProviderInstallScript(cli)
+			if err != nil {
+				return err
+			}
+			if err := r.ssh(ctx, script, nil, r.Out); err != nil {
+				return fmt.Errorf("install %s at pinned version %s: %w", s.ID, cli.Version, err)
+			}
+			refresh, err := r.Status(ctx, reg, []string{s.ID})
+			if err != nil {
+				return err
+			}
+			if len(refresh) != 1 || refresh[0].ID != s.ID || refresh[0].Version != cli.Expect {
+				return fmt.Errorf("%s: expected pinned version %q, got %v", s.ID, cli.Expect, refresh)
+			}
+			s = refresh[0]
+			changed = true
+		} else if s.Version == "" {
 			r.sayf("== %s: installing\n", s.ID)
 			c := remoteCLIs[s.ID]
 			if c.install == "" {
 				return fmt.Errorf("%s was uploaded with harness but does not run on %s", s.ID, r.name())
 			}
-			// The installers pipe a download into a shell, which hides a failed download.
+			// Legacy payloads without a provider manifest keep their original installers.
 			script := `command -v curl >/dev/null || { echo "curl is not installed on this machine; install it and run setup again" >&2; exit 1; }; ` +
 				c.install + `; command -v ` + c.bin + ` >/dev/null || { echo "` + c.bin + ` is still missing after its installer ran" >&2; exit 1; }`
 			if err := r.ssh(ctx, script, nil, r.Out); err != nil {

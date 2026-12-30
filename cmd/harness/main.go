@@ -83,11 +83,12 @@ const usage = `harness - one command for every agent CLI, at one tier ladder (ea
   harness remote list                            every machine set up from here: its daemon, and each CLI's version and sign-in
   harness remote setup <ssh-destination> [--harness h,..] [--no-login] [--use-home] [-- ssh flags]
                                                  make another machine ready to run the harnesses: upload harness, install each
-                                                 missing CLI with its vendor's installer, open the sign-in of each CLI that
-                                                 needs one, then run harness check there. Repeats only what is missing;
-                                                 everything lives in ~/.harness on that machine. --no-login stops after
-                                                 installing. --use-home runs in the account's own home from then on, for
-                                                 a machine whose CLIs are already installed and signed in
+                                                 selected CLI once at the version pinned by this checkout, open the sign-in
+                                                 of each CLI that needs one, then run harness check there. Downloads stop once
+                                                 a version validates; --no-login stops after installing. --use-home prefers the
+                                                 account's existing CLIs and logins, using its pins only for ones that are missing
+  harness remote prune <ssh-destination> [-- ssh flags]
+                                                 delete only provider CLI versions no remote build or client links to
   harness remote status <ssh-destination> [--harness h,..] [-- ssh flags]
                                                  the daemon, and each CLI's version and whether it is signed in there;
                                                  exit 1 on any gap

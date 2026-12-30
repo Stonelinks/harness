@@ -68,6 +68,27 @@ for id in claude codex kimi antigravity; do
         exit 1
     }
 done
+case "$(remote_ssh 'uname -m')" in
+    aarch64 | arm64) platform=linux-arm64 ;;
+    x86_64) platform=linux-amd64 ;;
+    *)
+        echo "unexpected remote architecture" >&2
+        exit 1
+        ;;
+esac
+pins="$(bun -e 'for (const p of await Bun.file(process.argv[1]).json()) console.log(p.id, p.expect)' "$payloads/$platform/lib/provider-cli.json")"
+while read -r id version; do
+    grep -Fxq "$id	$version	not signed in" <<<"$status" || {
+        echo "$id is not at its pinned version $version" >&2
+        exit 1
+    }
+done <<<"$pins"
+# Prune a stale pin on the disposable host, keeping all three live links for the next setup.
+# shellcheck disable=SC2016 # expanded on the remote
+remote_ssh 'old="$HOME/.harness/cli/claude-0.0.1-linux-arm64"; mkdir "$old" && echo 0.0.1 >"$old/.harness-provider-version"'
+harness remote prune "$dest" -- "${flags[@]}"
+# shellcheck disable=SC2016 # expanded on the remote
+remote_ssh 'test ! -e "$HOME/.harness/cli/claude-0.0.1-linux-arm64"'
 # A second setup has nothing left to upload or install.
 again="$(harness remote setup --no-login "$dest" -- "${flags[@]}" 2>&1 || true)"
 grep -q "up to date" <<<"$again"
@@ -201,14 +222,6 @@ test "$(harness delegate --continue "$session" third 2>"$tmp/third.log")" = "res
 
 # The Go module reaches the same machine through harness.SSH with a DIFFERENT
 # build checksum without stopping or replacing the CLI daemon.
-case "$(remote_ssh 'uname -m')" in
-    aarch64 | arm64) platform=linux-arm64 ;;
-    x86_64) platform=linux-amd64 ;;
-    *)
-        echo "unexpected remote architecture" >&2
-        exit 1
-        ;;
-esac
 lib_payloads="$tmp/lib-payloads"
 mkdir -p "$lib_payloads"
 cp -R "$payloads/$platform" "$lib_payloads/$platform"

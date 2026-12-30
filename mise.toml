@@ -56,6 +56,10 @@ sources = ["*.go", "acp/**/*.go", "cmd/**/*.go", "internal/**/*", "harness/**/*.
 outputs = ["dist/bin/harness", "dist/bin/bun-run", "dist/bin/claude-agent-acp", "dist/bin/codex-acp", "dist/bin/kimi", "dist/bin/claude", "dist/bin/codex", "dist/bin/agy"]
 run = "bash scripts/build"
 
+[tasks.prune-cli]
+description = "Remove unused provider CLI versions from the local build directory"
+run = 'scripts/prune-cli "$MISE_PROJECT_ROOT/dist"'
+
 [tasks.install]
 description = "Link the built CLI into ~/.local/bin so it follows rebuilds and updates"
 depends = ["build"]
