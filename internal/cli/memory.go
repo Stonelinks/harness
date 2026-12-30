@@ -29,21 +29,38 @@ func (c Config) bankPost(ctx context.Context, path string, body, result any) err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.Bank+path, bytes.NewReader(data))
 	if err != nil {
-		return err
+		return errors.New("invalid memory bank URL")
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return err
+		return bankFailure(ctx, err, "memory bank request failed")
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode/100 != 2 {
-		return fmt.Errorf("hindsight %s: %s", path, resp.Status)
+		return fmt.Errorf("memory bank returned HTTP %d %s", resp.StatusCode, http.StatusText(resp.StatusCode))
 	}
 	if result == nil {
 		return nil
 	}
-	return json.NewDecoder(resp.Body).Decode(result)
+	if err := json.NewDecoder(resp.Body).Decode(result); err != nil {
+		return bankFailure(ctx, err, "could not decode memory bank response")
+	}
+	return nil
+}
+
+// Transport and decoder errors may contain the bank URL or response data.
+func bankFailure(ctx context.Context, err error, message string) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return context.DeadlineExceeded
+	}
+	if errors.Is(err, context.Canceled) {
+		return context.Canceled
+	}
+	return errors.New(message)
 }
 
 // RequireMemory fails when the CLI's bank cannot be reached from here.
@@ -158,6 +175,9 @@ func (c Config) Search(ctx context.Context, query string) (string, error) {
 		}
 	}
 	if err := c.bankPost(ctx, "/memories/recall", map[string]any{"query": query, "max_tokens": 2048}, &found); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return "", fmt.Errorf("memory recall timed out (%w). Check the memory bank and retry", context.DeadlineExceeded)
+		}
 		return "", err
 	}
 	if len(found.Results) == 0 {

@@ -593,7 +593,11 @@ func TestRecall(t *testing.T) {
 			t.Errorf("recall request %s %s", req.URL, body)
 		}
 		if reply == "" {
-			return &http.Response{StatusCode: http.StatusBadGateway, Status: "502 Bad Gateway", Body: http.NoBody}, nil
+			return &http.Response{
+				StatusCode: http.StatusBadGateway,
+				Status:     "502 marker",
+				Body:       io.NopCloser(strings.NewReader("marker")),
+			}, nil
 		}
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(reply))}, nil
 	})
@@ -607,9 +611,46 @@ func TestRecall(t *testing.T) {
 	}
 	// An unreachable bank must not read as "nothing remembered".
 	reply = ""
-	if got, err := Recall(t.Context(), "indentation"); err == nil || got != "" {
+	got, err = Recall(t.Context(), "indentation")
+	if got != "" || err == nil || err.Error() != "memory bank returned HTTP 502 Bad Gateway" {
 		t.Fatalf("failed recall: %q, %v", got, err)
 	}
+	reply = `{"results":[marker]}`
+	got, err = Recall(t.Context(), "indentation")
+	if got != "" || err == nil || err.Error() != "could not decode memory bank response" {
+		t.Fatalf("malformed recall: %q, %v", got, err)
+	}
+}
+
+func TestRecallDeadlineAndCancellation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := Config{Bank: "https://marker:" + t.Name() + "@bank.test/marker", Recall: true}
+		mockBank(t, func(req *http.Request) (*http.Response, error) {
+			<-req.Context().Done()
+			return nil, req.Context().Err()
+		})
+		check := func(ctx context.Context, elapsed time.Duration, want error) {
+			t.Helper()
+			start := time.Now()
+			got, err := cfg.Search(ctx, "marker")
+			if got != "" || !errors.Is(err, want) || time.Since(start) != elapsed {
+				t.Fatalf("recall: %q, %v after %s", got, err, time.Since(start))
+			}
+			if strings.Contains(err.Error(), "marker") || strings.Contains(err.Error(), "bank.test") {
+				t.Fatalf("recall error exposed request data: %v", err)
+			}
+			if errors.Is(want, context.DeadlineExceeded) &&
+				!strings.Contains(err.Error(), "Check the memory bank and retry") {
+				t.Fatalf("missing timeout guidance: %v", err)
+			}
+		}
+
+		check(t.Context(), 45*time.Second, context.DeadlineExceeded)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		time.AfterFunc(10*time.Millisecond, cancel)
+		check(ctx, 10*time.Millisecond, context.Canceled)
+	})
 }
 
 func TestRequireMemory(t *testing.T) {
