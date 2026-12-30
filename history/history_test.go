@@ -105,3 +105,23 @@ func TestRecallIsolatedFromCLIEnvAndUsesRuntime(t *testing.T) {
 		t.Fatal("RecallServer with empty Runtime succeeded")
 	}
 }
+
+// FromEnv is the CLI's configuration: memory required by default, optional or
+// off as its variables say.
+func TestFromEnv(t *testing.T) {
+	t.Setenv("HARNESS_HISTORY", "")
+	t.Setenv("HARNESS_RECALL_TURN", "")
+	t.Setenv("HARNESS_MEMORY_OPTIONAL", "")
+	t.Setenv("HARNESS_MEMORY_BANK", "http://bank.test/b")
+	if c := FromEnv(); c.Path == "" || c.Memory != (Memory{Bank: "http://bank.test/b", Upload: true, Recall: true, Required: true}) {
+		t.Errorf("default: %+v", c)
+	}
+	t.Setenv("HARNESS_MEMORY_OPTIONAL", "1")
+	if c := FromEnv(); c.Memory.Required || !c.Memory.Upload {
+		t.Errorf("optional: %+v", c)
+	}
+	t.Setenv("HARNESS_MEMORY_BANK", "off")
+	if c := FromEnv(); c.Path == "" || c.Memory != (Memory{}) {
+		t.Errorf("off: %+v", c)
+	}
+}

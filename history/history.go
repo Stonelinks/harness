@@ -60,3 +60,43 @@ func (c Config) Check(ctx context.Context) error {
 	}
 	return cfg.RequireMemory(ctx)
 }
+
+// FromEnv is the harness CLI's own configuration: its history file and the
+// bank it saves to and recalls from, required unless $HARNESS_MEMORY_OPTIONAL
+// is set, with $HARNESS_HISTORY and $HARNESS_MEMORY_BANK honored as the CLI
+// honors them. An application that uses it shares the CLI's history and memory.
+func FromEnv() Config {
+	c := cli.FromEnv()
+	return Config{Path: c.History, Runtime: c.Runtime, Memory: Memory{Bank: c.Bank, Upload: c.Upload, Recall: c.Recall && c.Bank != "", Required: c.Required}}
+}
+
+// Session is an ACP session opened through a Config. Prompt and Close add
+// recording and delivery to harness.ACPSession's; the rest is its own.
+type Session struct {
+	*harness.ACPSession
+	s *cli.RecordedSession
+}
+
+// OpenACPSession opens a session as harness.OpenACPSession does, with what the
+// configuration adds: the bank is checked first when required, a local agent
+// gets the recall tool unless opts.MCP already has a "harness" server, and each
+// prompt is recorded and uploaded under id, or under the provider's session ID
+// when id is empty. Opening again with the same id, or resuming the same
+// provider session with an empty one, extends that history, so a caller that
+// opens a session per turn keeps one conversation.
+func (c Config) OpenACPSession(ctx context.Context, id string, opts harness.ACPSessionOptions) (*Session, error) {
+	s, err := c.internal().OpenACPSession(ctx, id, opts)
+	if err != nil {
+		return nil, err
+	}
+	return &Session{ACPSession: s.ACPSession, s: s}, nil
+}
+
+// Prompt sends text and records the turn.
+func (s *Session) Prompt(ctx context.Context, text string) (harness.ACPTurn, error) {
+	return s.s.Prompt(ctx, text)
+}
+
+// Close ends the session, then gives recorded turns a bounded chance to reach
+// the bank.
+func (s *Session) Close() error { return s.s.Close() }
