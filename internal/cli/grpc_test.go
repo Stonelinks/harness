@@ -288,6 +288,53 @@ func TestHealthAndDrain(t *testing.T) {
 	}
 }
 
+func TestConcurrentLocalDaemonUpgrade(t *testing.T) {
+	// A short home keeps the socket and all daemon state in this directory.
+	home, err := os.MkdirTemp("/tmp", "harness-upgrade-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(home) })
+	bin := filepath.Join(home, "harness")
+	if out, err := exec.Command("go", "build", "-o", bin, "../../cmd/harness").CombinedOutput(); err != nil { //nolint:gosec // build the CLI in the test home
+		t.Fatalf("build CLI: %v\n%s", err, out)
+	}
+	t.Setenv("HOME", home)
+	write(t, filepath.Join(home, "codex"), "#!/bin/sh\necho fixture-reply\n")
+	run := func(args ...string) string {
+		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, bin, args...) //nolint:gosec // private CLI and fake agent
+		cmd.Dir = home
+		cmd.Env = []string{"HOME=" + home, "PATH=" + home + ":/usr/bin:/bin", HistoryEnv + "=off", "HARNESS_PATH_CLIS=1"}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Errorf("%v: %v\n%s", args, err, out)
+		}
+		return string(out)
+	}
+	t.Cleanup(func() { run("serve", "stop", "--force") })
+	launch := func() string { return run("run", "--safe", "codex", "easy", "go") }
+	launch()
+	pid := filepath.Join(stateDir(), "serve.pid")
+	initial := string(read(t, pid))
+	write(t, filepath.Join(stateDir(), "serve.sha256"), "old\n")
+	write(t, filepath.Join(stateDir(), "harness.sha256"), "old\n")
+	results := make(chan string, 6)
+	for range cap(results) {
+		go func() { results <- launch() }()
+	}
+	var output strings.Builder
+	for range cap(results) {
+		output.WriteString(<-results)
+	}
+	got := output.String()
+	if string(read(t, pid)) == initial || strings.Count(got, "bringing it up to date") != 1 || strings.Count(got, "daemon: stopping") != 1 ||
+		strings.Contains(got, "no daemon") || strings.Count(got, "fixture-reply") != cap(results) {
+		t.Errorf("expected one upgrade and six completed turns:\n%s", got)
+	}
+}
+
 func TestLocalUpgradeWaitsForParentAndChild(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv(HistoryEnv, "off")

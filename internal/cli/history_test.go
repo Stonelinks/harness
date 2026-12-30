@@ -229,6 +229,81 @@ func TestUploadLeavesEditedEventPending(t *testing.T) {
 	}
 }
 
+func TestConcurrentHistoryUploads(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(HistoryEnv, "")
+	t.Setenv(MemoryBankEnv, "http://bank.test")
+	c := FromEnv()
+	var dbs [6]*sql.DB
+	for i := range dbs {
+		dbs[i] = testHistoryDB(t)
+	}
+	q := store.New(dbs[1])
+	if err := q.CreateSession(t.Context(), &pb.Session{Id: "s", Provider: "fake"}); err != nil {
+		t.Fatal(err)
+	}
+	event := &pb.Event{Session: "s", Role: "assistant", Body: "draft"}
+	if _, err := q.SaveEvent(t.Context(), event); err != nil {
+		t.Fatal(err)
+	}
+	posts := make(chan string, len(dbs)+1)
+	release := make(chan struct{})
+	mockBank(t, func(req *http.Request) (*http.Response, error) {
+		body, err := io.ReadAll(req.Body)
+		if err != nil {
+			return nil, err
+		}
+		posts <- string(body)
+		select {
+		case <-release:
+			return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+		case <-req.Context().Done():
+			return nil, req.Context().Err()
+		}
+	})
+
+	// Hold the final flush beyond its old one-second deadline.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c.backgroundUploads(dbs[0])()
+	}()
+	select {
+	case body := <-posts:
+		if !strings.Contains(body, "assistant: draft") {
+			t.Errorf("first upload: %s", body)
+		}
+	case <-done:
+		t.Fatal("flush returned without uploading")
+	}
+	results := make(chan error, len(dbs)-1)
+	for _, db := range dbs[1:] {
+		go func() { results <- c.uploadPending(t.Context(), db) }()
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 1100*time.Millisecond)
+	defer cancel()
+	if err := c.uploadPending(ctx, dbs[1]); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("cancelled waiter: %v", err)
+	}
+	event.Body = "final"
+	if _, err := q.SaveEvent(t.Context(), event); err != nil {
+		t.Error(err)
+	}
+	close(release)
+	<-done
+	for range cap(results) {
+		if err := <-results; err != nil {
+			t.Error(err)
+		}
+	}
+	if len(posts) != 1 || !strings.Contains(<-posts, "assistant: final") {
+		t.Error("expected exactly one follow-up upload with the edited event")
+	}
+	if pending, err := q.PendingEvents(t.Context()); err != nil || len(pending) != 0 {
+		t.Fatalf("pending after delivery: %v, %v", pending, err)
+	}
+}
+
 func mockBank(t *testing.T, transport historyTransport) {
 	t.Helper()
 	original := http.DefaultClient

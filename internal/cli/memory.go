@@ -215,7 +215,7 @@ func (c Config) backgroundUploads(db *sql.DB) func() {
 	return func() {
 		cancel()
 		<-done
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
 		if err := c.uploadPending(ctx, db); err != nil {
 			fmt.Fprintln(os.Stderr, "harness: history upload pending:", err)
@@ -226,6 +226,14 @@ func (c Config) backgroundUploads(db *sql.DB) func() {
 func uploadPending(ctx context.Context, db *sql.DB) error { return FromEnv().uploadPending(ctx, db) }
 
 func (c Config) uploadPending(ctx context.Context, db *sql.DB) error {
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	// Serialize delivery through acknowledgement without blocking transcript writes.
+	unlock, err := store.Lock(ctx, c.History+".upload.lock")
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	queries := store.New(db)
 	events, err := queries.PendingEvents(ctx)
 	if err != nil || len(events) == 0 {
@@ -239,8 +247,6 @@ func (c Config) uploadPending(ctx context.Context, db *sql.DB) error {
 			"context":     "Harness session " + e.Session,
 		})
 	}
-	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
-	defer cancel()
 	payload, err := json.Marshal(items)
 	if err != nil {
 		return err

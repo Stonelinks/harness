@@ -19,6 +19,7 @@ import (
 
 	"github.com/Stonelinks/harness"
 	"github.com/Stonelinks/harness/internal/sshremote"
+	"github.com/Stonelinks/harness/internal/store"
 )
 
 // Provisioning another machine over ssh (`harness remote`):
@@ -306,6 +307,18 @@ func (r Remote) Daemon(ctx context.Context) (addr, home string, done func(), err
 	addr, home, done, err = r.connect(ctx)
 	if !errors.Is(err, errStaleDaemon) {
 		return addr, home, done, err
+	}
+	if r.Dest == "" {
+		// Another launcher may complete the upgrade between shell commands.
+		unlock, err := store.Lock(ctx, filepath.Join(stateDir(), "serve.upgrade"))
+		if err != nil {
+			return "", "", nil, err
+		}
+		defer unlock()
+		addr, home, done, err = r.connect(ctx)
+		if !errors.Is(err, errStaleDaemon) {
+			return addr, home, done, err
+		}
 	}
 	if r.Dest != "" || r.running(ctx) {
 		r.sayf("harness: %s is on another build; bringing it up to date\n", r.name())
