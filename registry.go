@@ -33,7 +33,7 @@ const (
 	AgentsEnv = "HARNESS_AGENTS"
 	// TierEnvPrefix starts the variables that override one tier of one harness,
 	// HARNESS_TIER_<HARNESS>_<TIER>="model [effort]" (a fixed-model harness takes
-	// the effort alone), applied by Load and Refresh.
+	// the effort alone), applied by Load, Refresh and Registry.OverrideTiers.
 	TierEnvPrefix = "HARNESS_TIER_"
 )
 
@@ -185,7 +185,7 @@ func Embedded() *Registry {
 func Load(opts LoadOptions) (*Registry, Source, error) {
 	r, src, err := load(opts)
 	if err == nil {
-		err = r.overrideTiers()
+		err = r.OverrideTiers()
 	}
 	if err != nil {
 		return nil, Source{}, err
@@ -318,15 +318,17 @@ func Refresh(ctx context.Context, opts LoadOptions) (*Registry, Source, error) {
 	if err := os.WriteFile(cache, out, 0o600); err != nil {
 		return nil, Source{}, err
 	}
-	if err := r.overrideTiers(); err != nil {
+	if err := r.OverrideTiers(); err != nil {
 		return nil, Source{}, err
 	}
 	return r, Source{Origin: "cache", Path: cache, Revision: rev, FetchedAt: now}, nil
 }
 
-// overrideTiers replaces each tier a HARNESS_TIER_<HARNESS>_<TIER> variable
-// names, and fails on a malformed value or a variable that names no tier.
-func (r *Registry) overrideTiers() error {
+// OverrideTiers applies HARNESS_TIER_<HARNESS>_<TIER> values to r. Use it on
+// Embedded() to bypass registry files and the cache. Set "model [effort]",
+// effort alone for fixed models or model alone for Antigravity.
+// An invalid name or value can leave partial changes. Discard r on error.
+func (r *Registry) OverrideTiers() error {
 	known := map[string]bool{}
 	for i := range r.Harnesses {
 		h := &r.Harnesses[i]

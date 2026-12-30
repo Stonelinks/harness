@@ -758,6 +758,24 @@ func TestTierOverride(t *testing.T) {
 	}
 }
 
+func TestEmbeddedOverrideTiers(t *testing.T) {
+	t.Setenv(RegistryEnv, filepath.Join(t.TempDir(), "missing.json"))
+	t.Setenv("HARNESS_TIER_CODEX_HARD", "gpt-next xhigh")
+	r := Embedded()
+	if err := r.OverrideTiers(); err != nil {
+		t.Fatal(err)
+	}
+	want := Resolution{"codex", "hard", "gpt-next", "xhigh", "HARNESS_TIER_CODEX_HARD"}
+	if got, err := r.Resolve("codex", "hard"); err != nil || got != want {
+		t.Errorf("codex hard = %+v %v, want %+v", got, err, want)
+	}
+
+	t.Setenv("HARNESS_TIER_CODEX_HARD", "a b c")
+	if err := Embedded().OverrideTiers(); err == nil || !strings.Contains(err.Error(), "HARNESS_TIER_CODEX_HARD") {
+		t.Errorf("malformed override: %v", err)
+	}
+}
+
 func TestLocalWrapKeepsRuntime(t *testing.T) {
 	rt, pathDir := t.TempDir(), t.TempDir()
 	for _, f := range []string{filepath.Join(rt, "claude-agent-acp"), filepath.Join(rt, "claude"), filepath.Join(pathDir, "claude")} {
