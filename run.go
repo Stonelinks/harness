@@ -181,19 +181,20 @@ func (out *agyStdout) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-const agyDenial = `jetski: no output produced — a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied.`
+const agyDenial = `no output produced — a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied.`
 const agyAdvice = agyDenial + " Add an allow-rule under permissions.allow in settings.json "
 
 type agyStderr struct {
-	line  [len(agyAdvice)]byte
+	line  [len("jetski: " + agyAdvice)]byte
 	n     int
 	found bool
 }
 
 func (d *agyStderr) denied() bool {
-	line := d.line[:d.n]
-	return d.found || string(line) == agyAdvice ||
-		string(bytes.TrimSuffix(line, []byte("\r"))) == agyDenial
+	prefix, line, _ := bytes.Cut(d.line[:d.n], []byte(": "))
+	return d.found || (string(prefix) == "jetski" || string(prefix) == "agy") &&
+		(bytes.HasPrefix(line, []byte(agyAdvice)) ||
+			string(bytes.TrimSuffix(line, []byte("\r"))) == agyDenial)
 }
 
 func (d *agyStderr) Write(p []byte) (int, error) {

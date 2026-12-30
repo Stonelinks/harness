@@ -36,13 +36,14 @@ func nativeForwardContext(ctx context.Context, t *testing.T, saved *pb.Session, 
 }
 
 func TestNativeAgyDenial(t *testing.T) {
-	const msg = `jetski: no output produced — a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied. Add an allow-rule under permissions.allow in settings.json (e.g. command(<target>)).`
+	const jetskiMsg = `jetski: no output produced — a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied. Add an allow-rule under permissions.allow in settings.json (e.g. command(<target>)).`
 	const warn = "echo \"$msg\" >&2\n"
 	for _, tc := range []struct {
 		name, script string
 		want, copies int
 	}{
 		{"denied", warn, 1, 1},
+		{"denied-agy", warn, 1, 1},
 		{"yolo", warn, 0, 1},
 		{"quiet", ":", 0, 0},
 		{"stdout", `echo "$msg"`, 0, 0},
@@ -52,6 +53,10 @@ func TestNativeAgyDenial(t *testing.T) {
 	} {
 		for _, where := range []string{"local", "callback"} {
 			t.Run(where+"/"+tc.name, func(t *testing.T) {
+				msg := jetskiMsg
+				if tc.name == "denied-agy" {
+					msg = "agy:" + strings.TrimPrefix(jetskiMsg, "jetski:")
+				}
 				home := t.TempDir()
 				t.Setenv("HOME", home)
 				t.Setenv("PATH", home)
