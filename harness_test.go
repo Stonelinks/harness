@@ -531,6 +531,10 @@ func TestACPCommand(t *testing.T) {
 	for _, name := range []string{"codex-acp", "codex", "agy", "claude"} {
 		write(t, filepath.Join(rt, name), "#!/bin/sh\n")
 	}
+	resolvedRT, err := filepath.EvalSymlinks(rt)
+	if err != nil {
+		t.Fatal(err)
+	}
 	cli := func(id, want string) {
 		t.Helper()
 		argv, env, err := acpCommand(id, rt)
@@ -544,10 +548,10 @@ func TestACPCommand(t *testing.T) {
 			t.Errorf("acpCommand(%s, runtime) uses %q (%v), want %q", id, got, err, want)
 		}
 	}
-	cli(Codex, filepath.Join(rt, "codex"))
-	cli(Antigravity, filepath.Join(rt, "agy"))
+	cli(Codex, filepath.Join(resolvedRT, "codex"))
+	cli(Antigravity, filepath.Join(resolvedRT, "agy"))
 	c, err := Command(Resolution{Harness: Claude, Model: "m"}, Options{Prompt: "x", Runtime: rt})
-	if err != nil || c.Argv[0] != filepath.Join(rt, "claude") {
+	if err != nil || c.Argv[0] != filepath.Join(resolvedRT, "claude") {
 		t.Errorf("Command(claude, runtime) = %v, %v", c, err)
 	}
 	if err := os.Remove(filepath.Join(rt, "codex")); err != nil {
