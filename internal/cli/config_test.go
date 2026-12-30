@@ -116,7 +116,7 @@ func TestConfiguredTurn(t *testing.T) {
 	if err := db.QueryRow("SELECT count(*) FROM events WHERE synced = FALSE").Scan(&pending); err != nil || pending != 0 {
 		t.Fatalf("events left out of the bank: %d, %v", pending, err)
 	}
-	if got := requests(); len(got) < 2 || got[0] != "GET "+bank+"/stats" || got[len(got)-1] != "POST "+bank+"/memories" {
+	if got := requests(); len(got) < 2 || got[0] != "GET "+bank+"/config" || got[len(got)-1] != "POST "+bank+"/memories" {
 		t.Fatalf("requests to the configured bank: %v", got)
 	}
 	if found, err := cfg.Search(t.Context(), "indentation"); err != nil || !strings.Contains(found, "Tabs, not spaces") {

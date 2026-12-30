@@ -53,6 +53,10 @@ func RequireMemory(ctx context.Context) error { return FromEnv().RequireMemory(c
 // bank behind a reconnecting tunnel does not block a run.
 const memoryWait = 15 * time.Second
 
+// probeWait bounds one readiness probe, so a connection a dead tunnel still
+// accepts is retried inside memoryWait instead of holding all of it.
+const probeWait = 5 * time.Second
+
 // RequireMemory fails when a required bank cannot be reached from here, so no
 // turn starts without the memory it saves to and recalls from. A delegated
 // turn relies on its caller's check.
@@ -100,15 +104,19 @@ func (c Config) RequireMemory(ctx context.Context) error {
 		time.Since(start).Round(time.Millisecond), attempts, detail, context.DeadlineExceeded, MemoryOptionalEnv)
 }
 
-// probeBank returns only safe diagnostics. HTTP errors can contain the bank URL.
+// probeBank asks for the bank's configuration, which answers in milliseconds
+// where /stats can take seconds on a large bank. It returns only safe
+// diagnostics: HTTP errors can contain the bank URL.
 func (c Config) probeBank(ctx context.Context) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.Bank+"/stats", nil)
+	ctx, cancel := context.WithTimeout(ctx, probeWait)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.Bank+"/config", nil)
 	if err != nil {
 		return errors.New("invalid bank URL")
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return errors.New("stats request failed")
+		return errors.New("config request failed")
 	}
 	_ = resp.Body.Close()
 	if resp.StatusCode/100 != 2 {

@@ -48,7 +48,7 @@ func TestRecallIsolatedFromCLIEnvAndUsesRuntime(t *testing.T) {
 	bank := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits++
 		switch r.URL.Path {
-		case "/app/stats":
+		case "/app/config":
 			w.WriteHeader(http.StatusOK)
 		case "/app/memories/recall":
 			_, _ = io.WriteString(w, `{"results":[{"text":"app-memory"}]}`)

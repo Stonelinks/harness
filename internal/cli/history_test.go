@@ -618,10 +618,10 @@ func TestRequireMemory(t *testing.T) {
 		t.Setenv(MemoryOptionalEnv, "")
 		t.Setenv(recallTurnEnv, "")
 		var latency time.Duration
-		calls, failures := 0, 0
+		calls, failures, hangs := 0, 0, 0
 		mockBank(t, func(r *http.Request) (*http.Response, error) {
 			calls++
-			if r.Method != http.MethodGet || r.URL.Path != "/marker/stats" {
+			if r.Method != http.MethodGet || r.URL.Path != "/marker/config" {
 				t.Fatal("unexpected readiness request")
 			}
 			if calls == 1 && failures == 1 {
@@ -630,10 +630,14 @@ func TestRequireMemory(t *testing.T) {
 			if calls <= failures {
 				return &http.Response{StatusCode: http.StatusServiceUnavailable, Status: "503 marker", Body: http.NoBody}, nil
 			}
+			wait := latency
+			if calls <= hangs {
+				wait = time.Hour
+			}
 			select {
 			case <-r.Context().Done():
 				return nil, r.Context().Err()
-			case <-time.After(latency):
+			case <-time.After(wait):
 				return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody}, nil
 			}
 		})
@@ -658,15 +662,21 @@ func TestRequireMemory(t *testing.T) {
 		latency = 4 * time.Second
 		check(t.Context(), 1, latency, nil)
 		latency = time.Minute
-		check(t.Context(), 1, 15*time.Second, context.DeadlineExceeded)
+		// Each probe gives up after probeWait, so a hung bank is asked again.
+		check(t.Context(), 3, 15*time.Second, context.DeadlineExceeded)
 		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 		defer cancel()
 		check(ctx, 1, 50*time.Millisecond, context.DeadlineExceeded)
 
 		failures = 1
-		check(t.Context(), 2, 15*time.Second, context.DeadlineExceeded)
+		check(t.Context(), 4, 15*time.Second, context.DeadlineExceeded)
 		latency = 0
 		check(t.Context(), 2, time.Second, nil)
+
+		// A connection a dead tunnel accepted but never answers is retried.
+		failures, hangs = 0, 1
+		check(t.Context(), 2, probeWait+time.Second, nil)
+		failures, hangs = 1, 0
 		ctx, stop := context.WithCancel(t.Context())
 		time.AfterFunc(10*time.Millisecond, stop)
 		check(ctx, 1, 10*time.Millisecond, context.Canceled)
