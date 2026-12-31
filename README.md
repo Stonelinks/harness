@@ -235,6 +235,23 @@ To label the session, call `cfg.PromptWithTitle(ctx, req, title)` or `cfg.OpenAC
 
 `Prompt` takes the same request as `harness.ACPPrompt` and also returns the turn's ID in the history file. `Recall` searches the bank directly and `Check` reports a configuration that cannot work or a required bank that does not answer. `OpenACPSession(ctx, id, opts)` does the same for a long-lived `harness.ACPSession`: it checks the bank, gives a local agent the recall tool unless `opts.MCP` already has a `harness` server, and records each prompt under `id`, or under the provider's session ID when `id` is empty. Opening again with the same `id`, or resuming the same provider session with an empty one, extends that history, so an application that opens a session per turn keeps one conversation. `history.FromEnv()` is the CLI's own configuration (its history file, its bank, required unless `HARNESS_MEMORY_OPTIONAL` is set), for an application that should share the CLI's history and memory. Explicit `history.Config` banks ignore any enclosing CLI delegation environment (`HARNESS_RECALL_TURN`). The recall tool is served by the `harness` binary from `Config.Runtime`, a private `<exe-dir>/.harness` bundle, or PATH. This package brings in SQLite; the other two do not.
 
+### Native question forms
+
+Set `RequestElicitation` on `ACPSessionOptions` or `ACPRequest` to enable `elicitation.form`. The callback takes a context and `acp.CreateElicitationRequest` from `github.com/coder/acp-go-sdk`. Return an `acp.CreateElicitationResponse` with exactly one of `Accept`, `Decline` or `Cancel` and its matching lowercase `Action`. The accepted `Content` maps field names to SDK values such as `acp.NewElicitationContentValueString("3")`. For the original JSON parameters, including all provider extensions, set `RequestElicitationRaw` instead. The raw handler takes priority. Without a handler, initialization and dispatch stay unchanged.
+
+Callbacks may run alongside each other and other updates. Stop waiting when their context ends. Do not close the session inside a callback. A prompt can be cancelled while a form is open. Form submissions are separate from tool approvals and aren't recorded as standalone Harness events. Agents may repeat answers in tool output, responses and provider transcripts. Never ask for credentials in a form.
+
+Use `requestedSchema` as the source of truth. Display the option's `title`, submit its `const`, respect `required` and preserve arrays for multiple choice. The [synthetic fixtures](internal/cli/testdata/forms) come from a two-question probe. Run `harness check --forms` to verify each installed provider receives both selected labels. Select one with `--harness` or change the default easy tier with `--tier`.
+
+| Agent | Native tool | Fields and delivery |
+| --- | --- | --- |
+| Claude | `AskUserQuestion` | `question_0` and `question_0_custom` for free text. Blocks for a reply. |
+| Kimi | `AskUserQuestion` | `q0`, `q1`, all required with no extra free-text field. Blocks in the default mode. |
+| Antigravity | `ask_question` | `q1`, `q1_other`. The option ID is a string like `"1"`. Blocks for a reply. |
+| Codex | `request_user_input_async` | `question_0`, `question_0_note` and a “None of the above” choice. The tool call ID may be absent. |
+
+Codex can keep working after asking. For `_meta.codex.delivery` of `async`, the bundled adapter keeps the original `Prompt` open even if the first model turn ends. Each accepted form starts a text-only continuation on the same session and the caller receives its output before `Prompt` returns. Decline and cancel dismiss the form without a new turn. Only the caller's context limits how long the answer can take. Harness rejects async forms from older adapters lacking this delivery support. Use a matching runtime.
+
 ## Development
 
 After `bin/bootstrap`, run `source env.sh` or enable direnv in the checkout. Setup installs the pinned Ponytail coding rules for contributors. Run `mise tasks` to list the available tasks.

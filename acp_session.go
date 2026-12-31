@@ -193,6 +193,9 @@ func openACPSession(ctx context.Context, opts ACPSessionOptions, observer *ACPOb
 		if elicitation["form"] == nil {
 			caps, err = setMeta(caps, map[string]any{}, "elicitation", "form")
 		}
+		if err == nil && opts.Harness == Codex {
+			caps, err = setMeta(caps, true, "_meta", "harness", "formTurns")
+		}
 		if err != nil {
 			return nil, fmt.Errorf("ClientCapabilities: %w", err)
 		}

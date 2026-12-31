@@ -110,6 +110,8 @@ const usage = `harness - one command for every agent CLI, at one tier ladder (ea
                                                  once with --force
   harness check [--harness h,..] [--tier t,..]   one shell probe per unique (harness, model, effort); exit 0 all pass,
                                                  1 any fail, 3 only unverified (reply ok, model/effort not observed)
+  harness check --forms [--harness h,..] [--tier t]
+                                                 verify two native form choices per provider (tier default easy)
   harness check --tools --manifest <file> [--harness h,..] [--tier t]
                                                  each harness makes one read per MCP server in the manifest and lists the
                                                  skills it cannot load (tier default medium). The servers are offered to
@@ -768,14 +770,19 @@ func agentTurn(m cli.Manifest, session *pb.Session, res harness.Resolution, dir,
 }
 
 const checkUsage = `usage: harness check [--harness h,..] [--tier t,..]
+       harness check --forms [--harness h,..] [--tier t]
        harness check --tools --manifest <file> [--harness h,..] [--tier t]`
 
 func cmdCheck(args []string, stdout, stderr io.Writer) error {
-	flags, pos, err := parseArgs(args, []string{"--tools"}, []string{"--harness", "--tier", "--manifest"})
+	flags, pos, err := parseArgs(args, []string{"--tools", "--forms"}, []string{"--harness", "--tier", "--manifest"})
 	if err != nil {
 		return err
 	}
 	_, tools := flags["--tools"]
+	_, forms := flags["--forms"]
+	if tools && forms {
+		return usageErr(checkUsage)
+	}
 	_, manifest := flags["--manifest"]
 	if tools && !manifest {
 		return usageErr("check --tools needs --manifest <file>: a JSON file naming the MCP servers (and skills) every harness should reach")
@@ -793,6 +800,14 @@ func cmdCheck(args []string, stdout, stderr io.Writer) error {
 	onlyT, err := listValue(flags, "--tier")
 	if err != nil {
 		return err
+	}
+	if forms {
+		if len(onlyT) > 1 {
+			return usageErr("check --forms takes one tier")
+		}
+		if len(onlyT) == 0 {
+			onlyT = []string{"easy"}
+		}
 	}
 	if tools && len(onlyT) > 1 {
 		return usageErr("check --tools takes one tier")
@@ -857,6 +872,14 @@ func cmdCheck(args []string, stdout, stderr io.Writer) error {
 		label := fmt.Sprintf("%s\t%s\t%s\t[%s]", c.res.Harness, dash(c.res.Model), dash(c.res.Effort), strings.Join(c.tiers, ","))
 		if !harness.Installed(c.res.Harness) {
 			sayf(stdout, "SKIP\t%s\t%s not installed\n", label, harness.Binary(c.res.Harness))
+			continue
+		}
+		if forms {
+			r := cli.ProbeForms(context.Background(), c.res)
+			sayf(stdout, "%s\t%s\t%.0fs\t%s\n", r.Status, label, r.Duration.Seconds(), r.Detail)
+			if r.Status != cli.Pass {
+				worst = 4
+			}
 			continue
 		}
 		r := cli.Probe(context.Background(), c.res)

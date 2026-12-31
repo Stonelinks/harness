@@ -370,3 +370,12 @@ func TestTiersAndResolve(t *testing.T) {
 		t.Errorf("help: %v\n%s", err, out.String())
 	}
 }
+
+func TestFormCheckUsage(t *testing.T) {
+	for _, flags := range [][]string{{"--tools"}, {"--manifest", "file"}, {"--tier", "easy,hard"}} {
+		var out bytes.Buffer
+		if err := run(append([]string{"check", "--forms"}, flags...), &out, &out); err == nil {
+			t.Errorf("accepted incompatible flags %q", flags)
+		}
+	}
+}
