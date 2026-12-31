@@ -846,3 +846,11 @@ func TestLocalWrapKeepsRuntime(t *testing.T) {
 		t.Errorf("env lacks %s", want)
 	}
 }
+
+func TestExpiredBeforeStart(t *testing.T) {
+	c := &Cmd{Argv: []string{"/usr/bin/false"}}
+	code, err := RunObserved(c, false, LaunchObserver{Deadline: time.Now().Add(15 * time.Millisecond), BeforeStart: func(*exec.Cmd) error { time.Sleep(25 * time.Millisecond); return nil }})
+	if code != 124 || err != nil {
+		t.Fatalf("expired launch got %d, %v", code, err)
+	}
+}

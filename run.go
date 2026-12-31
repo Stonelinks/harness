@@ -28,6 +28,8 @@ type LaunchObserver struct {
 	TimedOut  func()    // deadline expired, independent of provider exit status
 	Prepare   func(*exec.Cmd)
 	Started   func(*exec.Cmd, time.Time) func()
+	// BeforeStart can enforce a one-shot launch policy after final command setup.
+	BeforeStart func(*exec.Cmd) error
 }
 
 func (o LaunchObserver) notifyTimeout() {
@@ -72,12 +74,13 @@ func RunObserved(c *Cmd, tui bool, observer LaunchObserver) (int, error) {
 			cmd.Stderr = &notice
 			cmd.WaitDelay = time.Second
 		}
-	} else if tui || (!timed && term.IsTerminal(int(os.Stdin.Fd()))) {
+	} else if tui || (observer.BeforeStart == nil && !timed && term.IsTerminal(int(os.Stdin.Fd()))) {
 		cmd.Stdin = os.Stdin
 	}
 
 	sigs := make(chan os.Signal, 2)
-	if tui || timed {
+	grouped := timed || observer.BeforeStart != nil
+	if tui || grouped {
 		signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
 	} else {
 		signal.Notify(sigs, syscall.SIGTERM)
@@ -91,10 +94,32 @@ func RunObserved(c *Cmd, tui bool, observer LaunchObserver) (int, error) {
 			observer.notifyTimeout()
 			return 124, nil
 		}
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		timeout = time.After(remaining)
 	}
 
+	if grouped {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	}
+	if observer.BeforeStart != nil {
+		if tui || c.FirstPrompt != "" {
+			return 1, errors.New("one-shot launch policy cannot run a TUI")
+		}
+		if err := observer.BeforeStart(cmd); err != nil {
+			return 1, err
+		}
+		if timed && !time.Now().Before(observer.Deadline) {
+			observer.notifyTimeout()
+			return 124, nil
+		}
+		select {
+		case sig := <-sigs:
+			if sig == syscall.SIGINT {
+				return 130, nil
+			}
+			return 143, nil
+		default:
+		}
+	}
 	started := time.Now()
 	var ptmx *os.File
 	var err error
@@ -119,7 +144,7 @@ func RunObserved(c *Cmd, tui bool, observer LaunchObserver) (int, error) {
 	var status int
 	go func() {
 		defer close(stopped)
-		if timeout != nil {
+		if grouped {
 			// Descendants can hold output pipes open after the leader exits.
 			defer func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }()
 		}
@@ -134,7 +159,7 @@ func RunObserved(c *Cmd, tui bool, observer LaunchObserver) (int, error) {
 				} else {
 					status = 143
 				}
-				if timeout == nil {
+				if !grouped {
 					_ = cmd.Process.Signal(syscall.SIGTERM)
 					// A TUI may take its time over SIGTERM; don't let it hold up cleanup.
 					time.AfterFunc(500*time.Millisecond, func() { _ = cmd.Process.Kill() })
@@ -162,7 +187,7 @@ func RunObserved(c *Cmd, tui bool, observer LaunchObserver) (int, error) {
 	}
 	close(done)
 	<-stopped
-	if (notice.dst != nil || (c.safeAgy && !tui)) && errors.Is(err, exec.ErrWaitDelay) {
+	if (observer.BeforeStart != nil || notice.dst != nil || (c.safeAgy && !tui)) && errors.Is(err, exec.ErrWaitDelay) {
 		err = nil // only descendants still have the pipes open
 	}
 	if flushErr := notice.flush(); err == nil {
