@@ -581,6 +581,10 @@ func (s *ACPSession) PromptWithImages(ctx context.Context, text string, images [
 	s.text = nil
 	turn := ACPTurn{Text: buf.String(), Raw: raw}
 	s.mu.Unlock()
+	if errors.Is(err, wire.ErrPromptAborted) {
+		turn.StopReason = acp.StopReasonCancelled
+		return turn, nil
+	}
 	if err == nil {
 		var result acp.PromptResponse
 		err = json.Unmarshal(raw, &result)
@@ -613,6 +617,12 @@ func (s *ACPSession) Steer(ctx context.Context, text string) (string, error) {
 	outcome, err := s.session.Steer(ctx, text)
 	return outcome, s.callError("_session/steering", err)
 }
+
+// AbortBeforeFirstPrompt is for callers opening a session per turn. If true,
+// no prompt can reach the provider on this session. Blocked prompts that reach
+// the writer return StopReasonCancelled. Cancel the prompt context to interrupt
+// earlier waits, such as history recording. If false, use Cancel as usual.
+func (s *ACPSession) AbortBeforeFirstPrompt() bool { return s.conn.AbortBeforeFirstPrompt() }
 
 // Cancel asks the provider to stop the active turn. Prompt receives its reply.
 func (s *ACPSession) Cancel() error {

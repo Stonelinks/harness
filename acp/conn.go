@@ -11,6 +11,7 @@ import (
 	"math"
 	"strconv"
 	"sync"
+	"sync/atomic"
 )
 
 // MaxLine is the default maximum size of one inbound ACP message.
@@ -18,6 +19,15 @@ const MaxLine = 16 << 20
 
 // ErrClosed means the connection ended before the operation completed.
 var ErrClosed = errors.New("acp: connection closed")
+
+// ErrPromptAborted means AbortBeforeFirstPrompt prevented a prompt write.
+var ErrPromptAborted = errors.New("acp: prompt aborted before write")
+
+const (
+	promptUnsent uint32 = iota
+	promptAborted
+	promptStarted
+)
 
 // Error is a JSON-RPC error returned by an agent or a request handler.
 type Error struct {
@@ -63,9 +73,10 @@ type pendingCall struct {
 
 // Conn multiplexes calls on one stream. Its owner closes the underlying I/O.
 type Conn struct {
-	w       io.Writer
-	writing chan struct{}
-	done    chan struct{}
+	w           io.Writer
+	writing     chan struct{}
+	done        chan struct{}
+	firstPrompt atomic.Uint32
 
 	mu      sync.Mutex
 	next    int64
@@ -265,6 +276,13 @@ func (c *Conn) Notify(method string, params any) error {
 	return c.write(context.Background(), frame{JSONRPC: "2.0", Method: method, Params: raw})
 }
 
+// AbortBeforeFirstPrompt permanently blocks all session/prompt writes on this
+// connection unless the first has started. It returns true while blocked.
+func (c *Conn) AbortBeforeFirstPrompt() bool {
+	c.firstPrompt.CompareAndSwap(promptUnsent, promptAborted)
+	return c.firstPrompt.Load() == promptAborted
+}
+
 func (c *Conn) write(ctx context.Context, f frame) error {
 	b, err := json.Marshal(f)
 	if err != nil {
@@ -287,6 +305,12 @@ func (c *Conn) write(ctx context.Context, f frame) error {
 		return err
 	}
 	b = append(b, '\n')
+	if f.Method == "session/prompt" {
+		c.firstPrompt.CompareAndSwap(promptUnsent, promptStarted)
+		if c.firstPrompt.Load() == promptAborted {
+			return ErrPromptAborted
+		}
+	}
 	n, err := c.w.Write(b)
 	if err == nil && n != len(b) {
 		err = io.ErrShortWrite

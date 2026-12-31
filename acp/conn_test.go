@@ -10,6 +10,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -183,6 +184,32 @@ func TestCallHonorsItsContext(t *testing.T) {
 	}
 }
 
+func TestAbortBeforeFirstPromptWaitingForWriter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := NewConn(writerFunc(func(p []byte) (int, error) {
+			t.Errorf("aborted frame written: %s", p)
+			return 0, io.ErrClosedPipe
+		}))
+		c.writing <- struct{}{}
+		done := make(chan error, 1)
+		go func() {
+			_, err := c.Session("s").Prompt(t.Context(), "never sent")
+			done <- err
+		}()
+		synctest.Wait()
+		if !c.AbortBeforeFirstPrompt() {
+			t.Error("queued prompt counted as sent")
+		}
+		<-c.writing
+		if err := <-done; !errors.Is(err, ErrPromptAborted) {
+			t.Fatal(err)
+		}
+		if !c.AbortBeforeFirstPrompt() {
+			t.Error("aborted prompt counted as sent")
+		}
+	})
+}
+
 func TestCancelDuringWrite(t *testing.T) {
 	writing, release := make(chan struct{}), make(chan struct{})
 	defer close(release)
@@ -193,8 +220,11 @@ func TestCancelDuringWrite(t *testing.T) {
 	}))
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- c.Call(ctx, "blocked", nil, nil) }()
+	go func() { done <- c.Call(ctx, "session/prompt", nil, nil) }()
 	<-writing
+	if c.AbortBeforeFirstPrompt() {
+		t.Error("aborted after the writer started")
+	}
 	cancel()
 	select {
 	case err := <-done:

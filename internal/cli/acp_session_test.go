@@ -49,6 +49,52 @@ func TestRecordTurnCancelWhileLocked(t *testing.T) {
 	}
 }
 
+func TestRecordedSessionAbortBeforeFirstPrompt(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	cfg := Config{History: filepath.Join(t.TempDir(), "history.db")}
+	s, err := cfg.OpenACPSession(ctx, "chat", harness.ACPSessionOptions{
+		Harness:  "fake",
+		Via:      harness.Local{Argv: []string{os.Args[0], "-test.run=^TestHelperProcess$"}, Env: []string{"HARNESS_TEST_HELPER=acp"}},
+		OnUpdate: func(acp.SessionUpdate) { t.Error("agent received aborted prompt") },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	writer, err := cfg.historyDB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = writer.Close() }()
+	lock, err := writer.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Rollback() }()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if turn, err := s.Prompt(ctx, "never sent"); err != nil || turn.StopReason != acp.StopReasonCancelled {
+			t.Errorf("aborted turn: %+v, %v", turn, err)
+		}
+	}()
+	for s.db.Stats().InUse == 0 && ctx.Err() == nil {
+		time.Sleep(time.Millisecond)
+	}
+	if ctx.Err() != nil || !s.AbortBeforeFirstPrompt() {
+		t.Error("could not abort while waiting for history")
+	}
+	if err := lock.Rollback(); err != nil {
+		t.Error(err)
+	}
+	<-done
+	var outcome string
+	if err := writer.QueryRow("SELECT outcome FROM invocations").Scan(&outcome); err != nil || outcome != "cancelled" {
+		t.Fatalf("outcome = %q, %v", outcome, err)
+	}
+}
+
 func TestRecordedSessionWriterLock(t *testing.T) {
 	dir := t.TempDir()
 	cfg := Config{History: filepath.Join(dir, "history.db")}

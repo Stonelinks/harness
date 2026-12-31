@@ -417,6 +417,7 @@ func TestACPSessionSteerAndCancel(t *testing.T) {
 	active := make(chan struct{})
 	s, err := harness.OpenACPSession(t.Context(), harness.ACPSessionOptions{Via: scripted(t, func(p peer) {
 		p.handshake(false)
+		p.read("session/cancel") // cancelling while idle must still allow the first turn
 		first := p.read("session/prompt")
 		p.permission("s", "no")
 		close(active)
@@ -432,6 +433,9 @@ func TestACPSessionSteerAndCancel(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = s.Close() }()
+	if err := s.Cancel(); err != nil {
+		t.Fatal(err)
+	}
 	done := make(chan error, 1)
 	go func() {
 		result, err := s.Prompt(t.Context(), "first")
@@ -441,6 +445,9 @@ func TestACPSessionSteerAndCancel(t *testing.T) {
 		done <- err
 	}()
 	<-active
+	if s.AbortBeforeFirstPrompt() {
+		t.Fatal("aborted an already submitted prompt")
+	}
 	if _, err := s.Prompt(t.Context(), "overlap"); err == nil {
 		t.Fatal("accepted an overlapping prompt")
 	}
