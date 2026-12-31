@@ -98,10 +98,13 @@ func TestResolve(t *testing.T) {
 	}{
 		{"claude", "easy", Resolution{"claude", "easy", "claude-haiku-5-5", "", ""}, ""},
 		{"claude", "fable", Resolution{"claude", "max", "claude-fable-5-2", "", ""}, ""},
-		{"claude", "medium", Resolution{"claude", "medium", "claude-sonnet-5-6", "", ""}, ""},
-		{"claude", "hard", Resolution{"claude", "hard", "claude-opus-5-6", "", ""}, ""},
+		// Keep these defaults on 5.5 across model refreshes until explicitly reconsidered (#76).
+		{"claude", "medium", Resolution{"claude", "medium", "claude-sonnet-5-5", "", ""}, ""},
+		{"claude", "hard", Resolution{"claude", "hard", "claude-opus-5-5", "", ""}, ""},
 		{"claude", "claude-sonnet-5-5", Resolution{"claude", "", "claude-sonnet-5-5", "", ""}, ""},
 		{"claude", "claude-opus-5-5", Resolution{"claude", "", "claude-opus-5-5", "", ""}, ""},
+		{"claude", "claude-sonnet-5-6", Resolution{"claude", "", "claude-sonnet-5-6", "", ""}, ""},
+		{"claude", "claude-opus-5-6", Resolution{"claude", "", "claude-opus-5-6", "", ""}, ""},
 		{"codex", "opus", Resolution{"codex", "hard", "gpt-6.3-astra", "high", ""}, ""},
 		{"codex", "gpt-6-luna", Resolution{"codex", "", "gpt-6-luna", "", ""}, ""},
 		{"kimi", "medium", Resolution{"kimi", "medium", "", "low", ""}, ""},
