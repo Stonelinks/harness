@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -25,6 +26,132 @@ func fixture(t *testing.T) (work, outside, temp string) {
 	work, outside, temp = mkdir("work = dir"), mkdir("work = dir-sibling"), mkdir("safe scratch")
 	t.Setenv("HOME", outside)
 	return
+}
+
+func TestCacheBindings(t *testing.T) {
+	work, outside, tmp := fixture(t)
+	work, err := filepath.EvalSymlinks(work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{}
+	for _, sub := range []string{".git/objects", "nested/.venv", "nested/build/intermediates", "nested/node_modules"} {
+		path := filepath.Join(work, sub)
+		if err := os.MkdirAll(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, path)
+	}
+	shared := filepath.Join(outside, "shared")
+	if err := os.WriteFile(shared, []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range want {
+		if err := os.Link(shared, filepath.Join(path, "linked")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := checkLinks(work, false); err == nil {
+		t.Fatal("accepted external links without read-only mounts")
+	}
+	caches, err := checkLinks(work, true)
+	if err != nil || !slices.Equal(caches, want) {
+		t.Fatalf("cache roots: %v, %v", caches, err)
+	}
+	if runtime.GOOS == "linux" {
+		args, err := prefix(work, []string{tmp, work}, caches)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tail := []string{"--bind", work, work}
+		for _, path := range want {
+			tail = append(tail, "--ro-bind", path, path)
+		}
+		tail = append(tail, "--chdir", work, "--")
+		if len(args) < len(tail) || !slices.Equal(args[len(args)-len(tail):], tail) {
+			t.Fatalf("missing read-only cache binds after workspace: %v", args)
+		}
+	}
+	// Even aliases entirely inside the checkout cannot span the read-only boundary.
+	if err := os.Remove(shared); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(filepath.Join(want[0], "linked"), filepath.Join(work, "source")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := checkLinks(work, true); err == nil {
+		t.Fatal("accepted writable alias of a protected cache file")
+	}
+}
+
+func TestProtectedMount(t *testing.T) {
+	roots := []string{"/work/data", "/work/nested/cache"}
+	for path, want := range map[string]bool{
+		"/work/data/volume": true, "/work/nested/cache": true, "/work/database": false, "/work/nested": false, "/work/free": false,
+	} {
+		if protectedMount(path, roots) != want {
+			t.Error(path)
+		}
+	}
+}
+
+func TestReadOnlyDirs(t *testing.T) {
+	work, outside, tmp := fixture(t)
+	work, err := filepath.EvalSymlinks(work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{"app/runtime/data", "app/runtime/.venv", "node_modules/pkg", "other state"} {
+		if err := os.MkdirAll(filepath.Join(work, rel), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	shared := filepath.Join(work, "app/runtime/shared")
+	if err := os.WriteFile(shared, []byte("shared"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(shared, filepath.Join(outside, "external")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("runtime", filepath.Join(work, "app", "alias")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := checkLinks(work, true); err == nil {
+		t.Fatal("unselected external alias was writable")
+	}
+	got, err := checkLinks(work, true, "node_modules/pkg", "app/runtime/data", "app/runtime", "other state", "app/runtime")
+	want := []string{filepath.Join(work, "app/runtime"), filepath.Join(work, "node_modules"), filepath.Join(work, "other state")}
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("read-only bindings: %v, %v", got, err)
+	}
+	for _, bad := range []string{"", ".", "..", "../app", "/app", "app/../app", "app//runtime", "app/", "app/./runtime", "app\\runtime",
+		"app\x00", "app\n", "app\r", "app/alias", "app/alias/data", "app/runtime/missing", "app/runtime/shared"} {
+		if _, err := checkLinks(work, true, "app/runtime", bad); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+	for _, write := range []bool{false, true} {
+		if write && runtime.GOOS == "linux" {
+			continue
+		}
+		cmd := exec.Command("/bin/true")
+		cmd.Dir = work
+		if err := Wrap(cmd, tmp, write, "app/runtime"); err == nil || !strings.Contains(err.Error(), "Linux workspace-write") {
+			t.Fatalf("unsupported read-only binding: %v", err)
+		}
+	}
+}
+
+func TestCacheSymlink(t *testing.T) {
+	for _, name := range []string{".git", ".venv", "node_modules"} {
+		work, outside, _ := fixture(t)
+		if err := os.Symlink(outside, filepath.Join(work, name)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := checkLinks(work, true); err == nil {
+			t.Fatalf("accepted linked %s", name)
+		}
+	}
 }
 
 func TestWrappedProcess(t *testing.T) {
@@ -52,6 +179,21 @@ func TestWrappedProcess(t *testing.T) {
 			if err := os.WriteFile(victim, []byte("original"), 0600); err != nil {
 				t.Fatal(err)
 			}
+			var dirs []string
+			if runtime.GOOS == "linux" {
+				for _, rel := range []string{"nested/node_modules", "nested/state"} {
+					cache := filepath.Join(work, rel)
+					if err := os.MkdirAll(cache, 0700); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Link(victim, filepath.Join(cache, "linked")); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if write {
+					dirs = []string{"nested/state"}
+				}
+			}
 			if err := os.Symlink(outside, filepath.Join(work, "alias")); err != nil {
 				t.Fatal(err)
 			}
@@ -75,6 +217,13 @@ if chmod 777 "$HOME/victim"; then exit 17; fi
 if mv "$HOME/victim" "$HOME/renamed"; then exit 18; fi
 if rm "$HOME/victim"; then exit 19; fi
 if /bin/sh -c 'printf no > "$HOME/descendant"'; then exit 20; fi
+if [ -d nested/node_modules ]; then
+    for dir in nested/node_modules nested/state; do
+        test "$(cat "$dir/linked")" = original
+        if (printf no >> "$dir/linked"); then exit 24; fi
+        if rm "$dir/linked"; then exit 25; fi
+    done
+fi
 if [ "$WRITE" = true ]; then
     printf changed > second
     /bin/sh -c 'printf ok > created'
@@ -93,7 +242,7 @@ exit 23
 			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 			var stderr strings.Builder
 			cmd.Stderr = &stderr
-			if err := Wrap(cmd, temp, write); err != nil {
+			if err := Wrap(cmd, temp, write, dirs...); err != nil {
 				t.Fatal(err)
 			}
 			var exit *exec.ExitError

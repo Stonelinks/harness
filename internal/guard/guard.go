@@ -17,8 +17,12 @@ import (
 )
 
 // Wrap must run after command setup and before Start. The caller chooses a
-// trusted, stable checkout without hard links to outside files and owns scratch.
-func Wrap(cmd *exec.Cmd, scratch string, workspaceWrite bool) error {
+// trusted, stable checkout and owns scratch. Linux keeps caches and the
+// requested workspace-relative directories read-only during workspace writes.
+func Wrap(cmd *exec.Cmd, scratch string, workspaceWrite bool, readOnlyDirs ...string) error {
+	if len(readOnlyDirs) != 0 && (!workspaceWrite || runtime.GOOS != "linux") {
+		return errors.New("read-only directories require Linux workspace-write mode")
+	}
 	if !filepath.IsAbs(cmd.Path) || len(cmd.Args) == 0 || len(cmd.ExtraFiles) != 0 {
 		return errors.New("safe launch requires an absolute executable and no extra descriptors")
 	}
@@ -69,12 +73,14 @@ func Wrap(cmd *exec.Cmd, scratch string, workspaceWrite bool) error {
 			}
 		}
 	}
+	var caches []string
 	if workspaceWrite {
-		if err := checkLinks(work); err != nil {
+		caches, err = checkLinks(work, runtime.GOOS == "linux", readOnlyDirs...)
+		if err != nil {
 			return err
 		}
 	}
-	args, err := prefix(work, roots)
+	args, err := prefix(work, roots, caches)
 	if err != nil {
 		return err
 	}
@@ -108,13 +114,45 @@ func Wrap(cmd *exec.Cmd, scratch string, workspaceWrite bool) error {
 }
 
 // A write through any hard link changes every name for the same inode.
-func checkLinks(work string) error {
+func checkLinks(work string, protectCaches bool, readOnlyDirs ...string) ([]string, error) {
+	requested := make(map[string]bool)
+	for _, rel := range readOnlyDirs {
+		if rel == "." || !fs.ValidPath(rel) || strings.ContainsAny(rel, "\\\x00\r\n") {
+			return nil, errors.New("read-only directories must be clean relative paths inside the workspace")
+		}
+		path := filepath.Join(work, rel)
+		if resolved, err := directory(path); err != nil || resolved != path {
+			return nil, errors.New("read-only directories must exist without symbolic links")
+		}
+		requested[path] = true
+	}
 	type nlink uint64
 	type count struct{ seen, want nlink }
 	links := make(map[syscall.Stat_t]count)
-	err := filepath.WalkDir(work, func(_ string, entry fs.DirEntry, err error) error {
+	var caches []string
+	err := filepath.WalkDir(work, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return errors.New("cannot inspect safe workspace")
+		}
+		if protectCaches {
+			name := entry.Name()
+			if name == ".git" && entry.Type()&os.ModeSymlink != 0 {
+				return errors.New("unsafe linked Git directory")
+			}
+			if requested[path] || name == "node_modules" || name == ".venv" || strings.HasSuffix(path, "/.git/objects") || strings.HasSuffix(path, "/build/intermediates") {
+				if resolved, err := directory(path); err != nil || resolved != path || path == work || !entry.IsDir() {
+					return errors.New("unsafe read-only workspace directory")
+				}
+				// A single outer mount covers overlapping requests and nested caches.
+				for target := range requested {
+					if target == path || strings.HasPrefix(target, path+"/") {
+						delete(requested, target)
+					}
+				}
+				// A writable alias of a protected file will fail the count below.
+				caches = append(caches, path)
+				return fs.SkipDir
+			}
 		}
 		if !entry.Type().IsRegular() {
 			return nil
@@ -137,14 +175,17 @@ func checkLinks(work string) error {
 		return nil
 	})
 	if err != nil {
-		return err
+		return nil, err
+	}
+	if len(requested) > 0 {
+		return nil, errors.New("could not verify every read-only directory")
 	}
 	for _, c := range links {
 		if c.seen != c.want {
-			return errors.New("workspace file has a hard link outside the workspace")
+			return nil, errors.New("workspace file has a hard link outside the writable workspace")
 		}
 	}
-	return nil
+	return caches, nil
 }
 
 func pipe(f *os.File) bool {
@@ -195,7 +236,18 @@ func inside(path, root string) bool {
 	}
 }
 
-func prefix(work string, roots []string) ([]string, error) {
+// Bubblewrap recursively applies --ro-bind to submounts. A mount elsewhere
+// in a writable tree would expose data beyond the selected directory.
+func protectedMount(path string, roots []string) bool {
+	for _, root := range roots {
+		if path == root || strings.HasPrefix(path, root+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func prefix(work string, roots, caches []string) ([]string, error) {
 	switch runtime.GOOS {
 	case "darwin":
 		args := []string{"/usr/bin/sandbox-exec", "-D", "TMP=" + roots[0]}
@@ -217,8 +269,9 @@ func prefix(work string, roots []string) ([]string, error) {
 			if len(fields) < 6 {
 				return nil, errors.New("cannot validate safe write mounts")
 			}
+			mount := unescape.Replace(fields[4])
 			for _, root := range roots {
-				if strings.HasPrefix(unescape.Replace(fields[4]), root+"/") {
+				if strings.HasPrefix(mount, root+"/") && !protectedMount(mount, caches) {
 					return nil, errors.New("unsafe nested mount in write root")
 				}
 			}
@@ -227,6 +280,9 @@ func prefix(work string, roots []string) ([]string, error) {
 			"--ro-bind", "/", "/", "--proc", "/proc", "--dev", "/dev", "--remount-ro", "/proc", "--remount-ro", "/dev"}
 		for _, root := range roots {
 			args = append(args, "--bind", root, root)
+		}
+		for _, cache := range caches {
+			args = append(args, "--ro-bind", cache, cache)
 		}
 		return append(args, "--chdir", work, "--"), nil
 	}
