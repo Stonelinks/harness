@@ -199,7 +199,7 @@ Recorded sessions keep the text prompt and reply. Harness removes image block da
 
 Provider errors on image prompts keep the RPC code and omit the provider message and error data. Raw callbacks and provider transcripts can still contain images. Treat them as sensitive. A later native CLI resume can import unredacted provider transcripts into local history.
 
-For synthetic live checks, try a 512×512 PNG. Codex easy identified both colors in repeated tests at that size but sometimes misidentified smaller images even when the provider received the original bytes.
+The live image check uses a 1024×1024 synthetic PNG. Codex easy gave inconsistent results at 512×512 and smaller sizes. The offline tests verify exact image bytes and ordering independently of model answers.
 
 To run on a machine set up with `harness remote setup`, pass `harness.SSH` as `Via`, in either call. `Dir` must be an absolute path on that machine. The connection uploads its versioned payload under `~/.harness/builds/<sha256>` on the remote — never stopping or replacing the CLI's daemon or another version's build — using `SSH.Runtime`, a private `<exe-dir>/.harness` bundle, payloads built beside the executable, `HARNESS_REMOTE_PAYLOADS`, or a `harness` on PATH. `Args` holds extra SSH flags, `Client` optionally names a remote client ID under `~/.harness/clients/` to reuse logins from (defaulting to the local CLI's `client-id` when present), and `Out` receives provisioning progress and remote diagnostics. Cancelling the context or closing the session ends the remote agent. `ResumeID` works as it does locally, and `history.Config` records the host. Old builds under `~/.harness/builds/` are immutable and may be pruned manually when unused.
 

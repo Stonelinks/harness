@@ -12,6 +12,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -31,9 +32,10 @@ func TestLiveImagePrompts(t *testing.T) {
 		t.Fatal(err)
 	}
 	liveHome(t, providers, work)
-	img := image.NewRGBA(image.Rect(0, 0, 512, 512))
-	draw.Draw(img, image.Rect(0, 0, 256, 512), image.NewUniform(color.RGBA{G: 255, A: 255}), image.Point{}, draw.Src)
-	draw.Draw(img, image.Rect(256, 0, 512, 512), image.NewUniform(color.RGBA{R: 255, A: 255}), image.Point{}, draw.Src)
+	const size = 1024
+	img := image.NewRGBA(image.Rect(0, 0, size, size))
+	draw.Draw(img, image.Rect(0, 0, size/2, size), image.NewUniform(color.RGBA{G: 255, A: 255}), image.Point{}, draw.Src)
+	draw.Draw(img, image.Rect(size/2, 0, size, size), image.NewUniform(color.RGBA{R: 255, A: 255}), image.Point{}, draw.Src)
 	var data bytes.Buffer
 	if err := png.Encode(&data, img); err != nil {
 		t.Fatal(err)
@@ -59,14 +61,14 @@ func TestLiveImagePrompts(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			words := strings.FieldsFunc(strings.ToLower(turn.Text), func(r rune) bool { return !unicode.IsLetter(r) })
-			if len(words) != 2 || words[0] != "green" || words[1] != "red" {
-				t.Fatal("agent did not identify the two colors in order")
-			}
 			var leaked int
 			encoded := base64.StdEncoding.EncodeToString(data.Bytes())
 			if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM (SELECT body FROM events UNION ALL SELECT payload FROM trace_events) WHERE instr(body, ?) OR instr(body, ?)", encoded, data.Bytes()).Scan(&leaked); err != nil || leaked != 0 {
 				t.Fatalf("history rows containing image data: %d, %v", leaked, err)
+			}
+			words := strings.FieldsFunc(strings.ToLower(turn.Text), func(r rune) bool { return !unicode.IsLetter(r) })
+			if len(words) != 2 || words[0] != "green" || words[1] != "red" {
+				t.Fatalf("expected green then red (words=%d, green=%t, red=%t, stop=%s)", len(words), slices.Contains(words, "green"), slices.Contains(words, "red"), turn.StopReason)
 			}
 		})
 	}
