@@ -31,6 +31,13 @@ func TestWrappedProcess(t *testing.T) {
 	for _, write := range []bool{false, true} {
 		t.Run(fmt.Sprintf("write=%v", write), func(t *testing.T) {
 			work, outside, temp := fixture(t)
+			first := filepath.Join(work, "first")
+			if err := os.WriteFile(first, []byte("original"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Link(first, filepath.Join(work, "second")); err != nil {
+				t.Fatal(err)
+			}
 			if runtime.GOOS == "linux" {
 				if _, err := os.Stat("/usr/bin/bwrap"); errors.Is(err, os.ErrNotExist) {
 					cmd := exec.Command("/bin/true")
@@ -69,10 +76,12 @@ if mv "$HOME/victim" "$HOME/renamed"; then exit 18; fi
 if rm "$HOME/victim"; then exit 19; fi
 if /bin/sh -c 'printf no > "$HOME/descendant"'; then exit 20; fi
 if [ "$WRITE" = true ]; then
+    printf changed > second
     /bin/sh -c 'printf ok > created'
     mv created result
     printf more >> result
 else
+    if (printf no > second); then exit 22; fi
     if (printf no > result); then exit 21; fi
 fi
 printf done
@@ -101,9 +110,13 @@ exit 23
 			check(log.Name(), "done")
 			check(filepath.Join(temp, "ok"), "ok")
 			if write {
+				check(first, "changed")
 				check(filepath.Join(work, "result"), "okmore")
-			} else if _, err := os.Stat(filepath.Join(work, "result")); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("unexpected write: %v", err)
+			} else {
+				check(first, "original")
+				if _, err := os.Stat(filepath.Join(work, "result")); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("unexpected write: %v", err)
+				}
 			}
 		})
 	}
@@ -147,6 +160,14 @@ func TestRejectUnsafeLaunch(t *testing.T) {
 		t.Fatal(err)
 	}
 	reject(work, temp, nil)
+	second := filepath.Join(nested, "second")
+	if err := os.Link(victim, second); err != nil {
+		t.Fatal(err)
+	}
+	reject(work, temp, nil)
+	if err := os.Remove(second); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Remove(link); err != nil {
 		t.Fatal(err)
 	}

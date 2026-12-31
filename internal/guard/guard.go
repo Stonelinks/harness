@@ -70,18 +70,7 @@ func Wrap(cmd *exec.Cmd, scratch string, workspaceWrite bool) error {
 		}
 	}
 	if workspaceWrite {
-		if err := filepath.WalkDir(work, func(_ string, entry fs.DirEntry, err error) error {
-			if err != nil {
-				return errors.New("cannot inspect safe workspace")
-			}
-			if entry.Type().IsRegular() {
-				info, err := entry.Info()
-				if err != nil || info.Sys().(*syscall.Stat_t).Nlink != 1 {
-					return errors.New("workspace has hard links or unreadable files")
-				}
-			}
-			return nil
-		}); err != nil {
+		if err := checkLinks(work); err != nil {
 			return err
 		}
 	}
@@ -115,6 +104,46 @@ func Wrap(cmd *exec.Cmd, scratch string, workspaceWrite bool) error {
 	cmd.Env = append(cmd.Env, "PWD="+work, "TMPDIR="+tmp, "TMP="+tmp, "TEMP="+tmp)
 	cmd.Args = append(append(args, cmd.Path), cmd.Args[1:]...)
 	cmd.Path = args[0]
+	return nil
+}
+
+// A write through any hard link changes every name for the same inode.
+func checkLinks(work string) error {
+	type nlink uint64
+	type count struct{ seen, want nlink }
+	links := make(map[syscall.Stat_t]count)
+	err := filepath.WalkDir(work, func(_ string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return errors.New("cannot inspect safe workspace")
+		}
+		if !entry.Type().IsRegular() {
+			return nil
+		}
+		info, err := entry.Info()
+		if err != nil || !info.Mode().IsRegular() {
+			return errors.New("cannot inspect safe workspace file")
+		}
+		st := info.Sys().(*syscall.Stat_t)
+		id := syscall.Stat_t{Dev: st.Dev, Ino: st.Ino}
+		n := nlink(st.Nlink)
+		c := links[id]
+		if n == 1 && c.seen == 0 {
+			return nil
+		}
+		if n == 0 || (c.seen != 0 && c.want != n) {
+			return errors.New("inconsistent workspace link count")
+		}
+		links[id] = count{c.seen + 1, n}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for _, c := range links {
+		if c.seen != c.want {
+			return errors.New("workspace file has a hard link outside the workspace")
+		}
+	}
 	return nil
 }
 
