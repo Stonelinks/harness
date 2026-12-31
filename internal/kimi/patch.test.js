@@ -4,15 +4,30 @@ import { patch } from "./patch.js";
 const source =
   "\t\t\tawait acpSession.init(() => this.resolveSessionMode?.(sessionId));\n\t\t\treturn acpSession;\n";
 const air = { version: 1, capabilities: ["asyncTasks"] };
+const root = "node_modules/@moonshot-ai/kimi-code";
+const bundle = await Bun.file(`${root}/dist/app.mjs`).text();
 
 test("only one intact anchor in the pinned bundle", async () => {
-  const root = "node_modules/@moonshot-ai/kimi-code";
   const { version } = await Bun.file(`${root}/package.json`).json();
-  const bundle = await Bun.file(`${root}/dist/main.mjs`).text();
   expect(patch(bundle, version)).toContain("async_task_spawned");
-  expect(() => patch(source, "2.10.2")).toThrow();
+  expect(() => patch(source, "2.10.1")).toThrow();
   for (const bad of ["", source + source, patch(source, version)])
     expect(() => patch(bad, version)).toThrow();
+});
+
+test("a turn ending during steer preparation refuses the prompt", async () => {
+  // Force the race inside the pinned handler without timing a live reply.
+  const [method] = bundle.match(/async steer\(blocks\) \{.*?\n\t\t\}/s);
+  const session = new Function(`return ({${method}})`)();
+  let driver = {};
+  session.steerableDriver = () => driver;
+  session.preparePromptContent = async (blocks) => blocks;
+  const pending = session.steer([{ type: "text", text: "late" }]);
+  driver = undefined;
+  expect(await pending).toEqual({
+    outcome: "promptRequired",
+    reason: "noRunningTurn",
+  });
 });
 
 async function fixture(cap = air) {
@@ -36,7 +51,7 @@ async function fixture(cap = air) {
     "acpSession",
     "CoreLoopEvent",
     "acpToolCallId",
-    `return (async () => {${patch(source, "2.10.1")}})()`,
+    `return (async () => {${patch(source, "2.12.0")}})()`,
   );
   const clientCapabilities = { _meta: { jetbrains: { air: cap } } };
   await wire.call(

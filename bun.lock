@@ -7,7 +7,7 @@
       "dependencies": {
         "@agentclientprotocol/claude-agent-acp": "0.119.2",
         "@agentclientprotocol/codex-acp": "2.16.1",
-        "@moonshot-ai/kimi-code": "2.10.1",
+        "@moonshot-ai/kimi-code": "2.12.0",
       },
       "devDependencies": {
         "@dietrichgebert/ponytail": "5.4.0",
@@ -102,7 +102,7 @@
 
     "@modelcontextprotocol/sdk": ["@modelcontextprotocol/sdk@1.32.2", "", { "dependencies": { "@hono/node-server": "^1.19.9 || ^2.0.5", "ajv": "^8.17.1", "ajv-formats": "^3.0.1", "content-type": "^1.0.5", "cors": "^2.8.5", "cross-spawn": "^7.0.5", "eventsource": "^3.0.2", "eventsource-parser": "^3.0.0", "express": "^5.2.1", "express-rate-limit": "^8.2.1", "hono": "^4.11.4", "jose": "^6.1.3", "json-schema-typed": "^8.0.2", "pkce-challenge": "^5.0.0", "raw-body": "^3.0.0", "zod": "^3.25 || ^4.0", "zod-to-json-schema": "^3.25.1" }, "peerDependencies": { "@cfworker/json-schema": "^4.1.1" }, "optionalPeers": ["@cfworker/json-schema"] }, "sha512-SWsVtH/0vULSQStoZ6xxH2K09Li8fXYTMC64ZeogCdpZ3XSi1eCPOByV1OpuJxuI3OcmHhosDWYyii07tpPsLw=="],
 
-    "@moonshot-ai/kimi-code": ["@moonshot-ai/kimi-code@2.10.1", "", { "optionalDependencies": { "@mariozechner/clipboard": "^0.3.9" }, "bin": { "kimi": "dist/main.mjs" } }, "sha512-8E6z6esfQnTYaiKuXOMrcjdz9Yh32H7MALFDU4cRXtHRFn8VI3/8WsGHxd5epO15SSp9w+fq3RxJVsppSQuYug=="],
+    "@moonshot-ai/kimi-code": ["@moonshot-ai/kimi-code@2.12.0", "", { "optionalDependencies": { "@mariozechner/clipboard": "^0.3.9" }, "bin": { "kimi": "dist/main.mjs" } }, "sha512-CwzKpU2oH05kj9FBQhbhbTJ6ggLFL09WgaCucv0wxQOc+0KerQaGlv+051R5cU/ryfjlFbMBi9uQzV3V8JNcGw=="],
 
     "@openai/codex": ["@openai/codex@0.178.0", "", { "optionalDependencies": { "@openai/codex-darwin-arm64": "npm:@openai/codex@0.178.0-darwin-arm64", "@openai/codex-darwin-x64": "npm:@openai/codex@0.178.0-darwin-x64", "@openai/codex-linux-arm64": "npm:@openai/codex@0.178.0-linux-arm64", "@openai/codex-linux-x64": "npm:@openai/codex@0.178.0-linux-x64", "@openai/codex-win32-arm64": "npm:@openai/codex@0.178.0-win32-arm64", "@openai/codex-win32-x64": "npm:@openai/codex@0.178.0-win32-x64" }, "bin": { "codex": "bin/codex.js" } }, "sha512-DuGFizIjJCu0g9bAfstSBgZDlmAj1IxelDnzWQD0yzRp9AZP/ZSYnf8TcoAUA3znmi+kusmAvqZF+gugeB04AQ=="],
 

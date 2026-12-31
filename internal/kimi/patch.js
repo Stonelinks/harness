@@ -95,7 +95,7 @@ function trackTasks(session, client, CoreLoopEvent, acpToolCallId) {
 }
 
 export function patch(source, version) {
-  if (version !== "2.10.1") throw new Error("Expected Kimi 2.10.1");
+  if (version !== "2.12.0") throw new Error("Expected Kimi 2.12.0");
   const init =
     "\t\t\tawait acpSession.init(() => this.resolveSessionMode?.(sessionId));";
   const parts = source.split(init);
@@ -112,6 +112,6 @@ export function patch(source, version) {
 if (import.meta.main) {
   const dir = process.argv[2];
   const { version } = await Bun.file(`${dir}/package.json`).json();
-  const file = Bun.file(`${dir}/dist/main.mjs`);
+  const file = Bun.file(`${dir}/dist/app.mjs`);
   await Bun.write(file, patch(await file.text(), version));
 }

@@ -4,7 +4,7 @@
   "dependencies": {
     "@agentclientprotocol/claude-agent-acp": "0.119.2",
     "@agentclientprotocol/codex-acp": "2.16.1",
-    "@moonshot-ai/kimi-code": "2.10.1"
+    "@moonshot-ai/kimi-code": "2.12.0"
   },
   "devDependencies": {
     "@dietrichgebert/ponytail": "5.4.0",
