@@ -83,12 +83,13 @@ func NativeCallback(ctx context.Context, host string, saved *pb.Session, yolo bo
 		r.resumed = true
 	}
 	config := FromEnv()
-	path, flags, stop, err := openCallback(r.Id, config.Search, func(server *grpc.Server) { pb.RegisterNativeServer(server, r) })
+	id = r.Id // Open can replace r.Session once the server starts.
+	path, flags, stop, err := openCallback(id, config.Search, func(server *grpc.Server) { pb.RegisterNativeServer(server, r) })
 	if err != nil {
 		return "", "", nil, nil, err
 	}
 	uploads := config.backgroundUploads(db)
-	return r.Id, path, flags, func(code int, runErr error) (string, error) {
+	return id, path, flags, func(code int, runErr error) (string, error) {
 		stop()
 		r.mu.Lock()
 		defer r.mu.Unlock()

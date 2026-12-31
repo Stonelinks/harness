@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -38,6 +39,39 @@ func nativeForwardContext(ctx context.Context, t *testing.T, saved *pb.Session, 
 			t.Errorf("recorded ID %q, want %q", recorded, id)
 		}
 		return err
+	}
+}
+
+// Use a separate client process so the race detector sees no in-process synchronization with Open.
+func TestNativeCallbackProcess(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	if socket := os.Getenv("HARNESS_TEST_CALLBACK"); socket != "" {
+		conn, err := dialDaemon("unix:" + socket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = conn.Close() }()
+		session := &pb.Session{Id: os.Getenv("HARNESS_TEST_ID"), Provider: harness.Codex, Dir: os.Getenv("HOME")}
+		if _, err := pb.NewNativeClient(conn).Open(ctx, &pb.NativeStart{Session: session}); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(MemoryBankEnv, "off")
+	t.Setenv(HistoryEnv, "")
+	id, socket, finish := nativeForward(t, nil, false)
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestNativeCallbackProcess$") //nolint:gosec // Run this test binary as the client.
+	cmd.Env = append(os.Environ(), "HARNESS_TEST_CALLBACK="+socket, "HARNESS_TEST_ID="+id)
+	out, err := cmd.CombinedOutput()
+	if err := finish(0, err); err != nil {
+		t.Fatalf("callback: %v\n%s", err, out)
+	}
+	runs := sessionDetail(t, id).Invocations
+	if len(runs) != 1 || runs[0].Outcome == nil || *runs[0].Outcome != "succeeded" {
+		t.Fatalf("invocations: %+v", runs)
 	}
 }
 
