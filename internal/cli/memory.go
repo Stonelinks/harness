@@ -259,7 +259,7 @@ func (c Config) uploadPending(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 	// An interrupted acknowledgement must leave the whole batch retryable.
-	tx, err := db.BeginTx(ctx, nil)
+	tx, err := beginHistoryTx(ctx, db)
 	if err != nil {
 		return err
 	}

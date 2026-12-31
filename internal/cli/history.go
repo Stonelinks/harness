@@ -28,8 +28,8 @@ type sessionLaunch struct {
 	readAt       time.Time
 	resumed      bool
 	callback     pb.NativeClient
-	deadline     time.Time // remote native provider deadline, zero for unlimited
-	sent         nativePrefix
+	deadline     time.Time    // remote native provider deadline, zero for unlimited
+	saved, sent  nativePrefix // local commit and remote acknowledgement can differ
 	captureErr   error
 	sidecarTitle string // native metadata delivered separately from raw records
 	// An ACP prefix can have different message boundaries from the native file.
@@ -290,11 +290,18 @@ func finishInvocation(db *sql.DB, id int64, outcome string, code *int64) {
 	if outcome == "cancelled" || outcome == "timed_out" {
 		// Give cancellation a chance to reach history without another full busy wait.
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, 500*time.Millisecond)
+		ctx, cancel = context.WithTimeout(ctx, time.Second)
 		defer cancel()
 	}
 	now := time.Now().UnixMilli()
-	err := store.New(db).FinishInvocation(ctx, &pb.Invocation{Id: id, FinishedAt: &now, Outcome: &outcome, ExitCode: code})
+	tx, err := beginHistoryTx(ctx, db)
+	if err == nil {
+		defer func() { _ = tx.Rollback() }()
+		err = store.New(tx).FinishInvocation(ctx, &pb.Invocation{Id: id, FinishedAt: &now, Outcome: &outcome, ExitCode: code})
+		if err == nil {
+			err = tx.Commit()
+		}
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "harness: history:", err)
 	}
@@ -318,7 +325,7 @@ func (r *sessionLaunch) follow(db *sql.DB, root string, process *os.Process, sta
 					r.Native = id
 					if r.callback != nil {
 						// Preserve ownership even if the connection drops before the first write.
-						if err := store.New(db).SetSessionNativeID(context.Background(), r.Session); err != nil {
+						if err := saveUpdate(context.Background(), db, r.Id, &pb.Update{Native: id}); err != nil {
 							fmt.Fprintln(os.Stderr, "harness: history:", err)
 						}
 					}

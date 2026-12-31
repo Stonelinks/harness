@@ -131,7 +131,7 @@ func (q *Queries) SetCustomTitle(ctx context.Context, record *pb.Session) error 
 }
 
 func (q *Queries) SaveTraceEvent(ctx context.Context, record *pb.TraceEvent) error {
-	const query = "INSERT INTO trace_events (session, source, seq, payload)\nVALUES (?, ?, ?, ?)\nON CONFLICT (session, source, seq) DO UPDATE SET payload = excluded.payload"
+	const query = "INSERT INTO trace_events (session, source, seq, payload)\nVALUES (?, ?, ?, ?)\nON CONFLICT (session, source, seq) DO UPDATE SET payload = excluded.payload\nWHERE trace_events.payload <> excluded.payload"
 
 	_, err := q.db.ExecContext(ctx, query, record.Session, record.Source, record.Seq, record.Payload)
 	return err

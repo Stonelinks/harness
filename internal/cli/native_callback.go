@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -199,7 +198,7 @@ func (r *nativeReceiver) Sync(_ context.Context, req *pb.NativeSnapshot) (*pb.Na
 	}
 	r.Native, r.firstSeq = req.Native, first
 	r.sidecarTitle = clipTitle(req.ProviderTitle)
-	if err := r.save(r.db, req.Path, req.Events, req.Traces); err != nil {
+	if err := r.save(r.db, req.Path, req.Events, req.Traces, 0, 0); err != nil {
 		return nil, err
 	}
 	r.Path = req.Path
@@ -211,36 +210,38 @@ func (r *nativeReceiver) Sync(_ context.Context, req *pb.NativeSnapshot) (*pb.Na
 // when its source records still match. Resume and failed transfers replay it.
 type nativePrefix struct {
 	events, traces int
-	digest         []byte
+	digest         [sha256.Size]byte
 	title          string
 }
 
-func (r *sessionLaunch) sendChanges(path string, events transcript, raw []*pb.TraceEvent) error {
-	previous := r.sent
-	r.sent = nativePrefix{}
+func (previous nativePrefix) changes(events transcript, raw []*pb.TraceEvent, title string) (nativePrefix, int, int) {
 	h := sha256.New()
 	start, offset := 0, 0
 	for i, e := range raw {
-		if i == previous.traces && previous.events <= len(events) && bytes.Equal(h.Sum(nil), previous.digest) {
+		if i == previous.traces && previous.events <= len(events) && [sha256.Size]byte(h.Sum(nil)) == previous.digest {
 			start, offset = previous.events, i
 		}
 		h.Write(binary.AppendVarint(nil, e.Seq))
 		h.Write(binary.AppendUvarint(nil, uint64(len(e.Payload))))
 		h.Write(e.Payload)
 	}
-	digest := h.Sum(nil)
-	if len(raw) == previous.traces && bytes.Equal(digest, previous.digest) {
-		if r.sidecarTitle == previous.title {
-			r.sent = previous
-			return nil
-		}
-		// Only the separate session metadata changed.
+	digest := [sha256.Size]byte(h.Sum(nil))
+	if len(raw) == previous.traces && len(events) == previous.events && digest == previous.digest {
 		start, offset = len(events), len(raw)
 	}
+	return nativePrefix{len(events), len(raw), digest, title}, start, offset
+}
+
+func (r *sessionLaunch) sendChanges(path string, events transcript, raw []*pb.TraceEvent) error {
+	next, start, offset := r.sent.changes(events, raw, r.sidecarTitle)
+	if next == r.sent {
+		return nil
+	}
 	if err := r.syncNative(path, events[start:], raw[offset:], maxRecordSize); err != nil {
+		r.sent = nativePrefix{}
 		return err
 	}
-	r.sent = nativePrefix{len(events), len(raw), digest, r.sidecarTitle}
+	r.sent = next
 	return nil
 }
 

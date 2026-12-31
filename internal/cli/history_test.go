@@ -202,6 +202,90 @@ func recordedTraces(t *testing.T, db *sql.DB, id, source string) []*pb.TraceEven
 	return out
 }
 
+func TestNativeHistoryWriterLock(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	db, writer := testHistoryDB(t), testHistoryDB(t)
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec("PRAGMA busy_timeout=5"); err != nil {
+		t.Fatal(err)
+	}
+	contend := func() {
+		tx, err := writer.BeginTx(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.AfterFunc(50*time.Millisecond, func() { _ = tx.Rollback() })
+	}
+	for _, outcome := range []string{"succeeded", "cancelled"} {
+		r := sessionLaunch{Session: &pb.Session{Id: outcome, Provider: harness.Claude, Path: filepath.Join(t.TempDir(), "log")}}
+		id, err := startInvocation(t.Context(), db, r.Session, "tui", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, r.Path, "{}\n")
+		contend()
+		if err := r.capture(db, ""); err != nil {
+			t.Fatal(err)
+		}
+		contend()
+		finishInvocation(db, id, outcome, nil)
+		var got string
+		if err := db.QueryRow("SELECT outcome FROM invocations WHERE id=? AND finished_at IS NOT NULL", id).Scan(&got); err != nil || got != outcome {
+			t.Fatalf("finish %s: %s, %v", outcome, got, err)
+		}
+	}
+}
+
+func TestCaptureSkipsCommittedPrefix(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	db := testHistoryDB(t)
+	r := sessionLaunch{Session: &pb.Session{Id: "s", Provider: harness.Claude, Path: filepath.Join(t.TempDir(), "log")}, skipNative: 1, firstSeq: 3}
+	if err := store.New(db).CreateSession(t.Context(), r.Session); err != nil {
+		t.Fatal(err)
+	}
+	line := func(body string) string {
+		return `{"type":"assistant","message":{"role":"assistant","content":"` + body + `"}}` + "\n"
+	}
+	capture := func(data string) error {
+		write(t, r.Path, data)
+		r.readAt = time.Time{}
+		return r.capture(db, "")
+	}
+	prefix := line("skip") + line("draft")
+	if err := capture(prefix); err != nil {
+		t.Fatal(err)
+	}
+	// Fail even on attempted inserts, before the upsert's equality guard.
+	if _, err := db.Exec(`
+CREATE TRIGGER old_trace BEFORE INSERT ON trace_events WHEN NEW.seq < 2 BEGIN SELECT RAISE(ABORT, 'old trace'); END;
+CREATE TRIGGER old_event BEFORE INSERT ON events WHEN NEW.seq < 4 BEGIN SELECT RAISE(ABORT, 'old event'); END;
+CREATE TRIGGER reject_tail BEFORE INSERT ON events WHEN NEW.seq = 4 BEGIN SELECT RAISE(ABORT, 'reject tail'); END;`); err != nil {
+		t.Fatal(err)
+	}
+	full := prefix + line("tail")
+	if err := capture(full); err == nil || !strings.Contains(err.Error(), "reject tail") {
+		t.Fatalf("failed save: %v", err)
+	}
+	if _, err := db.Exec("DROP TRIGGER reject_tail"); err != nil {
+		t.Fatal(err)
+	}
+	if err := capture(full); err != nil {
+		t.Fatal(err)
+	}
+	if got := recordedTraces(t, db, r.Id, r.Path); len(got) != 3 {
+		t.Fatalf("traces after retry: %v", got)
+	}
+	if _, err := db.Exec("DROP TRIGGER old_trace; DROP TRIGGER old_event"); err != nil {
+		t.Fatal(err)
+	}
+	if err := capture(line("skip") + line("final") + line("tail")); err != nil {
+		t.Fatal(err)
+	}
+	if got := recordedEvents(t, db, r.Id); len(got) != 2 || got[0].Body != "final" || got[1].Body != "tail" {
+		t.Fatalf("revised events: %v", got)
+	}
+}
+
 func TestUploadLeavesEditedEventPending(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -211,11 +295,11 @@ func TestUploadLeavesEditedEventPending(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = db.Close() }()
-	if err := r.save(db, "", transcript{{Role: "assistant", Body: "draft"}}, nil); err != nil {
+	if err := r.save(db, "", transcript{{Role: "assistant", Body: "draft"}}, nil, 0, 0); err != nil {
 		t.Fatal(err)
 	}
 	mockBank(t, func(*http.Request) (*http.Response, error) {
-		if err := r.save(db, "", transcript{{Role: "assistant", Body: "final"}}, nil); err != nil {
+		if err := r.save(db, "", transcript{{Role: "assistant", Body: "final"}}, nil, 0, 0); err != nil {
 			return nil, err
 		}
 		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
@@ -555,7 +639,7 @@ cat "$HOME/turn" >> "$CLAUDE_CONFIG_DIR/projects/work/$id.jsonl"
 	}
 	_ = other.Close()
 	want := transcript{{Role: "user", Body: "seed"}, {Role: "assistant", Body: "one message"}}
-	if err := acp.save(db, "", transcript{{Role: "user", Body: "seed"}, {Role: "assistant", Body: "one message"}}, []*pb.TraceEvent{{Payload: []byte("acp raw")}}); err != nil {
+	if err := acp.save(db, "", transcript{{Role: "user", Body: "seed"}, {Role: "assistant", Body: "one message"}}, []*pb.TraceEvent{{Payload: []byte("acp raw")}}, 0, 0); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(project, acp.Native+".jsonl")
@@ -639,6 +723,32 @@ func TestAntigravityRawTrace(t *testing.T) {
 	turns, raw, err := agyTranscript(path)
 	if err != nil || len(turns) != 0 || !reflect.DeepEqual(raw, []*pb.TraceEvent{{Seq: 7, Payload: payload}}) {
 		t.Fatalf("Antigravity raw trace: %v, %v; turns %v", raw, err, turns)
+	}
+	t.Setenv("HOME", t.TempDir())
+	history := testHistoryDB(t)
+	r := sessionLaunch{Session: &pb.Session{Id: "s", Provider: harness.Antigravity, Path: path}}
+	if err := store.New(history).CreateSession(t.Context(), r.Session); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.capture(history, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := history.Exec("CREATE TRIGGER no_rewrite BEFORE UPDATE ON trace_events WHEN OLD.payload = NEW.payload BEGIN SELECT RAISE(ABORT, 'unchanged trace'); END"); err != nil {
+		t.Fatal(err)
+	}
+	r.saved, r.readAt = nativePrefix{}, time.Time{} // cold resume
+	if err := r.capture(history, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("UPDATE steps SET step_payload=? WHERE idx=7", []byte("revised")); err != nil {
+		t.Fatal(err)
+	}
+	r.readAt = time.Time{}
+	if err := r.capture(history, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := recordedTraces(t, history, r.Id, path); len(got) != 1 || got[0].Seq != 7 || string(got[0].Payload) != "revised" {
+		t.Fatalf("revised trace: %v", got)
 	}
 }
 

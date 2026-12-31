@@ -67,6 +67,7 @@ func TestRecordedSessionWriterLock(t *testing.T) {
 	}
 	var updates []json.RawMessage
 	permissions := 0
+	var hold func()
 	s, err := cfg.OpenACPSession(t.Context(), "chat", harness.ACPSessionOptions{
 		Harness: "fake", Dir: dir, Model: "m1",
 		Via: harness.Local{Argv: []string{os.Args[0], "-test.run=^TestHelperProcess$"}, Env: []string{"HARNESS_TEST_HELPER=acp"}},
@@ -78,6 +79,13 @@ func TestRecordedSessionWriterLock(t *testing.T) {
 			updates = append(updates, raw)
 			if len(updates) == 3 { // after the first assistant chunk
 				return contend()
+			}
+			if len(updates) == 10 { // same point on the next turn, but keep the lock
+				tx, err := writer.BeginTx(t.Context(), nil)
+				if err != nil {
+					return err
+				}
+				hold = func() { _ = tx.Rollback() }
 			}
 			return nil
 		},
@@ -139,6 +147,16 @@ func TestRecordedSessionWriterLock(t *testing.T) {
 		if trace.Seq != int64(i) || !bytes.Equal(trace.Payload, updates[i]) {
 			t.Fatalf("trace %d out of order: %v", i, trace)
 		}
+	}
+	_, err = s.Prompt(t.Context(), "stop here")
+	if hold != nil {
+		hold()
+	}
+	if busy, ok := errors.AsType[*sqlite.Error](err); !ok || busy.Code()&0xff != sqlite3.SQLITE_BUSY || len(updates) != 10 {
+		t.Fatalf("persistent mid-turn lock: %v, %d updates", err, len(updates))
+	}
+	if err := writer.QueryRow("SELECT count(*) FROM events WHERE role='user' AND body='stop here'").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("prompt saved %d times: %v", count, err)
 	}
 }
 

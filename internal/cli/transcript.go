@@ -269,9 +269,16 @@ func (r *sessionLaunch) capture(db *sql.DB, root string) error {
 	if int64(len(events)) < r.skipNative {
 		return errors.New("native transcript shorter than at resume")
 	}
-	if err := r.save(db, path, events[r.skipNative:], raw); err != nil {
+	local := events[r.skipNative:]
+	next, start, offset := r.saved.changes(local, raw, r.sidecarTitle)
+	if next == r.saved && r.callback == nil && path == r.Path {
+		r.readAt = modified
+		return nil
+	}
+	if err := r.save(db, path, local, raw, start, offset); err != nil {
 		return err
 	}
+	r.saved = next
 	if r.callback != nil {
 		if err := r.sendChanges(path, events, raw); err != nil {
 			return err
@@ -281,9 +288,20 @@ func (r *sessionLaunch) capture(db *sql.DB, root string) error {
 	return nil
 }
 
-func (r *sessionLaunch) save(db *sql.DB, path string, events transcript, raw []*pb.TraceEvent) error {
+func (r *sessionLaunch) save(db *sql.DB, path string, events transcript, raw []*pb.TraceEvent, start, offset int) error {
+	// A failed callback can require a full replay even when local history is current.
+	source := path
+	if source == "" {
+		source = "acp"
+	}
+	for _, e := range raw {
+		e.Session, e.Source = r.Id, source
+	}
+	for seq, e := range events {
+		e.Session, e.Seq = r.Id, r.firstSeq+int64(seq)
+	}
 	ctx := context.Background()
-	tx, err := db.BeginTx(ctx, nil)
+	tx, err := beginHistoryTx(ctx, db)
 	if err != nil {
 		return err
 	}
@@ -312,21 +330,15 @@ func (r *sessionLaunch) save(db *sql.DB, path string, events transcript, raw []*
 			return err
 		}
 	}
-	source := path
-	if source == "" {
-		source = "acp"
-	}
-	for _, e := range raw {
-		e.Session, e.Source = r.Id, source
+	for _, e := range raw[offset:] {
 		if err := queries.SaveTraceEvent(ctx, e); err != nil {
 			return err
 		}
 	}
-	for seq, e := range events {
+	for _, e := range events[start:] {
 		if e.Body == "" {
 			continue
 		}
-		e.Session, e.Seq = r.Id, r.firstSeq+int64(seq)
 		n, err := queries.SaveEvent(ctx, e)
 		if err != nil {
 			return err
@@ -355,7 +367,7 @@ func (r *sessionLaunch) save(db *sql.DB, path string, events transcript, raw []*
 		}
 	}
 	if r.Provider == harness.Claude && r.TitleSource != titleExplicit {
-		if err := saveClaudeTitles(ctx, queries, r.Session, raw); err != nil {
+		if err := saveClaudeTitles(ctx, queries, r.Session, raw[offset:]); err != nil {
 			return err
 		}
 	}

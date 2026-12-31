@@ -528,12 +528,47 @@ func TestNativeRecall(t *testing.T) {
 type nativeBatches struct {
 	pb.NativeClient
 	sizes []int
+	fail  bool
+	last  *pb.NativeSnapshot
 }
 
 func (b *nativeBatches) Sync(_ context.Context, req *pb.NativeSnapshot, _ ...grpc.CallOption) (*pb.NativeAck, error) {
 	b.sizes = append(b.sizes, len(req.Traces))
+	b.last = req
+	if b.fail {
+		return nil, io.ErrUnexpectedEOF
+	}
 	return &pb.NativeAck{}, nil
 }
+
+func TestCaptureReplaysLostCallback(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	db := testHistoryDB(t)
+	b := new(nativeBatches)
+	r := sessionLaunch{Session: &pb.Session{Id: "s", Provider: harness.Claude, Path: filepath.Join(t.TempDir(), "log")}, callback: b}
+	if err := store.New(db).CreateSession(t.Context(), r.Session); err != nil {
+		t.Fatal(err)
+	}
+	line := `{"type":"user","message":{"role":"user","content":"hello"}}` + "\n"
+	write(t, r.Path, line)
+	if err := r.capture(db, ""); err != nil {
+		t.Fatal(err)
+	}
+	r.readAt = time.Time{}
+	write(t, r.Path, line+line)
+	b.fail = true
+	if err := r.capture(db, ""); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("failed callback: %v", err)
+	}
+	b.fail = false
+	if err := r.capture(db, ""); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(b.sizes, []int{1, 1, 2}) || len(b.last.Events) != 2 || b.last.Events[1].Seq != 1 || b.last.Events[0].Session != r.Id || b.last.Traces[0].Source != r.Path {
+		t.Fatalf("replayed batches %v, last %v", b.sizes, b.last)
+	}
+}
+
 func TestSendNativeChanges(t *testing.T) {
 	b := new(nativeBatches)
 	r := sessionLaunch{Session: &pb.Session{Id: "id"}, callback: b}
