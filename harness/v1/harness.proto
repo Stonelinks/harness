@@ -105,6 +105,7 @@ message Start {
   bool no_history = 4;
   bytes project_manifest = 5; // local Unix socket only, never stored on Session
   string system_prompt = 6; // appended for this turn only, never stored on Session
+  bool elicitation = 7; // the caller can answer forms during this turn
 }
 
 message PermissionRequest {
@@ -117,6 +118,18 @@ message PermissionDecision {
   uint64 id = 1;
   bool allow = 2;
   bool cancel = 3; // decline without selecting any offered option
+}
+
+// Keep the original JSON, including schema extensions and provider _meta.
+// IDs are per turn and independent of permission and recall requests.
+message ElicitationRequest {
+  uint64 id = 1;
+  bytes acp_request = 2;
+}
+
+message ElicitationAnswer {
+  uint64 id = 1;
+  bytes acp_response = 2;
 }
 
 // Apply one update atomically. Append extends an assistant message. Replace
@@ -135,6 +148,7 @@ message RunRequest {
     Start start = 1;
     PermissionDecision decision = 2;
     RecallAnswer recalled = 3;
+    ElicitationAnswer elicited = 4;
   }
 }
 
@@ -144,5 +158,6 @@ message RunResponse {
     PermissionRequest permission = 2;
     string stop_reason = 3;
     RecallQuery recall = 4;
+    ElicitationRequest elicitation = 5;
   }
 }

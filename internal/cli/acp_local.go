@@ -154,6 +154,10 @@ func (m Manifest) AgentTurn(ctx context.Context, session *pb.Session, res harnes
 		}
 		return start.Session.Yolo
 	}}
+	req.RequestElicitationRaw = elicitationHandler(ctx)
+	if req.RequestElicitationRaw == nil {
+		req.RequestElicitationRaw = noResponder
+	}
 	if guarded {
 		if chrome || !m.SafeTools() {
 			return "", harness.ACPReply{}, errors.New("safe ACP requires a new built-in task and only verified read-only stdio tools")

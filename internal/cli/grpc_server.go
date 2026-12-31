@@ -212,9 +212,10 @@ func (d *daemon) Run(stream pb.Delegation_RunServer) error {
 	ctx, cancel := context.WithCancelCause(stream.Context())
 	defer cancel(nil)
 	requests := make(chan *pb.RunRequest)
-	// Recall answers arrive between permission decisions, in any order.
+	// Recall and form answers arrive between permission decisions, in any order.
 	var answering sync.Mutex
 	answers := map[uint64]chan *pb.RecallAnswer{}
+	forms := map[uint64]chan acp.CreateElicitationResponse{}
 	go func() {
 		for {
 			req, err := stream.Recv()
@@ -230,6 +231,19 @@ func (d *daemon) Run(stream pb.Delegation_RunServer) error {
 				if waiter != nil {
 					waiter <- a
 				}
+				continue
+			}
+			if a := req.GetElicited(); a != nil {
+				answering.Lock()
+				waiter := forms[a.Id]
+				delete(forms, a.Id)
+				answering.Unlock()
+				var reply acp.CreateElicitationResponse
+				if waiter == nil || json.Unmarshal(a.AcpResponse, &reply) != nil || !harness.ValidElicitationResponse(reply) {
+					cancel(status.Error(codes.InvalidArgument, "unexpected form answer"))
+					return
+				}
+				waiter <- reply
 				continue
 			}
 			select {
@@ -318,6 +332,28 @@ func (d *daemon) Run(stream pb.Delegation_RunServer) error {
 			return harness.PermissionOutcome(decision.Allow, p)
 		}
 	}
+	elicit := noResponder
+	if start.Elicitation {
+		var nextForm uint64
+		elicit = func(asker context.Context, raw json.RawMessage) acp.CreateElicitationResponse {
+			waiter := make(chan acp.CreateElicitationResponse, 1)
+			answering.Lock()
+			nextForm++
+			q := &pb.ElicitationRequest{Id: nextForm, AcpRequest: raw}
+			forms[q.Id] = waiter
+			answering.Unlock()
+			if err := send(&pb.RunResponse{Value: &pb.RunResponse_Elicitation{Elicitation: q}}); err != nil {
+				cancel(err)
+			}
+			select {
+			case reply := <-waiter:
+				return reply
+			case <-ctx.Done():
+			case <-asker.Done():
+			}
+			return acp.CreateElicitationResponse{Cancel: &acp.CreateElicitationCancel{Action: "cancel"}}
+		}
+	}
 	var recallID uint64
 	d.recalls.Store(session.Id, recallFunc(func(asker context.Context, query string) (string, error) {
 		waiter := make(chan *pb.RecallAnswer, 1)
@@ -369,7 +405,11 @@ func (d *daemon) Run(stream pb.Delegation_RunServer) error {
 	if self, err := os.Executable(); err == nil {
 		tools["harness"] = harness.Server{Command: self, Args: []string{"mcp", "--no-delegate"}, Env: route}
 	}
-	stop, err := driveACP(ctx, start, harness.ACPRequest{Via: local, Chrome: session.Chrome, RequestPermission: permission, MCP: tools, SystemPrompt: start.SystemPrompt}, func(u *pb.Update) error {
+	req := harness.ACPRequest{
+		Via: local, Chrome: session.Chrome, MCP: tools, SystemPrompt: start.SystemPrompt,
+		RequestPermission: permission, RequestElicitationRaw: elicit,
+	}
+	stop, err := driveACP(ctx, start, req, func(u *pb.Update) error {
 		return send(&pb.RunResponse{Value: &pb.RunResponse_Update{Update: u}})
 	})
 	if err != nil {

@@ -37,10 +37,14 @@ type daemonFixture struct {
 func testDaemon(t *testing.T) daemonFixture { return testDaemonOn(t, "127.0.0.1:0") }
 
 func testDaemonOn(t *testing.T, listen string) daemonFixture {
+	return testDaemonHelper(t, listen, "TestHelperProcess")
+}
+
+func testDaemonHelper(t *testing.T, listen, helper string) daemonFixture {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	d := daemonFixture{drain: make(chan struct{}), stopped: make(chan struct{}), pidFile: filepath.Join(t.TempDir(), "pid")}
-	d.local = harness.Local{Argv: []string{"/bin/sh", "-c", `echo $$ > "$HARNESS_TEST_PID"; exec "$0" -test.run=TestHelperProcess`, os.Args[0]}, Env: append(os.Environ(), "HARNESS_TEST_HELPER=acp", "HARNESS_TEST_PID="+d.pidFile)}
+	d.local = harness.Local{Argv: []string{"/bin/sh", "-c", `echo $$ > "$HARNESS_TEST_PID"; exec "$0" -test.run="$1"`, os.Args[0], "^" + helper + "$"}, Env: append(os.Environ(), "HARNESS_TEST_HELPER=acp", "HARNESS_TEST_PID="+d.pidFile)}
 	ready := make(chan string)
 	var serveErr error
 	go func() {

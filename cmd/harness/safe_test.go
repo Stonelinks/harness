@@ -180,11 +180,11 @@ func TestSafeCandidates(t *testing.T) {
 
 func TestSafeMCPRejectsRemote(t *testing.T) {
 	params := json.RawMessage(`{"name":"delegate","arguments":{"host":"box","harness":"claude","prompt":"test"}}`)
-	result, rpcErr := mcpCall("tools/call", params, false, true)
+	result, rpcErr := mcpCall(t.Context(), "tools/call", params, false, true)
 	if rpcErr != "" || result.(map[string]any)["isError"] != true {
 		t.Fatal(result, rpcErr)
 	}
-	result, rpcErr = mcpCall("tools/call", params, false, false)
+	result, rpcErr = mcpCall(t.Context(), "tools/call", params, false, false)
 	if rpcErr == "" || result != nil {
 		t.Fatal(result, rpcErr)
 	}

@@ -10,6 +10,12 @@ Its turn ends when it replies, and nothing wakes it afterwards. An agent that st
 
 Default delegations can nest three deep. Isolated workers have no built-in delegation tool.
 
+## Ask a question during delegation
+
+When a decision blocks you, use your native question tool and group related choices into one form. A delegator can answer within the person's instructions or pass the question up. Never use a form to request credentials or to grant tool permissions.
+
+A client that advertises MCP form elicitation can answer a delegated ACP worker, including a remote worker or a continued session. Without a responder, the worker gets an immediate decline. This includes command-line delegation and a nested command with no form channel. Explain the blocker in your reply instead of asking repeatedly. Native runs use the provider's own interface.
+
 ## Verify with a different agent
 
 Do not ask the model that wrote something to check it. Give finished work to a different harness for review: if you are Claude, send it to codex or kimi, and the reverse. A reviewer from another model family catches what you are blind to. State what was changed and what would count as wrong, and ask for findings, not a rewrite.

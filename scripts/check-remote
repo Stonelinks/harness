@@ -221,6 +221,11 @@ test "$(harness delegate --continue "$session" third 2>"$tmp/third.log")" = "res
 }
 grep -q "^$session .*Remote delegation" <<<"$(harness history 'Remote delegation')"
 
+# A remote form crosses the stdio MCP server and the daemon on both turns.
+HARNESS_CHECK_SSH="$dest" HARNESS_CHECK_BINARY="$binary" HARNESS_CHECK_HOME="$tmp/home" \
+    go test -count=1 -run "^TestMCPElicitationSSH$" ./cmd/harness
+test "$(harness delegate --on "$dest" antigravity easy form 2>"$tmp/form.log")" = "no_responder"
+
 # The Go module reaches the same machine through harness.SSH with a DIFFERENT
 # build checksum without stopping or replacing the CLI daemon.
 lib_payloads="$tmp/lib-payloads"

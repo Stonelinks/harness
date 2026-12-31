@@ -10,6 +10,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Stonelinks/harness"
@@ -124,29 +125,77 @@ func remoteTurn(ctx context.Context, addr string, start *pb.Start, approve func(
 		return "", err
 	}
 	defer func() { _ = conn.Close() }()
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	var forms sync.WaitGroup
+	defer forms.Wait()
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 	stream, err := pb.NewDelegationClient(conn).Run(ctx)
 	if err != nil {
 		return "", fmt.Errorf("harness serve at %s: %w", addr, err)
 	}
-	if err := stream.Send(&pb.RunRequest{Value: &pb.RunRequest_Start{Start: start}}); err != nil && !errors.Is(err, io.EOF) {
+	ask := elicitationHandler(ctx)
+	start.Elicitation = ask != nil
+	var writing sync.Mutex
+	send := func(req *pb.RunRequest) error {
+		writing.Lock()
+		defer writing.Unlock()
+		err := stream.Send(req)
+		if errors.Is(err, io.EOF) { // Recv supplies the final status.
+			return nil
+		}
+		return err
+	}
+	if err := send(&pb.RunRequest{Value: &pb.RunRequest_Start{Start: start}}); err != nil {
 		return "", err
 	}
+	seen := map[uint64]bool{}
+	native := start.GetSession().GetNative()
 	denied, answered := false, false
 	for {
 		response, err := stream.Recv()
 		if err != nil {
+			if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, ctx.Err()) {
+				return "", cause
+			}
 			return "", fmt.Errorf("harness serve at %s: %w", addr, err)
 		}
 		switch v := response.Value.(type) {
 		case *pb.RunResponse_Update:
+			if v.Update.Native != "" {
+				native = v.Update.Native
+			}
 			if u := v.Update; u.Append != nil && strings.TrimSpace(u.Append.Body) != "" {
 				answered = true
 			}
 			if err := emit(v.Update); err != nil {
 				return "", err
 			}
+		case *pb.RunResponse_Elicitation:
+			q := v.Elicitation
+			var p acp.CreateElicitationRequest
+			if ask == nil || q.GetId() == 0 || seen[q.Id] || native == "" || json.Unmarshal(q.AcpRequest, &p) != nil ||
+				p.Form == nil || p.Form.Session == nil || string(p.Form.Session.SessionId) != native {
+				return "", errors.New("unexpected form request from daemon")
+			}
+			seen[q.Id] = true
+			// Keep receiving updates, permissions and other forms while the
+			// caller is deciding. All replies share the same serialized send.
+			forms.Go(func() {
+				result := ask(ctx, q.AcpRequest)
+				if ctx.Err() != nil {
+					return
+				}
+				// The SDK marshaler otherwise picks the first populated variant.
+				answer, err := json.Marshal(result)
+				if err != nil || !harness.ValidElicitationResponse(result) {
+					cancel(errors.New("invalid form answer"))
+					return
+				}
+				a := &pb.ElicitationAnswer{Id: q.Id, AcpResponse: answer}
+				if err := send(&pb.RunRequest{Value: &pb.RunRequest_Elicited{Elicited: a}}); err != nil {
+					cancel(err)
+				}
+			})
 		case *pb.RunResponse_Recall:
 			// Answered in line: the agent is waiting on this tool call.
 			answer := &pb.RecallAnswer{Id: v.Recall.Id}
@@ -157,7 +206,7 @@ func remoteTurn(ctx context.Context, addr string, start *pb.Start, approve func(
 				}
 				answer.Error = &failure
 			}
-			if err := stream.Send(&pb.RunRequest{Value: &pb.RunRequest_Recalled{Recalled: answer}}); err != nil && !errors.Is(err, io.EOF) {
+			if err := send(&pb.RunRequest{Value: &pb.RunRequest_Recalled{Recalled: answer}}); err != nil {
 				return "", err
 			}
 		case *pb.RunResponse_Permission:
@@ -170,7 +219,7 @@ func remoteTurn(ctx context.Context, addr string, start *pb.Start, approve func(
 				decision.Cancel = !decision.Allow
 			}
 			denied = denied || !decision.Allow
-			if err := stream.Send(&pb.RunRequest{Value: &pb.RunRequest_Decision{Decision: decision}}); err != nil && !errors.Is(err, io.EOF) {
+			if err := send(&pb.RunRequest{Value: &pb.RunRequest_Decision{Decision: decision}}); err != nil {
 				return "", err
 			}
 		case *pb.RunResponse_StopReason:

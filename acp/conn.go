@@ -84,6 +84,16 @@ func NewConn(w io.Writer) *Conn {
 // A nil notify ignores notifications. A nil request rejects incoming requests.
 // maxLine counts bytes excluding the line ending and defaults to MaxLine if <= 0.
 func (c *Conn) Serve(r io.Reader, maxLine int, notify func(string, json.RawMessage), request func(string, json.RawMessage) (any, *Error)) (err error) {
+	if request == nil {
+		return c.ServeWithIDs(r, maxLine, notify, nil)
+	}
+	return c.ServeWithIDs(r, maxLine, notify, func(_ json.RawMessage, method string, params json.RawMessage) (any, *Error) {
+		return request(method, params)
+	})
+}
+
+// ServeWithIDs is Serve with the request ID available for cancellation.
+func (c *Conn) ServeWithIDs(r io.Reader, maxLine int, notify func(string, json.RawMessage), request func(json.RawMessage, string, json.RawMessage) (any, *Error)) (err error) {
 	defer func() { c.end(err) }()
 	if maxLine <= 0 {
 		maxLine = MaxLine
@@ -132,7 +142,7 @@ func (c *Conn) Serve(r io.Reader, maxLine int, notify func(string, json.RawMessa
 	return sc.Err()
 }
 
-func (c *Conn) answer(f frame, request func(string, json.RawMessage) (any, *Error)) error {
+func (c *Conn) answer(f frame, request func(json.RawMessage, string, json.RawMessage) (any, *Error)) error {
 	out := frame{JSONRPC: "2.0", ID: f.ID}
 	switch {
 	case f.ID[0] == '{' || f.ID[0] == '[' || f.ID[0] == 't' || f.ID[0] == 'f':
@@ -145,7 +155,7 @@ func (c *Conn) answer(f frame, request func(string, json.RawMessage) (any, *Erro
 	case len(f.Params) > 0 && f.Params[0] != '{' && f.Params[0] != '[' && string(f.Params) != "null":
 		out.Error = &Error{Code: -32602, Message: "invalid request params"}
 	default:
-		result, rpcErr := request(f.Method, f.Params)
+		result, rpcErr := request(f.ID, f.Method, f.Params)
 		if deferred, ok := result.(DeferredResponse); ok && rpcErr == nil {
 			go func() {
 				result, rpcErr := deferred()

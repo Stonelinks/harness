@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -12,11 +11,14 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 
 	"github.com/Stonelinks/harness"
+	wire "github.com/Stonelinks/harness/acp"
 	pb "github.com/Stonelinks/harness/harness/v1"
 	"github.com/Stonelinks/harness/internal/cli"
+	acp "github.com/coder/acp-go-sdk"
 )
 
 const serveUsage = `usage: harness serve status
@@ -309,32 +311,77 @@ func installMCP(stderr io.Writer) error {
 // unless --no-delegate says no daemon takes turns, delegate.
 func cmdMCP(args []string, in io.Reader, out io.Writer) error {
 	yolo, delegates := os.Getenv(cli.SafeMCPEnv) != "1" && !slices.Contains(args, "--safe"), !slices.Contains(args, "--no-delegate")
-	r := bufio.NewReaderSize(in, 1<<20)
-	enc := json.NewEncoder(out)
-	for {
-		line, err := r.ReadBytes('\n')
-		var req struct {
-			ID     json.RawMessage `json:"id,omitempty"`
-			Method string          `json:"method"`
-			Params json.RawMessage `json:"params,omitempty"`
-		}
-		if len(line) > 1 && json.Unmarshal(line, &req) == nil && req.ID != nil {
-			reply := map[string]any{"jsonrpc": "2.0", "id": req.ID}
-			if result, rpcErr := mcpCall(req.Method, req.Params, yolo, delegates); rpcErr != "" {
-				reply["error"] = map[string]any{"code": -32601, "message": rpcErr}
-			} else {
-				reply["result"] = result
-			}
-			if encErr := enc.Encode(reply); encErr != nil {
-				return encErr
+	conn := wire.NewConn(out)
+	ctx, cancel := context.WithCancel(context.Background())
+	var pending sync.WaitGroup
+	defer pending.Wait()
+	defer cancel()
+	forms := false
+	var calls sync.Map // active delegate request ID -> cancel function
+	notify := func(method string, raw json.RawMessage) {
+		var params struct{ RequestID json.RawMessage }
+		if method == "notifications/cancelled" && json.Unmarshal(raw, &params) == nil {
+			if stop, ok := calls.Load(string(params.RequestID)); ok {
+				stop.(context.CancelFunc)()
 			}
 		}
-		if err == io.EOF {
-			return nil
+	}
+	return conn.ServeWithIDs(in, wire.MaxLine, notify, func(id json.RawMessage, method string, params json.RawMessage) (any, *wire.Error) {
+		if method == "initialize" {
+			var init struct {
+				Capabilities struct{ Elicitation map[string]json.RawMessage }
+			}
+			forms = json.Unmarshal(params, &init) == nil && init.Capabilities.Elicitation != nil && (len(init.Capabilities.Elicitation) == 0 || strings.HasPrefix(string(init.Capabilities.Elicitation["form"]), "{"))
 		}
-		if err != nil {
-			return err
+		call := func(ctx context.Context) (any, *wire.Error) {
+			result, msg := mcpCall(ctx, method, params, yolo, delegates)
+			if msg != "" {
+				return nil, &wire.Error{Code: -32601, Message: msg}
+			}
+			return result, nil
 		}
+		var p struct{ Name string }
+		if forms && delegates && method == "tools/call" && json.Unmarshal(params, &p) == nil && p.Name == "delegate" {
+			// Leave the reader free for replies to the delegate's forms.
+			task, stop := context.WithCancel(ctx)
+			if _, loaded := calls.LoadOrStore(string(id), stop); loaded {
+				stop()
+				return nil, &wire.Error{Code: -32600, Message: "duplicate delegation id"}
+			}
+			pending.Add(1)
+			return wire.DeferredResponse(func() (any, *wire.Error) {
+				defer pending.Done()
+				defer stop()
+				defer calls.Delete(string(id))
+				return call(cli.WithElicitation(task, mcpElicitation(conn)))
+			}), nil
+		}
+		return call(ctx)
+	})
+}
+
+// Preserve the provider's form fields. Session and tool IDs belong to ACP,
+// so carry those in metadata rather than as MCP parameters.
+func mcpElicitation(conn *wire.Conn) func(context.Context, json.RawMessage) acp.CreateElicitationResponse {
+	return func(ctx context.Context, raw json.RawMessage) acp.CreateElicitationResponse {
+		var form struct {
+			SessionID       string
+			ToolCallID      string
+			Message         string
+			RequestedSchema json.RawMessage
+			Meta            json.RawMessage `json:"_meta"`
+		}
+		var answer acp.CreateElicitationResponse
+		if json.Unmarshal(raw, &form) == nil {
+			params := map[string]any{
+				"mode": "form", "message": "A delegated agent asks " + form.Message, "requestedSchema": form.RequestedSchema,
+				"_meta": map[string]any{"harness": map[string]any{"sessionId": form.SessionID, "toolCallId": form.ToolCallID, "providerMeta": form.Meta}},
+			}
+			if conn.Call(ctx, "elicitation/create", params, &answer) == nil && harness.ValidElicitationResponse(answer) {
+				return answer
+			}
+		}
+		return acp.CreateElicitationResponse{Cancel: &acp.CreateElicitationCancel{Action: "cancel"}}
 	}
 }
 
@@ -375,7 +422,7 @@ func mcpTools(delegates bool) []map[string]any {
 	}
 	return append(tools, map[string]any{
 		"name":        "delegate",
-		"description": "Hand a task to another coding agent, on this machine or with host on another one, and return its final reply. The agent works with its own tools and does not see this conversation, so the prompt must stand alone. A normal session can continue with a new prompt. This tool uses the server's permission mode. A server started with --safe accepts only fresh local read-only tasks. With Codex these are text-only because its file tools cannot run in the sandbox. To authorize workspace edits use harness run --safe --workspace-write in a shell.",
+		"description": "Hand a task to another coding agent, on this machine or with host on another one, and return its final reply. The agent works with its own tools and does not see this conversation, so the prompt must stand alone. A normal session can continue with a new prompt. Agents can ask questions through clients that support form elicitation. This tool uses the server's permission mode. A server started with --safe accepts only fresh local read-only tasks. With Codex these are text-only because its file tools cannot run in the sandbox. To authorize workspace edits use harness run --safe --workspace-write in a shell.",
 		"inputSchema": map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -391,7 +438,7 @@ func mcpTools(delegates bool) []map[string]any {
 	})
 }
 
-func mcpCall(method string, params json.RawMessage, yolo, delegates bool) (result any, rpcErr string) {
+func mcpCall(ctx context.Context, method string, params json.RawMessage, yolo, delegates bool) (result any, rpcErr string) {
 	switch method {
 	case "initialize":
 		var p struct {
@@ -433,7 +480,7 @@ func mcpCall(method string, params json.RawMessage, yolo, delegates bool) (resul
 			return map[string]any{"content": []map[string]any{{"type": "text", "text": text}}, "isError": err != nil}, ""
 		}
 		if p.Name == "recall" {
-			found, err := cli.Recall(context.Background(), p.Arguments.Query)
+			found, err := cli.Recall(ctx, p.Arguments.Query)
 			if err != nil {
 				found = fmt.Sprintf("recall failed: %v", err)
 			}
@@ -451,7 +498,7 @@ func mcpCall(method string, params json.RawMessage, yolo, delegates bool) (resul
 		if !yolo && p.Arguments.Harness == harness.Codex {
 			progress = &reply
 		}
-		id, err := delegate(context.Background(), to, p.Arguments.Harness, p.Arguments.Tier, p.Arguments.Prompt, yolo, false, "", &reply, progress)
+		id, err := delegate(ctx, to, p.Arguments.Harness, p.Arguments.Tier, p.Arguments.Prompt, yolo, false, "", &reply, progress)
 		if err != nil {
 			fmt.Fprintf(&reply, "\ndelegation failed: %v", err)
 		}

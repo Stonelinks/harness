@@ -9,7 +9,8 @@ const lines = createInterface({ input: process.stdin });
 const send = (msg) => process.stdout.write(JSON.stringify(msg) + "\n");
 let resumed = false;
 let servers;
-for await (const line of lines) {
+const reader = lines[Symbol.asyncIterator]();
+for await (const line of reader) {
   const { id, method, params } = JSON.parse(line);
   if (id === undefined) continue;
   let result = {};
@@ -33,6 +34,28 @@ for await (const line of lines) {
     };
   } else if (method === "session/prompt") {
     let text = params.prompt[0].text;
+    if (text === "form") {
+      send({
+        jsonrpc: "2.0",
+        id: 91,
+        method: "elicitation/create",
+        params: {
+          sessionId: "fixture",
+          toolCallId: "test-form",
+          mode: "form",
+          message: "Which color?",
+          requestedSchema: {
+            type: "object",
+            properties: { choice: { type: "string" } },
+          },
+        },
+      });
+      const reply = JSON.parse((await reader.next()).value);
+      if (reply.id !== 91 || !reply.result)
+        throw new Error("missing form answer");
+      text =
+        reply.result.content?.choice ?? reply.result._meta?.harness?.reason;
+    }
     if (text === "recall") {
       const server = servers.find((s) => s.name === "harness");
       if (JSON.stringify(server).includes("private-bank"))

@@ -99,6 +99,12 @@ The CLI stores session history, unredacted transcripts and remembered SSH destin
 
 Set `HARNESS_HISTORY=off` to run without saving a harness session, printing a session ID or contacting Hindsight. The setting applies to nested delegations and leaves other callers on the same daemon unaffected. `history`, `resume` and `--continue` require saved sessions. For remote work use `harness delegate --on` because native `--on` requires recording. Providers can still keep their own transcripts.
 
+### Questions from delegated agents
+
+An MCP client advertising `capabilities.elicitation.form` can receive a delegated agent's questions through `elicitation/create`. Harness forwards the message and schema, with the ACP session and optional tool IDs and provider metadata under `_meta.harness`. The client can answer directly within its instructions or ask the person. The same channel serves remote daemon sessions and continuations. Form replies never grant tool permissions.
+
+Command-line ACP runs, delegates without a form-capable client, and nested command-line delegations return an immediate `decline` with `_meta.harness.reason` set to `no_responder`. Provider tools may show only the decline. A native one-shot `run` uses the provider's own noninteractive behavior and has no ACP response channel. Safe mode's limits on remote work, continuation and nesting still apply.
+
 ### Project tools
 
 Set `HARNESS_MCP_MANIFEST` to a trusted JSON file to add MCP servers alongside the built-in `harness` server. Only use files you trust because they can start programs. Supply the setting on each local run, TUI launch, resume, `--continue` or delegation. Harness reads the file from the caller's working directory. Delegations use the local Unix socket. Remote sessions and TCP daemons cannot receive a project manifest.
