@@ -218,3 +218,99 @@ func TestUpdateLocalBuildAhead(t *testing.T) {
 		t.Fatalf("check: %q, %v", out.String(), err)
 	}
 }
+
+func TestUpdateDetached(t *testing.T) {
+	t.Run("notice and check", func(t *testing.T) {
+		local, up := updateFixture(t)
+		local.mustGit(t, "switch", "-q", "--detach")
+		before := local.state(t)
+		var out bytes.Buffer
+		local.notice(&out)
+		if !strings.Contains(out.String(), up.revision[:12]) || !strings.Contains(out.String(), "owning project") || strings.Contains(out.String(), "harness update") {
+			t.Fatalf("notice: %q", out.String())
+		}
+		out.Reset()
+		if err := local.update(true, &out, io.Discard); err != nil || !strings.Contains(out.String(), up.revision[:12]) || !strings.Contains(out.String(), "owning project") || strings.Contains(out.String(), "harness update") {
+			t.Fatalf("check: %q, %v", out.String(), err)
+		}
+		if err := local.update(false, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "main checkout") {
+			t.Fatalf("self-update: %v", err)
+		}
+		local.mustGit(t, "remote", "remove", "origin")
+		out.Reset()
+		local.notice(&out)
+		if !strings.Contains(out.String(), up.revision[:12]) {
+			t.Fatalf("cached notice: %q", out.String())
+		}
+		if err := local.update(true, io.Discard, io.Discard); err == nil {
+			t.Fatal("explicit check should report offline error")
+		}
+		if after := local.state(t); after != before {
+			t.Fatalf("detached checks changed state:\n%s\n=>\n%s", before, after)
+		}
+	})
+
+	for _, tc := range []struct {
+		name   string
+		reject func(*testing.T, *installation)
+	}{
+		{"modified build", func(_ *testing.T, i *installation) { i.modified = true }},
+		{"HEAD mismatch", func(_ *testing.T, i *installation) { i.revision = strings.Repeat("0", 40) }},
+		{"dirty", func(t *testing.T, i *installation) { i.write(t, "file", "mine") }},
+		{"bisect", func(t *testing.T, i *installation) { i.write(t, ".git/BISECT_START", "main\n") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			local, _ := updateFixture(t)
+			local.mustGit(t, "switch", "-q", "--detach")
+			tc.reject(t, &local)
+			before := local.state(t)
+			var out bytes.Buffer
+			local.notice(&out)
+			if out.Len() != 0 {
+				t.Fatalf("rejected notice: %q", out.String())
+			}
+			if err := local.update(true, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "clean pinned") {
+				t.Fatalf("rejected checkout explicit check: %v", err)
+			}
+			if err := local.update(false, io.Discard, io.Discard); err == nil {
+				t.Fatal("rejected checkout self-updated")
+			}
+			if after := local.state(t); after != before {
+				t.Fatalf("rejected checks changed state:\n%s\n=>\n%s", before, after)
+			}
+		})
+	}
+
+	t.Run("current and ahead", func(t *testing.T) {
+		local, up := updateFixture(t)
+		local.mustGit(t, "pull", "--ff-only")
+		local.mustGit(t, "switch", "-q", "--detach")
+		local.revision = up.revision
+		before := local.state(t)
+		var out bytes.Buffer
+		local.notice(&out)
+		if out.Len() != 0 {
+			t.Fatalf("current notice: %q", out.String())
+		}
+		if err := local.update(true, &out, io.Discard); err != nil || !strings.Contains(out.String(), "up to date") {
+			t.Fatalf("current check: %q, %v", out.String(), err)
+		}
+		if after := local.state(t); after != before {
+			t.Fatalf("current check changed state:\n%s\n=>\n%s", before, after)
+		}
+		local.mustGit(t, "commit", "--allow-empty", "-qm", "unpublished")
+		local.revision = local.mustGit(t, "rev-parse", "HEAD")
+		before = local.state(t)
+		out.Reset()
+		local.notice(&out)
+		if out.Len() != 0 {
+			t.Fatalf("ahead notice: %q", out.String())
+		}
+		if err := local.update(true, &out, io.Discard); err != nil || !strings.Contains(out.String(), "ahead") {
+			t.Fatalf("ahead check: %q, %v", out.String(), err)
+		}
+		if after := local.state(t); after != before {
+			t.Fatalf("current and ahead checks changed state:\n%s\n=>\n%s", before, after)
+		}
+	})
+}

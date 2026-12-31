@@ -19,9 +19,11 @@ Bootstrap verifies a pinned mise executable, installs the locked development too
 
 Run `harness update --check` for a fresh check or `harness update` to fast-forward and rebuild the CLI, adapters and SSH payloads. For a build that predates this command, run `git pull --ff-only` and `bin/bootstrap` once from a clean main checkout.
 
-The updater uses the checkout that supplied the executable, even when you run it from another project. It requires a clean `main`, stops for Git operations in progress and refuses to overwrite ignored files or discard local commits. If the build fails after a fast-forward, the checkout stays at the new commit and the previous binary stays active. Run `harness update` again to retry.
+If another project pins Harness to a detached commit, use `harness update --check` to see whether `origin/main` has a newer commit. This requires a clean checkout with `HEAD` matching the unmodified build's embedded revision. Update the pin through the project that owns it.
 
-In a terminal, a clean source build on `main` checks its embedded commit against `origin/main` at most once every five minutes and prints the update command on stderr. Offline checks fail quietly. Set `HARNESS_NO_UPDATE_CHECK=1` to opt out. The Go library, CI, pinned detached checkouts, MCP server and daemon skip automatic checks.
+The updater uses the checkout that supplied the executable, even when you run it from another project. Only a clean `main` checkout can self-update. The updater stops for Git operations in progress and refuses to overwrite ignored files or discard local commits. If the build fails after a fast-forward, the checkout stays at the new commit and the previous binary stays active. Run `harness update` again to retry.
+
+In a terminal, a clean source build on `main` or a clean matching detached checkout checks `origin/main` at most once every five minutes and prints update instructions on stderr. Offline checks fail quietly. Set `HARNESS_NO_UPDATE_CHECK=1` to opt out. The Go library, CI, MCP server and daemon skip automatic checks.
 
 ## Use the CLI
 

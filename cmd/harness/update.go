@@ -72,12 +72,21 @@ func (i installation) git(ctx context.Context, args ...string) (string, error) {
 	return strings.TrimSuffix(string(out), "\n"), nil
 }
 
-func (i installation) onMain() bool {
+func (i installation) head() string {
 	head, err := os.ReadFile(filepath.Join(i.root, ".git/HEAD"))
-	return err == nil && strings.TrimSpace(string(head)) == "ref: refs/heads/main"
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(head))
 }
 
+const mainHead = "ref: refs/heads/main"
+
 var commitID = regexp.MustCompile("^[0-9a-f]{40}$")
+
+func (i installation) cleanPinned(ctx context.Context, head string) bool {
+	return !i.modified && commitID.MatchString(head) && head == i.revision && i.checkTree(ctx) == nil
+}
 
 func (i installation) latest(ctx context.Context) (string, error) {
 	line, err := i.git(ctx, "ls-remote", "--exit-code", "origin", "refs/heads/main")
@@ -110,7 +119,7 @@ func notifyUpdate(args []string, stderr io.Writer) {
 		}
 	}
 	i, err := installedCLI()
-	if err == nil && !i.modified && commitID.MatchString(i.revision) && i.onMain() {
+	if err == nil && !i.modified && commitID.MatchString(i.revision) {
 		i.notice(stderr)
 	}
 }
@@ -130,14 +139,18 @@ func (i installation) updateCachePath() string {
 // Cache misses and offline failures alike so a slow connection affects at
 // most one terminal invocation per interval. Never fetch during normal use.
 func (i installation) notice(stderr io.Writer) {
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer cancel()
+	head := i.head()
+	if head != mainHead && !i.cleanPinned(ctx, head) {
+		return
+	}
 	cache := i.updateCachePath()
 	var latest string
 	if info, err := os.Stat(cache); err == nil && time.Since(info.ModTime()) < 5*time.Minute {
 		data, _ := os.ReadFile(cache) //nolint:gosec // per-build cache, validated below
 		latest = string(data)
 	} else {
-		ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
-		defer cancel()
 		latest, _ = i.latest(ctx)
 		if latest != "" && i.ahead(ctx, latest) {
 			latest = ""
@@ -151,7 +164,11 @@ func (i installation) notice(stderr io.Writer) {
 		}
 	}
 	if commitID.MatchString(latest) && latest != i.revision {
-		sayf(stderr, "harness: update available on main (%s). Run `harness update`.\n", latest[:12])
+		if head == mainHead {
+			sayf(stderr, "harness: update available on main (%s). Run `harness update`.\n", latest[:12])
+		} else {
+			sayf(stderr, "harness: update available on main (%s). Update the pinned checkout through its owning project.\n", latest[:12])
+		}
 	}
 }
 
@@ -166,10 +183,7 @@ func cmdUpdate(args []string, stdout, stderr io.Writer) error {
 	return i.update(len(args) != 0, stdout, stderr)
 }
 
-func (i installation) checkClean(ctx context.Context, expected string) error {
-	if !i.onMain() {
-		return errors.New("update requires a main checkout; update pinned installations through their owning project")
-	}
+func (i installation) checkTree(ctx context.Context) error {
 	for _, marker := range []string{"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-apply", "rebase-merge", "sequencer", "BISECT_START", "index.lock"} {
 		if _, err := os.Lstat(filepath.Join(i.root, ".git", marker)); !os.IsNotExist(err) {
 			return fmt.Errorf("git operation in progress (%s) in %s", marker, i.root)
@@ -182,6 +196,16 @@ func (i installation) checkClean(ctx context.Context, expected string) error {
 	if state != "" {
 		return fmt.Errorf("local changes in %s; update requires a clean checkout", i.root)
 	}
+	return nil
+}
+
+func (i installation) checkClean(ctx context.Context, expected string) error {
+	if i.head() != mainHead {
+		return errors.New("update requires a main checkout; update pinned installations through their owning project")
+	}
+	if err := i.checkTree(ctx); err != nil {
+		return err
+	}
 	if current, err := i.git(ctx, "rev-parse", "HEAD"); err != nil || current != expected {
 		return errors.New("checkout changed during update")
 	}
@@ -190,8 +214,14 @@ func (i installation) checkClean(ctx context.Context, expected string) error {
 
 func (i installation) update(check bool, stdout, stderr io.Writer) error {
 	ctx := context.Background()
-	if !i.onMain() {
-		return errors.New("update requires a main checkout; update pinned installations through their owning project")
+	ref := i.head()
+	if ref != mainHead {
+		if !check || !commitID.MatchString(ref) {
+			return errors.New("update requires a main checkout; update pinned installations through their owning project")
+		}
+		if !i.cleanPinned(ctx, ref) {
+			return errors.New("update check requires a clean pinned checkout with an unmodified build matching HEAD")
+		}
 	}
 	head, err := i.git(ctx, "rev-parse", "HEAD")
 	if err != nil {
@@ -215,7 +245,11 @@ func (i installation) update(check bool, stdout, stderr io.Writer) error {
 			sayf(stdout, "Local build is ahead of origin/main (%s).\n", latest[:12])
 			return nil
 		}
-		sayf(stdout, "Update available on main (%s). Run `harness update`.\n", latest[:12])
+		if ref != mainHead {
+			sayf(stdout, "Update available on main (%s). Update the pinned checkout through its owning project.\n", latest[:12])
+		} else {
+			sayf(stdout, "Update available on main (%s). Run `harness update`.\n", latest[:12])
+		}
 		return nil
 	}
 
