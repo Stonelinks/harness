@@ -31,7 +31,7 @@ func TestLiveDelegate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	liveHome(t, providers, work)
+	home := liveHome(t, providers, work)
 	cli := filepath.Join(stage, "harness")
 
 	l, err := net.Listen("tcp", "127.0.0.1:0")
@@ -145,7 +145,7 @@ func TestLiveDelegate(t *testing.T) {
 		}
 		// A run's system prompt file reaches the agent: natively for Claude and
 		// Kimi, over ACP for Codex and Antigravity.
-		prompt := filepath.Join(work, "sp-"+p+".md")
+		prompt := filepath.Join(work, "sp.md")
 		if err := os.WriteFile(prompt, []byte("The code word is "+word+"sp. When asked for the code word, reply with only that word."), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -188,7 +188,7 @@ func TestLiveDelegate(t *testing.T) {
 	if _, progress := local("delegate", served[0], "easy", livePrompt("aspen")); status() != first || strings.Contains(progress, "up to date") {
 		t.Fatalf("a second delegation replaced the daemon: %q then %q\n%s", first, status(), progress)
 	}
-	if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), ".local", "share", "harness", "serve.sha256"), []byte("stale\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(home, ".local", "share", "harness", "serve.sha256"), []byte("stale\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, progress := local("delegate", served[0], "easy", livePrompt("aspen")); !strings.Contains(progress, "bringing it up to date") || status() == first || !strings.HasPrefix(status(), "daemon\trunning (pid ") {

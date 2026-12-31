@@ -18,7 +18,7 @@ import (
 
 // Only bring across the selected providers' sign-in and model settings. The
 // two copies of each TUI share the same scratch profile, locks and workspace.
-func liveHome(t *testing.T, providers []string, work string) {
+func liveHome(t *testing.T, providers []string, work string) string {
 	t.Helper()
 	source := homeDir()
 	home := t.TempDir()
@@ -140,4 +140,5 @@ func liveHome(t *testing.T, providers []string, work string) {
 		stop := exec.Command(filepath.Join(os.Getenv("HARNESS_LIVE_DIR"), "harness"), "serve", "stop", "--force") //nolint:gosec // the test's own CLI build
 		_ = stop.Run()
 	})
+	return home
 }
