@@ -33,7 +33,10 @@ func ProbeForms(ctx context.Context, res harness.Resolution) ProbeResult {
 	if tool == "" {
 		return finish(Fail, "no native question tool known for provider")
 	}
-	prompt := "Use your native " + tool + " tool now, exactly once. Ask a single form with these two questions: Which fruit? options Peach, Mango, Lime, Plum. Which pet? options Hare, Finch, Cat, Dog. Use exactly the given single-word labels, single choice per question. This is a form test. No other tools or actions. When you receive my answers reply with the word PICKS followed by exactly the two selected labels, fruit then pet. If you must finish before receiving the answer, reply PENDING and wait for my answers."
+	prompt := "Use your native " + tool + " tool now, exactly once. Ask a single form with these two questions: Which fruit? options Peach, Mango, Lime, Plum. Which pet? options Hare, Finch, Cat, Dog. Use exactly the given single-word labels, single choice per question. This is a form test. No other tools or actions. When you receive my answers reply with the word PICKS followed by exactly the two selected labels, fruit then pet."
+	if res.Harness != harness.Codex {
+		prompt += " If you must finish before receiving the answer, reply PENDING and wait for my answers."
+	}
 	var seed [2]byte
 	_, _ = rand.Read(seed[:])
 	fruit := []string{"Peach", "Mango", "Lime", "Plum"}[seed[0]%4]

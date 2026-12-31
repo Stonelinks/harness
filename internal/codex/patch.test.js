@@ -13,6 +13,9 @@ test("only the pinned adapter with unique, intact anchors", () => {
     original + original,
     source,
     original.replace("async answer(", "async other("),
+    original.replace("Steering session requested", "Steering"),
+    original.replace("The turn ended before Codex recorded", "Missing"),
+    original.replace("if (turnStillActive &&", "if ("),
   ])
     expect(() => patch(bad, version)).toThrow();
 });
@@ -22,7 +25,15 @@ function section(start, end) {
   const offset = source.indexOf(start);
   return source.slice(offset, source.indexOf(end, offset));
 }
-const { Forms, agent } = new Function(`
+const { Forms, Agent, logs } = new Function(`
+  const logs = [];
+  const logger = {log: (...args) => logs.push(args)};
+  const randomUUID5 = () => crypto.randomUUID();
+  const RequestError = class extends Error {
+    static requestCancelled() { return new RequestError("cancelled"); }
+  };
+  const toV2Failure = err => err;
+  const errorText = err => err.message;
   const isAirClient = () => false;
   const isRecord2 = x => x && typeof x === "object";
   const toV2CreateElicitationResponse = x => x;
@@ -32,8 +43,14 @@ const { Forms, agent } = new Function(`
   ${section("function clientSupportsFormElicitation(", "function clientSupportsUrlElicitation(")}
   ${section("var USER_INPUT_NOTE_FIELD_SUFFIX", "var CodexElicitationHandler = class")}
   ${section("// src/CodexAsyncQuestions.ts", "// src/subagents/AcpSubagents.ts")}
-  return { Forms: AsyncQuestionElicitations, agent: {
-    ${section("async prompt(params, signal, onTurnStarted", "async promptAfterReservation(")},
+  ${section("var SteeringQueue = class", "// src/ModelCatalog.ts")}
+  ${section("var SteerLanding = class", "// src/JBUtils.ts")}
+  ${section("function codexRunningTurnId(", "function stopReasonForUnownedTurn(")}
+  ${section("function isNonSteerableTurnError(", "function parseExpectedActiveTurnMismatch(")}
+  return { Forms: AsyncQuestionElicitations, logs, Agent: class {
+    ${section("async executeOrQueueSteeringRequest(", "async startNewTurnFromSteering(")}
+    ${section("isNoActiveTurnToSteerError(error62) {", "parseSessionSteerParams(params) {")}
+    ${section("async prompt(params, signal, onTurnStarted", "async promptAfterReservation(")}
     ${section("async cancel(params, stopCodexTurn", "\n};")}
   } };
 `)();
@@ -44,12 +61,13 @@ const accept = {
 };
 const input = { sessionId: "s", prompt: [{ type: "text", text: "ask" }] };
 
-function fixture(formTurns = true) {
+function fixture(formTurns = true, request = input) {
+  const { sessionId } = request;
   const caps = { elicitation: { form: {} }, _meta: { harness: { formTurns } } };
   const turns = [],
     requests = [],
     steers = [];
-  const forms = new Forms("s", caps, {
+  const forms = new Forms(sessionId, caps, {
     createElicitation(request, signal) {
       const answer = Promise.withResolvers();
       requests.push({ request, signal, ...answer });
@@ -60,14 +78,25 @@ function fixture(formTurns = true) {
     },
   });
   let released = false;
-  const runner = {
-    ...agent,
+  const state = { sessionId, currentTurnId: null };
+  const runner = Object.assign(new Agent(), {
     clientCapabilities: caps,
     assertSessionNotReloading() {},
-    getSessionState() {},
+    getSessionState: () => state,
+    sessionIsClosing: () => false,
+    steeringQueues: new Map(),
+    pendingSteerLandings: new Map(),
+    pendingTurnStarts: new Map(),
+    runWithProcessCheck: (fn) => fn(),
+    codexAcpClient: {
+      steerTurn(request) {
+        steers.push(request);
+      },
+      waitForSessionNotifications() {},
+    },
     asyncQuestionsFor: () => forms,
-    sessions: new Map([["s", {}]]),
-    asyncQuestions: new Map([["s", forms]]),
+    sessions: new Map([[sessionId, {}]]),
+    asyncQuestions: new Map([[sessionId, forms]]),
     acquireTurnStartReservation: () => ({
       release() {
         released = true;
@@ -80,7 +109,7 @@ function fixture(formTurns = true) {
     interruptSessionTurn() {},
     async promptAfterReservation(params) {
       turns.push(params);
-      if (params === input)
+      if (params === request)
         forms.ask({
           id: "msg",
           questions: [
@@ -90,9 +119,132 @@ function fixture(formTurns = true) {
         });
       return { stopReason: "end_turn", turn: turns.length };
     },
-  };
+  });
   return { runner, forms, turns, requests, steers, released: () => released };
 }
+
+function openTurn(request = input) {
+  const { sessionId } = request;
+  const f = fixture(true, request);
+  const { runner } = f;
+  const finish = Promise.withResolvers();
+  const prompt = runner.promptAfterReservation;
+  runner.promptAfterReservation = async (params) => {
+    const result = await prompt(params);
+    if (result.turn === 1) {
+      runner.activePrompts.set(sessionId, {
+        inputKind: { kind: "prompt" },
+        requestClientCancel() {},
+      });
+      runner.getSessionState().currentTurnId = "first";
+      await finish.promise;
+      runner.activePrompts.delete(sessionId);
+      runner.getSessionState().currentTurnId = null;
+    }
+    return result;
+  };
+  const done = runner.prompt(request);
+  const landing = () =>
+    runner.pendingSteerLandings.get(f.steers[0].clientUserMessageId);
+  return { ...f, done, finish: finish.resolve, landing };
+}
+
+test("an early accepted answer lands in the open turn without waiting for another question", async () => {
+  const f = openTurn();
+  f.forms.ask({ id: "another", questions: [{ title: "Answer?" }] });
+  f.requests[1].resolve({
+    action: "accept",
+    content: { question_0: "private-choice" },
+  });
+  await Bun.sleep(0);
+  expect(f.steers).toHaveLength(1);
+  expect(f.steers[0].turnId).toBe("first");
+  expect(f.steers[0].prompt[0].text).toContain("private-choice");
+  expect(JSON.stringify(logs)).not.toContain("private-choice");
+  f.landing().inserted();
+  f.requests[0].resolve({ action: "decline" });
+  await Bun.sleep(0);
+  expect(f.released()).toBe(false);
+  f.finish();
+  expect((await f.done).turn).toBe(1);
+  expect(f.turns).toHaveLength(1);
+});
+
+test("a closing turn consumes a landed answer or awaits exactly one confirmed miss", async () => {
+  for (const result of ["landed", "dropped", "no turn", "ambiguous"]) {
+    const f = openTurn();
+    const ack = Promise.withResolvers();
+    f.runner.codexAcpClient.steerTurn = (request) => {
+      f.steers.push(request);
+      return ack.promise;
+    };
+    f.requests[0].resolve(accept);
+    await Bun.sleep(0);
+    expect(f.steers).toHaveLength(1);
+    const final = Promise.withResolvers();
+    const turn = f.runner.promptAfterReservation;
+    f.runner.promptAfterReservation = async (params) => {
+      const response = await turn(params);
+      await final.promise;
+      return response;
+    };
+    if (result === "landed") f.landing().inserted();
+    f.landing().ended(false);
+    f.finish();
+    await Bun.sleep(0);
+    if (result === "landed") {
+      ack.reject(new Error("lost reply"));
+      expect((await f.done).turn).toBe(1);
+      expect(f.turns).toHaveLength(1);
+      continue;
+    }
+    expect(f.released()).toBe(false);
+    expect(f.turns).toHaveLength(1);
+    if (result === "ambiguous") {
+      ack.reject(new Error("private"));
+      await expect(f.done).rejects.toThrow(
+        "Could not deliver the Codex form answer",
+      );
+      expect(f.turns).toHaveLength(1);
+      continue;
+    }
+    if (result === "no turn") ack.reject(new Error("no active turn to steer"));
+    else ack.resolve();
+    await Bun.sleep(0);
+    expect(f.turns[1].prompt).toEqual(f.steers[0].prompt);
+    expect(f.released()).toBe(false);
+    final.resolve();
+    expect((await f.done).turn).toBe(2);
+    expect(f.turns).toHaveLength(2);
+  }
+});
+
+test("cancellation or disconnect drops queued answers without blocking another session", async () => {
+  for (const disconnect of [true, false]) {
+    const f = openTurn();
+    const other = openTurn({ ...input, sessionId: "other" });
+    other.runner.steeringQueues = f.runner.steeringQueues;
+    other.runner.pendingSteerLandings = f.runner.pendingSteerLandings;
+    f.forms.ask({ id: "queued", questions: [{ title: "Again?" }] });
+    f.requests[0].resolve(accept);
+    f.requests[1].resolve(accept);
+    other.requests[0].resolve(accept);
+    await Bun.sleep(0);
+    expect(f.steers).toHaveLength(1);
+    expect(other.steers[0].threadId).toBe("other");
+    if (disconnect) f.forms.dispose();
+    else await f.runner.cancel(input);
+    f.landing().ended(true);
+    f.finish();
+    expect((await f.done).stopReason).toBe("cancelled");
+    other.landing().inserted();
+    other.finish();
+    expect((await other.done).turn).toBe(1);
+    await Bun.sleep(0);
+    expect(f.steers).toHaveLength(1);
+    expect(f.turns).toHaveLength(1);
+  }
+});
 
 test("a late reply starts exactly one awaited text follow-up before releasing", async () => {
   const f = fixture();

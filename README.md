@@ -252,7 +252,7 @@ Use `requestedSchema` as the source of truth. Display the option's `title`, subm
 | Antigravity | `ask_question` | `q1`, `q1_other`. The option ID is a string like `"1"`. Blocks for a reply. |
 | Codex | `request_user_input_async` | `question_0`, `question_0_note` and a “None of the above” choice. The tool call ID may be absent. |
 
-Codex can keep working after asking. For `_meta.codex.delivery` of `async`, the bundled adapter keeps the original `Prompt` open even if the first model turn ends. Each accepted form starts a text-only continuation on the same session and the caller receives its output before `Prompt` returns. Decline and cancel dismiss the form without a new turn. Only the caller's context limits how long the answer can take. Harness rejects async forms from older adapters lacking this delivery support. Use a matching runtime.
+Codex can keep working after asking. For `_meta.codex.delivery` of `async`, the bundled adapter sends an accepted answer into the active turn. If the turn has ended without recording the answer, the adapter sends it once in a text-only continuation on the same session. If delivery is uncertain, the prompt fails without retrying the answer. The original `Prompt` stays open through the final reply. Decline and cancel dismiss the form without a new turn. Only the caller's context limits how long the answer can take. Harness rejects async forms from older adapters lacking this delivery support. Use a matching runtime.
 
 ## Development
 

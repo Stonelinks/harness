@@ -1,15 +1,31 @@
 // Copied into CodexAgent.prompt. Keep its reservation until the last reply.
-async function promptWithForms(params, signal, onTurnStarted, insertion) {
+async function promptWithForms(params, signal, onTurnStarted, insertion, uuid) {
   const { sessionId } = params;
   const forms = this.asyncQuestionsFor(this.getSessionState(sessionId));
   const stopped = Promise.withResolvers();
-  let cancelled = false;
+  const delivery = new globalThis.AbortController();
   forms.stopTurn = () => {
-    cancelled = true;
+    delivery.abort();
     stopped.resolve();
   };
   signal?.addEventListener("abort", forms.stopTurn);
   forms.answers = [];
+  forms.steer = async (text) => {
+    if (delivery.signal.aborted || signal?.aborted) return null;
+    if (!this.activePrompts.has(sessionId)) return text;
+    // Require recorded insertion. Only this reservation may start a follow-up.
+    const { outcome } = await this.executeOrQueueSteeringRequest(
+      {
+        sessionId,
+        prompt: [{ type: "text", text }],
+        _meta: { steering: { idleBehavior: "promptRequired" } },
+        harnessFormAnswer: true,
+      },
+      { messageId: uuid(), signal: delivery.signal },
+    );
+    if (outcome === "injected") return "";
+    return outcome === "promptRequired" ? text : null;
+  };
   try {
     let result = await this.promptAfterReservation(
       params,
@@ -28,7 +44,8 @@ async function promptWithForms(params, signal, onTurnStarted, insertion) {
         throw new Error("Could not deliver the Codex form answer");
       if (!forms.answers.length) return result;
       const text = await Promise.race([forms.answers.shift(), stopped.promise]);
-      if (cancelled || signal?.aborted) return { stopReason: "cancelled" };
+      if (delivery.signal.aborted || signal?.aborted)
+        return { stopReason: "cancelled" };
       if (text === null)
         throw new Error("Could not deliver the Codex form answer");
       // Declining or dismissing a question doesn't start a new turn.
@@ -40,7 +57,8 @@ async function promptWithForms(params, signal, onTurnStarted, insertion) {
     }
   } finally {
     signal?.removeEventListener("abort", forms.stopTurn);
-    forms.stopTurn = forms.answers = undefined;
+    delivery.abort();
+    forms.stopTurn = forms.steer = forms.answers = undefined;
     forms.dispose();
   }
 }
@@ -58,7 +76,7 @@ export function patch(source, version) {
   replace(
     call,
     `const response = this.clientCapabilities?._meta?.harness?.formTurns === true
-        ? await (${promptWithForms.toString()}).call(this, params, signal, onTurnStarted, insertion)
+        ? await (${promptWithForms.toString()}).call(this, params, signal, onTurnStarted, insertion, randomUUID5)
         : await this.promptAfterReservation(params, signal, onTurnStarted, insertion);`,
   );
   const ask =
@@ -67,8 +85,10 @@ export function patch(source, version) {
     ask,
     `if (this.answers) {
       request._meta.codex.harnessFormTurn = true;
+      const steer = this.steer;
       this.answers.push(this.client.createElicitation(request, pending.signal)
-        .then(response => this.answer(message, questions, response, true))
+        .then(response => this.requests.get(message.id) === pending && !pending.signal.aborted
+          ? this.answer(message, questions, response, steer) : null)
         .catch(() => null)
         .finally(() => {
           if (this.requests.get(message.id) === pending) this.requests.delete(message.id);
@@ -79,15 +99,15 @@ export function patch(source, version) {
   );
   replace(
     "async answer(message, questions, response) {",
-    "async answer(message, questions, response, forPrompt) {",
+    "async answer(message, questions, response, steer) {",
   );
   const empty = "if (replies.length === 0) return;";
   replace(
     empty,
-    `if (forPrompt) {
+    `if (steer) {
       if (response.action === "cancel" || response.action === "decline") return "";
-      if (response.action !== "accept" || !replies.length || !this.requests.has(message.id)) return null;
-      return formatAsyncQuestionReply(replies);
+      if (response.action !== "accept" || !replies.length) return null;
+      return steer(formatAsyncQuestionReply(replies));
     }
     ${empty}`,
   );
@@ -109,6 +129,20 @@ export function patch(source, version) {
   replace(
     log,
     `if (!this.asyncQuestions.get(params.sessionId)?.answers) ${log}`,
+  );
+  const steerLog = 'logger.log("Steering session requested", {';
+  replace(steerLog, `if (!params.harnessFormAnswer) ${steerLog}`);
+  // Acknowledged but dropped on close is a confirmed miss. Transport errors aren't.
+  const missed =
+    'throw RequestError.internalError(void 0, "The turn ended before Codex recorded the user message");';
+  replace(
+    missed,
+    `if (params.harnessFormAnswer) return false;
+    ${missed}`,
+  );
+  replace(
+    "if (turnStillActive && !this.isNoActiveTurnToSteerError(error62)",
+    "if ((turnStillActive || params.harnessFormAnswer) && !this.isNoActiveTurnToSteerError(error62)",
   );
   return source;
 }
