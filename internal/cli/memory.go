@@ -113,12 +113,15 @@ func (c Config) RequireMemory(ctx context.Context) error {
 	if ctx.Err() == context.Canceled {
 		return context.Canceled
 	}
+	reason := "the Hindsight memory is unreachable"
 	detail := ""
-	if last != nil {
+	if errors.Is(last, context.DeadlineExceeded) {
+		reason = "the Hindsight bank readiness check timed out"
+	} else if last != nil {
 		detail = ", last=" + last.Error()
 	}
-	return fmt.Errorf("the Hindsight memory is unreachable after %s (attempts=%d%s, %w). Start it or set %s=1 to run without it",
-		time.Since(start).Round(time.Millisecond), attempts, detail, context.DeadlineExceeded, MemoryOptionalEnv)
+	return fmt.Errorf("%s after %s (attempts=%d%s, %w). Check Hindsight or set %s=1 to run without it",
+		reason, time.Since(start).Round(time.Millisecond), attempts, detail, context.DeadlineExceeded, MemoryOptionalEnv)
 }
 
 // probeBank asks for the bank's configuration, which answers in milliseconds
@@ -133,7 +136,7 @@ func (c Config) probeBank(ctx context.Context) error {
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return errors.New("config request failed")
+		return bankFailure(ctx, err, "config request failed")
 	}
 	_ = resp.Body.Close()
 	if resp.StatusCode/100 != 2 {

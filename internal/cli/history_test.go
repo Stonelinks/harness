@@ -754,7 +754,7 @@ func TestRequireMemory(t *testing.T) {
 			if r.Method != http.MethodGet || r.URL.Path != "/marker/config" {
 				t.Fatal("unexpected readiness request")
 			}
-			if calls == 1 && failures == 1 {
+			if failures < 0 || (calls == 1 && failures == 1) {
 				return nil, errors.New("marker")
 			}
 			if calls <= failures {
@@ -793,7 +793,10 @@ func TestRequireMemory(t *testing.T) {
 		check(t.Context(), 1, latency, nil)
 		latency = time.Minute
 		// Each probe gives up after probeWait, so a hung bank is asked again.
-		check(t.Context(), 3, 15*time.Second, context.DeadlineExceeded)
+		slow := check(t.Context(), 3, 15*time.Second, context.DeadlineExceeded)
+		if !strings.Contains(slow, "timed out") || strings.Contains(slow, "unreachable") {
+			t.Fatalf("slow bank: %s", slow)
+		}
 		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 		defer cancel()
 		check(ctx, 1, 50*time.Millisecond, context.DeadlineExceeded)
@@ -818,6 +821,11 @@ func TestRequireMemory(t *testing.T) {
 			if !strings.Contains(msg, part) {
 				t.Fatalf("missing %q in %s", part, msg)
 			}
+		}
+		failures = -1 // The service stays down for all attempts.
+		down := check(t.Context(), 15, 15*time.Second, context.DeadlineExceeded)
+		if !strings.Contains(down, "config request failed") || !strings.Contains(down, "unreachable") {
+			t.Fatalf("service unavailable: %s", down)
 		}
 		for _, name := range []string{recallTurnEnv, MemoryOptionalEnv} {
 			t.Setenv(name, "1")
