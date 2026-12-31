@@ -145,6 +145,8 @@ mkdir -p "$dist/cli"
     ln -s "../../cli/${clis[1]}/bin/codex" "$tree/bin/codex"
     ln -s "../../cli/${clis[2]}/agy" "$tree/bin/agy"
 
+    # Even codex --version creates arg0 links and sweeps stale ones.
+    export HOME="$work" CODEX_HOME="$work"
     "$tree/bin/harness" resolve codex easy >/dev/null
     for tool in claude-agent-acp codex-acp kimi; do "$tree/bin/$tool" --version >/dev/null; done
     ln -s ../cli "$work/cli" # so the links resolve before the tree moves into $dist
