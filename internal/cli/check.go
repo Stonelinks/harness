@@ -21,7 +21,7 @@ import (
 const (
 	Pass       = "PASS"
 	Fail       = "FAIL"
-	Unverified = "UNVERIFIED" // the reply was right, but the model or effort could not be read back
+	Unverified = "UNVERIFIED" // the reply was right, but the model or effort could not be verified
 )
 
 // ProbeResult is the outcome of one Probe.
@@ -49,6 +49,12 @@ func lastLine(s string) string {
 // capture runs a command to completion with no stdin and returns its stdout,
 // exit code and a one-line error.
 func capture(ctx context.Context, c *Cmd) (stdout string, code int, errText string) {
+	stdout, code, errText = captureOutput(ctx, c)
+	return stdout, code, lastLine(errText)
+}
+
+// Model warnings can precede other diagnostics on stderr.
+func captureOutput(ctx context.Context, c *Cmd) (stdout string, code int, errText string) {
 	var out, errOut bytes.Buffer
 	cmd := exec.CommandContext(ctx, c.Argv[0], c.Argv[1:]...) //nolint:gosec // running the caller's command is the point
 	cmd.Env, cmd.Dir, cmd.Stdout, cmd.Stderr = c.Env, c.Dir, &out, &errOut
@@ -57,8 +63,8 @@ func capture(ctx context.Context, c *Cmd) (stdout string, code int, errText stri
 		return "", -1, "timeout"
 	}
 	code, runErr := harness.ExitCode(err)
-	errText = lastLine(errOut.String())
-	if runErr != nil && errText == "" {
+	errText = errOut.String()
+	if runErr != nil && strings.TrimSpace(errText) == "" {
 		errText = runErr.Error()
 	}
 	return out.String(), code, errText
@@ -116,7 +122,10 @@ func Probe(ctx context.Context, res harness.Resolution) ProbeResult {
 		}
 		defer c.Cleanup()
 		c.Dir, run.env = workdir, c.Env
-		run.stdout, code, errText = capture(ctx, c)
+		run.stdout, code, errText = captureOutput(ctx, c)
+		if code != 0 {
+			errText = lastLine(errText)
+		}
 	}
 	obs := observe(run)
 	status, detail := verdict(res, want, obs, code, errText)
@@ -168,6 +177,8 @@ func verdict(res harness.Resolution, want string, obs Observation, code int, err
 		return Fail, fmt.Sprintf("ran on %s", strings.Join(models, ","))
 	case obs.Effort != "" && !effortOK:
 		return Fail, "ran at effort " + obs.Effort
+	case res.Harness == harness.Claude && strings.Contains(errText, "[claude-code:unrecognized_model]"):
+		return Unverified, "Claude Code did not recognize the model. Update Claude Code or choose a supported model."
 	case len(models) == 0, res.Effort != "" && obs.Effort == "", res.Harness == harness.Antigravity && obs.Effort == "":
 		return Unverified, "reply ok; model/effort not observed"
 	}

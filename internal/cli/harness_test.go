@@ -109,6 +109,32 @@ fi
 	}
 }
 
+func TestClaudeProbeModelWarning(t *testing.T) {
+	home := fakeHome(t)
+	t.Setenv("HARNESS_PATH_CLIS", "1")
+	t.Setenv("PATH", home)
+	write(t, filepath.Join(home, "claude"), `#!/bin/sh
+set -eu
+PATH=/usr/bin:/bin
+for prompt do :; done
+nonce=${prompt#*printf %s }
+hash=sha1sum
+if ! command -v sha1sum >/dev/null; then hash=shasum; fi
+reply=$(printf %s "${nonce%% *}" | "$hash" | cut -c1-8)
+printf '%s\n' "$WARNING" "another diagnostic" >&2
+printf '{"result":"%s","modelUsage":{"claude-haiku-5-5":{}}}' "$reply"
+`)
+	res := harness.Resolution{Harness: harness.Claude, Model: "claude-haiku-5-5"}
+	t.Setenv("WARNING", "[claude-code:unrecognized_model] using estimated defaults")
+	if got := Probe(t.Context(), res); got.Status != Unverified || !strings.Contains(got.Detail, "Update Claude Code") {
+		t.Fatalf("model warning: %+v", got)
+	}
+	t.Setenv("WARNING", "")
+	if got := Probe(t.Context(), res); got.Status != Pass {
+		t.Fatalf("clean probe: %+v", got)
+	}
+}
+
 func TestVerdict(t *testing.T) {
 	claude := harness.Resolution{Harness: harness.Claude, Model: "claude-haiku-5-5"}
 	codex := harness.Resolution{Harness: harness.Codex, Model: "gpt", Effort: "high"}
@@ -128,8 +154,10 @@ func TestVerdict(t *testing.T) {
 		{"no hash, failed", claude, Observation{}, 2, "boom", Fail, "boom"},
 		{"no hash, failed silently", claude, Observation{}, 2, "", Fail, "exit 2"},
 		{"wrong model", claude, Observation{Reply: "abc12345", Models: []string{"claude-opus"}}, 0, "", Fail, "ran on claude-opus"},
+		{"wrong model with warning", claude, Observation{Reply: "abc12345", Models: []string{"claude-opus"}}, 0, "[claude-code:unrecognized_model]", Fail, "ran on claude-opus"},
 		{"model not observed", claude, Observation{Reply: "abc12345"}, 0, "", Unverified, ""},
 		{"codex pass", codex, Observation{Reply: "abc12345", Models: []string{"gpt"}, Effort: "high"}, 0, "", Pass, ""},
+		{"codex ignores claude warning", codex, Observation{Reply: "abc12345", Models: []string{"gpt"}, Effort: "high"}, 0, "[claude-code:unrecognized_model]", Pass, ""},
 		{"wrong effort", codex, Observation{Reply: "abc12345", Models: []string{"gpt"}, Effort: "low"}, 0, "", Fail, "effort low"},
 		{"effort not observed", codex, Observation{Reply: "abc12345", Models: []string{"gpt"}}, 0, "", Unverified, ""},
 		{"agy pass", agy, Observation{Reply: "abc12345", Models: []string{"gemini-4-neon"}, Effort: "xhigh"}, 0, "", Pass, ""},
