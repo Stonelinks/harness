@@ -5,6 +5,8 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -17,6 +19,66 @@ import (
 
 	"github.com/Stonelinks/harness"
 )
+
+// Delegations run serially. Clear any code from an earlier call before each probe.
+func checkGuideCall(stage string, run func() string) error {
+	path := filepath.Join(stage, "guide-code")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		return err
+	}
+	reply := run()
+	code, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if len(code) == 0 {
+		return fmt.Errorf("no successful MCP guide call (reply %q)", reply)
+	}
+	if !strings.Contains(strings.ToUpper(reply), string(code)) {
+		return fmt.Errorf("MCP guide called but verification code missing from reply %q", reply)
+	}
+	return nil
+}
+
+func TestLiveGuideEvidence(t *testing.T) {
+	stage := t.TempDir()
+	if err := checkGuideCall(stage, func() string {
+		if err := os.WriteFile(filepath.Join(stage, "guide-code"), []byte("ABC123"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return "ABC123\n"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if checkGuideCall(stage, func() string { return "Verify with a different agent: ABC123" }) == nil {
+		t.Fatal("a heading and stale code passed without a tool call")
+	}
+}
+
+func checkRecallCall(stage, command string, run func(string)) error {
+	query := "indentation-" + rand.Text()[:10]
+	run(query)
+	_, err := os.Stat(filepath.Join(stage, command+"-"+query))
+	return err
+}
+
+func TestLiveRecallEvidence(t *testing.T) {
+	stage := t.TempDir()
+	mark := func(query string) {
+		if err := os.WriteFile(filepath.Join(stage, "delegate-"+query), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := checkRecallCall(stage, "delegate", mark); err != nil {
+		t.Fatal(err)
+	}
+	if checkRecallCall(stage, "delegate", func(string) {}) == nil {
+		t.Fatal("accepted an earlier delegation's recall")
+	}
+	if checkRecallCall(stage, "mcp", mark) == nil {
+		t.Fatal("accepted a delegation as local recall")
+	}
+}
 
 // TestLiveDelegate drives real providers through `harness serve`: from the
 // shell with `harness delegate` and a follow-up in the same conversation, and
@@ -42,6 +104,8 @@ func TestLiveDelegate(t *testing.T) {
 	_ = l.Close()
 	t.Setenv(GRPCAddrEnv, addr)
 	t.Setenv(sessionEnv, "")
+	t.Setenv(recallTurnEnv, "")
+	t.Setenv(MemoryBankEnv, bankURL)
 	logPath := filepath.Join(t.TempDir(), "serve.log")
 	logFile, err := os.Create(logPath) //nolint:gosec // in the test's own directory
 	if err != nil {
@@ -209,23 +273,23 @@ func TestLiveDelegate(t *testing.T) {
 		break
 	}
 
-	// Every agent reaches the recall tool: delegated ones through the daemon,
-	// local ones through their own CLI. The test binary refuses outside
-	// connections, so the tool's own failure text proves the call was made.
-	// An agent may quote the whole error or only its cause.
-	recalled := func(out string) bool {
-		return strings.Contains(out, "recall failed") || strings.Contains(out, "live test history is local")
-	}
-	const recall = `Call the recall tool with the query "indentation". Then reply with only the exact text the tool returned.`
-	if slices.Contains(providers, harness.Antigravity) {
-		// Its CLI takes servers for one run only over ACP, so the tool is saved
-		// in its configuration, where a delegated run's own server joins it.
-		run("mcp", "install")
+	// Delegated calls reach the caller through the daemon. Local ones go straight
+	// from the MCP server to the test transport. Providers can paraphrase errors.
+	recall := func(args ...string) {
+		t.Helper()
+		command := "mcp"
+		if args[0] == "delegate" {
+			command = "delegate"
+		}
+		if err := checkRecallCall(stage, command, func(query string) {
+			prompt := `Call the harness MCP recall tool with the exact query "` + query + `". Then reply with only "done", even on error.`
+			run(append(args, "easy", prompt)...)
+		}); err != nil {
+			t.Fatalf("%s: recall missing on %s route: %v", strings.Join(args, " "), command, err)
+		}
 	}
 	for _, p := range served {
-		if out := run("delegate", p, "easy", recall); !recalled(out) {
-			t.Fatalf("%s delegated: recall tool not reached: %q", p, out)
-		}
+		recall("delegate", p)
 	}
 	// The guide reaches each agent twice over: as the skill the runs above
 	// installed where its CLI loads skills, and from the guide tool.
@@ -236,16 +300,18 @@ func TestLiveDelegate(t *testing.T) {
 	if out := run("check", "--tools", "--manifest", manifest, "--tier", "easy", "--harness", strings.Join(providers, ",")); strings.Count(out, "skills-missing") != len(providers) {
 		t.Fatalf("skill check covered the wrong providers:\n%s", out)
 	}
-	const guide = `Call the guide tool. Then reply with only the heading of its section about verifying.`
+	const guide = `Call the harness MCP guide tool once now. Only its live response contains a verification code on the first line. Reply with only that code.`
 	for _, p := range served {
-		if out := run("delegate", p, "easy", guide); !strings.Contains(strings.ToLower(out), "different agent") {
-			t.Fatalf("%s delegated: guide tool not reached: %q", p, out)
+		if err := checkGuideCall(stage, func() string { return run("delegate", p, "easy", guide) }); err != nil {
+			t.Fatalf("%s delegated: %v", p, err)
 		}
 	}
+	if slices.Contains(providers, harness.Antigravity) {
+		// Only native runs need the saved server. Don't offer it beside the delegated one.
+		run("mcp", "install")
+	}
 	for _, p := range providers {
-		if out := run(p, "easy", recall); !recalled(out) {
-			t.Fatalf("%s local: recall tool not reached: %q", p, out)
-		}
+		recall(p)
 	}
 
 	// A provider that takes per-run MCP servers hands the same kind of task on.

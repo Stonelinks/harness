@@ -438,6 +438,9 @@ func mcpTools(delegates bool) []map[string]any {
 	})
 }
 
+// The live test observes guide calls separately from skill installation.
+var toolGuide = guide
+
 func mcpCall(ctx context.Context, method string, params json.RawMessage, yolo, delegates bool) (result any, rpcErr string) {
 	switch method {
 	case "initialize":
@@ -473,7 +476,7 @@ func mcpCall(ctx context.Context, method string, params json.RawMessage, yolo, d
 			return nil, "unknown tool"
 		}
 		if p.Name == "guide" {
-			text, err := guide()
+			text, err := toolGuide()
 			if err != nil {
 				text = fmt.Sprintf("guide unavailable: %v", err)
 			}
