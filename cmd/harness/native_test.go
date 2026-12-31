@@ -347,7 +347,7 @@ esac
 	var e *exit
 	f := execFlags{on: "box", rest: []string{"claude", "exit23"}}
 	err := nativeSSH(f, nil, false, &out, &out)
-	if !errors.As(err, &e) || e.code != 23 || strings.Contains(out.String(), "timed out") {
+	if !errors.As(err, &e) || e.code != 23 || strings.Contains(out.String(), "timed out") || strings.Contains(out.String(), "harness: session ") {
 		t.Fatalf("regular exit: %v %s", err, out.String())
 	}
 	out.Reset()
@@ -355,7 +355,7 @@ esac
 	start := time.Now()
 	err = nativeSSH(f, nil, false, &out, &out)
 	if !errors.As(err, &e) || e.code != 124 || time.Since(start) > 7*time.Second ||
-		!strings.Contains(out.String(), "reconnecting") || !strings.Contains(out.String(), "timed out after 3s") {
+		strings.Contains(out.String(), "harness: session ") || !strings.Contains(out.String(), "reconnecting") || !strings.Contains(out.String(), "timed out after 3s") {
 		t.Fatalf("timeout: %v %s", err, out.String())
 	}
 }
@@ -399,7 +399,7 @@ func checkOneShot(t *testing.T, limit time.Duration, want int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = finish(1, nil) }()
+	defer func() { _, _ = finish(1, nil) }()
 	t.Setenv("TEST_ID", id)
 	t.Setenv("TEST_PATH", strings.TrimPrefix(flags[len(flags)-1], remote+":"))
 	pidFile := filepath.Join(home, "provider.pid")

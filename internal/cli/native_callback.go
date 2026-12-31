@@ -22,6 +22,8 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/proto"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 // IsNative distinguishes native launches from ACP turns, including built-in providers.
@@ -45,8 +47,8 @@ type nativeReceiver struct {
 }
 
 // NativeCallback owns one invocation's history and memory on the SSH caller.
-// Call finish even when provisioning or starting ssh fails.
-func NativeCallback(ctx context.Context, host string, saved *pb.Session, yolo bool) (id string, path string, flags []string, finish func(int, error) error, err error) {
+// Call finish even when provisioning or starting ssh fails. It returns the ID only if the callback recorded the invocation.
+func NativeCallback(ctx context.Context, host string, saved *pb.Session, yolo bool) (id string, path string, flags []string, finish func(int, error) (string, error), err error) {
 	if err := sshremote.Validate(host); err != nil {
 		return "", "", nil, nil, err
 	}
@@ -86,7 +88,7 @@ func NativeCallback(ctx context.Context, host string, saved *pb.Session, yolo bo
 		return "", "", nil, nil, err
 	}
 	uploads := config.backgroundUploads(db)
-	return r.Id, path, flags, func(code int, runErr error) error {
+	return r.Id, path, flags, func(code int, runErr error) (string, error) {
 		stop()
 		r.mu.Lock()
 		defer r.mu.Unlock()
@@ -94,10 +96,12 @@ func NativeCallback(ctx context.Context, host string, saved *pb.Session, yolo bo
 		defer uploads()
 		if r.invocation != 0 {
 			r.finishNative(db, code, runErr)
-		} else if runErr == nil && code == 0 {
-			return errors.New("remote helper did not open its session")
+			return r.Id, runErr
 		}
-		return runErr
+		if runErr == nil && code == 0 {
+			return "", errors.New("remote helper did not open its session")
+		}
+		return "", runErr
 	}, nil
 }
 
@@ -120,12 +124,6 @@ func (r *nativeReceiver) Open(ctx context.Context, req *pb.NativeStart) (*pb.Nat
 			s.Native == "" || (r.Native != "" && r.Native != s.Native) {
 			return nil, errors.New("native session changed on resume")
 		}
-		if r.Native == "" {
-			if err := store.New(r.db).SetSessionNativeID(ctx, s); err != nil {
-				return nil, err
-			}
-			r.Native = s.Native
-		}
 	} else {
 		if s.Native != "" && (s.Provider != harness.Claude || s.Native != r.Id) {
 			return nil, errors.New("unexpected initial provider ID")
@@ -139,11 +137,34 @@ func (r *nativeReceiver) Open(ctx context.Context, req *pb.NativeStart) (*pb.Nat
 		}
 		r.Session = s
 	}
-	r.Updated = time.Now().UnixMilli()
-	invocation, err := startInvocation(r.db, r.Session, r.nativeKind(req.Tui), r.resumed)
+	if !r.deadline.IsZero() {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, r.deadline)
+		defer cancel()
+	}
+	// Retry only BEGIN IMMEDIATE. Two five-second busy waits fit the 15s Open RPC.
+	tx, err := r.db.BeginTx(ctx, nil)
+	if busy, ok := errors.AsType[*sqlite.Error](err); ok && busy.Code()&0xff == sqlite3.SQLITE_BUSY {
+		tx, err = r.db.BeginTx(ctx, nil)
+	}
 	if err != nil {
 		return nil, err
 	}
+	defer func() { _ = tx.Rollback() }()
+	if r.resumed && r.Native == "" {
+		if err := store.New(tx).SetSessionNativeID(ctx, s); err != nil {
+			return nil, err
+		}
+	}
+	r.Updated = time.Now().UnixMilli()
+	invocation, err := insertInvocation(ctx, tx, r.Session, r.nativeKind(req.Tui), r.resumed)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	r.Native = s.Native
 	r.invocation = invocation
 	if !req.Tui && !r.deadline.IsZero() {
 		ns := max(0, time.Until(r.deadline).Nanoseconds())

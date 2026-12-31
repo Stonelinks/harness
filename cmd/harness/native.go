@@ -107,14 +107,14 @@ func nativeSSH(f execFlags, saved *pb.Session, tui bool, stdout, stderr io.Write
 	cmd, err := target.NativeCommand(ctx, helperArgs, sshFlags)
 	code := 1
 	if err == nil {
-		saySession(stderr, id)
 		code, err = runSSH(ctx, cmd, tui, os.Stdin, stdout, stderr)
 	}
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		code, err = 124, nil
-		sayf(stderr, "harness: session %s timed out after %s\n", id, timeout)
+		sayf(stderr, "harness: timed out after %s\n", timeout)
 	}
-	err = finish(code, err)
+	recorded, err := finish(code, err)
+	saySession(stderr, recorded)
 	if err != nil {
 		return err
 	}

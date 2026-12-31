@@ -235,17 +235,21 @@ func startInvocation(db *sql.DB, session *pb.Session, kind string, resumed bool)
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	id, err := insertInvocation(ctx, tx, session, kind, resumed)
+	if err != nil {
+		return 0, err
+	}
+	return id, tx.Commit()
+}
+
+func insertInvocation(ctx context.Context, tx *sql.Tx, session *pb.Session, kind string, resumed bool) (int64, error) {
 	q := store.New(tx)
 	if !resumed {
 		if err := q.CreateSession(ctx, session); err != nil {
 			return 0, err
 		}
 	}
-	id, err := q.StartInvocation(ctx, &pb.Invocation{Session: session.Id, Kind: kind, StartedAt: session.Updated})
-	if err != nil {
-		return 0, err
-	}
-	return id, tx.Commit()
+	return q.StartInvocation(ctx, &pb.Invocation{Session: session.Id, Kind: kind, StartedAt: session.Updated})
 }
 
 func finishInvocation(db *sql.DB, id int64, outcome string, code *int64) {

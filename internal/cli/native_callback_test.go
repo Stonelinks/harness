@@ -32,7 +32,80 @@ func nativeForwardContext(ctx context.Context, t *testing.T, saved *pb.Session, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	return id, strings.TrimPrefix(flags[len(flags)-1], path+":"), finish
+	return id, strings.TrimPrefix(flags[len(flags)-1], path+":"), func(code int, runErr error) error {
+		recorded, err := finish(code, runErr)
+		if recorded != id {
+			t.Errorf("recorded ID %q, want %q", recorded, id)
+		}
+		return err
+	}
+}
+
+func TestNativeCallbackWriterLock(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		timeout time.Duration
+	}{
+		{"transient", 15 * time.Second},
+		{"deadline", time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("PATH", home)
+			t.Setenv("HARNESS_PATH_CLIS", "1")
+			t.Setenv(MemoryBankEnv, "off")
+			t.Setenv(HistoryEnv, "")
+			write(t, filepath.Join(home, "codex"), "#!/bin/sh\necho \"$HARNESS_SESSION_ID\" >> \"$HOME/runs\"\nexit 23\n")
+			cmd, err := Command(harness.Resolution{Harness: harness.Codex, Model: "m"}, harness.Options{Dir: home, Prompt: "hello"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			db := testHistoryDB(t)
+			ctx, cancel := context.WithTimeout(t.Context(), tc.timeout)
+			defer cancel()
+			id, path, flags, finish, err := NativeCallback(ctx, "box", nil, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lock, err := db.BeginTx(t.Context(), nil)
+			if err != nil {
+				_, _ = finish(1, err)
+				t.Fatal(err)
+			}
+			defer func() { _ = lock.Rollback() }()
+			runs := filepath.Join(home, "runs")
+			socket := strings.TrimPrefix(flags[len(flags)-1], path+":")
+			if tc.name == "deadline" {
+				start := time.Now()
+				code, err := RunNativeCallback(cmd, false, id, socket)
+				recorded, err := finish(code, err)
+				if err == nil || !strings.Contains(err.Error(), "open native callback") || code == 0 || recorded != "" || time.Since(start) >= 4*time.Second {
+					t.Fatalf("locked callback: %d, ID %q, %v", code, recorded, err)
+				}
+				if _, err := os.Stat(runs); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("unexpected launch: %v", err)
+				}
+				var count int
+				if err := db.QueryRow("SELECT count(*) FROM sessions").Scan(&count); err != nil || count != 0 {
+					t.Fatalf("sessions: %d, %v", count, err)
+				}
+				return
+			}
+			// Outlast the first five-second SQLite busy timeout.
+			release := time.AfterFunc(6*time.Second, func() { _ = lock.Rollback() })
+			defer release.Stop()
+			code, err := RunNativeCallback(cmd, false, id, socket)
+			recorded, err := finish(code, err)
+			if err != nil || code != 23 || recorded != id || string(read(t, runs)) != id+"\n" {
+				t.Fatalf("provider exit: %d, ID %q, %v", code, recorded, err)
+			}
+			rows, err := History("box")
+			if err != nil || len(rows) != 1 || rows[0].ID != id || len(sessionDetail(t, id).Invocations) != 1 {
+				t.Fatalf("history: %+v, %v", rows, err)
+			}
+		})
+	}
 }
 
 func TestNativeAgyDenial(t *testing.T) {
