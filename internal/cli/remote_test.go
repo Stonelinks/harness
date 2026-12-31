@@ -2,6 +2,7 @@ package cli
 
 import (
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -48,6 +49,49 @@ func TestParseRemoteStatus(t *testing.T) {
 func TestRemoteRejectsFlag(t *testing.T) {
 	if _, _, _, err := (Remote{Dest: "-oProxyCommand=x"}).Daemon(t.Context()); err == nil {
 		t.Error("an ssh flag was accepted as a destination")
+	}
+}
+
+func TestDaemonReadiness(t *testing.T) {
+	// Keep the Unix socket path short, including on macOS.
+	t.Chdir(t.TempDir())
+	l, err := net.Listen("unix", "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	write(t, "harness.sha256", "build")
+	write(t, "harness", "#!/bin/sh\necho secret >&2\nexit 23\n")
+	run := func(setup, want string) {
+		t.Helper()
+		const prelude = `R=.; S=serve.sock; A=unix:$S; B=./harness; ps() { echo "harness serve"; }; `
+		cmd := exec.CommandContext(t.Context(), "sh", "-c", prelude+setup+"; "+sshremote.Locked(daemonEnsure)) //nolint:gosec // private shell fixtures
+		cmd.Env = []string{"PATH=/usr/bin:/bin", "status=secret"}
+		out, err := cmd.CombinedOutput()
+		if (err != nil) != (want != "") || !strings.Contains(string(out), want) || strings.Contains(string(out), "secret") {
+			t.Fatalf("readiness: %v, %q, want %q", err, out, want)
+		}
+	}
+	// The previous launcher timed out after publishing the PID but before bind.
+	run(`echo $$ >serve.pid; sleep() { mv fixture "$S"; }`, "")
+	if _, err := os.Stat("serve.sock"); err != nil {
+		t.Fatalf("forwarded before bind: %v", err)
+	}
+	run(`echo $$ >serve.pid; sleep() { exit 1; }`, "") // log rotated
+	run(`rm serve.pid; echo previous >serve.log`, "launch exited (status 23, socket=present, log=nonempty)")
+	if string(read(t, "serve.log")) != "previous\n" {
+		t.Fatal("overwrote the live daemon's log")
+	}
+	// An interrupted launch still needs its marker, even with a leftover socket.
+	run(`echo $$ >serve.pid; sleep() { echo "harness: serving fixture" >serve.starting; }`, "")
+	if string(read(t, "serve.log")) != "harness: serving fixture\n" {
+		t.Fatal("accepted a stale socket before confirmation")
+	}
+	run(`echo $$ >serve.pid; mv "$S" fixture; : >serve.log; sleep() { :; }`, "reuse timed out (socket=absent, log=empty)")
+	run(`rm serve.pid; echo keep >"$S"`, "expected a Unix socket")
+	run(`ln -s "$S" serve.starting`, "invalid startup log")
+	if string(read(t, "serve.sock")) != "keep\n" {
+		t.Fatal("modified an unrelated file")
 	}
 }
 

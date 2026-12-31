@@ -34,7 +34,7 @@ payloads="$(cd -P "$(dirname "$binary")/.." && pwd)/remote"
 cd "$(dirname "$0")/.."
 tmp="$(mktemp -d)"
 name="harness-check-remote-$$"
-trap 'tmux -S "$tmp/tmux.sock" kill-server 2>/dev/null || true; docker rm -f "$name" >/dev/null 2>&1; rm -rf "$tmp"' EXIT
+trap 'tmux -S "$tmp/tmux.sock" kill-server 2>/dev/null || true; docker rm -f "$name" >/dev/null 2>&1; wait; rm -rf "$tmp"' EXIT
 ssh-keygen -q -t ed25519 -N '' -f "$tmp/key"
 docker build -q -t harness-check-remote internal/cli/testdata/remote
 docker run -d --name "$name" -p 127.0.0.1::22 -v "$tmp/key.pub:/keys/authorized_keys:ro" harness-check-remote >/dev/null
@@ -174,38 +174,57 @@ WRAPPER
 remote_env='R="$HOME/.harness"; BDIR="$(dirname "$(ls "$R"/builds/*/bin/bun-run | head -1)")"; export HOME="$R/home" PATH="$R/bin:$BDIR:$PATH" HARNESS_MEMORY_OPTIONAL=1; cd "$HOME";'
 # shellcheck disable=SC2016 # expanded on the remote
 remote_ssh "$remote_env"'sha256sum "$R/bin/harness" | cut -d" " -f1 >"$R/harness.sha256"; cp "$R/harness.sha256" "$R/serve.sha256"; nohup harness serve --listen 127.0.0.1:4233 >"$R/serve.log" 2>&1 </dev/null & echo $! >"$R/serve.pid"'
+upgrade_diagnostics() {
+    local turn
+    for turn in legacy first second; do
+        [[ -f $tmp/$turn.log ]] || continue
+        grep -Eo 'the daemon did not start: (launch|reuse) (exited|timed out) \((status [0-9]+, )?socket=(absent|present), log=(empty|nonempty)\)|expected a Unix socket|invalid startup log|readiness handshake failed|error reading server preface: EOF|connection refused' "$tmp/$turn.log" |
+            sed "s/^/$old_transport upgrade, $turn: /" >&2 || true
+    done
+}
 until_remote() {
     for _ in $(seq 180); do
         if remote_ssh "$1"; then return; fi
         sleep 0.5
     done
-    cat "$tmp"/{legacy,first,second}.log >&2 2>/dev/null || true
+    echo "Timed out waiting for ${2:-remote condition}" >&2
+    if [[ $# -gt 1 ]]; then upgrade_diagnostics; fi
     return 1
 }
 # shellcheck disable=SC2016 # expanded on the remote
-until_remote 'grep -q serving "$HOME/.harness/serve.log"'
+until_remote 'grep -q serving "$HOME/.harness/serve.log"' "$old_transport legacy startup"
 # shellcheck disable=SC2016
 legacy_pid="$(remote_ssh 'cat "$HOME/.harness/serve.pid"')"
 remote_ssh "$remote_env $transport harness delegate antigravity easy legacy" >"$tmp/turn-legacy" 2>"$tmp/legacy.log" &
 old_turn=$!
 # shellcheck disable=SC2016 # expanded on the remote
-until_remote 'grep -qx legacy "$HOME/.harness/home/executions" 2>/dev/null'
+until_remote 'grep -qx legacy "$HOME/.harness/home/executions" 2>/dev/null' "$old_transport legacy turn"
 harness delegate --title "Remote delegation" --on "$dest" antigravity easy first >"$tmp/turn-first" 2>"$tmp/first.log" &
 first_turn=$!
 harness delegate --on "$dest" antigravity easy second >"$tmp/turn-second" 2>"$tmp/second.log" &
 second_turn=$!
 # shellcheck disable=SC2016 # expanded on the remote
-until_remote 'grep -q draining "$HOME/.harness/serve.log"'
+until_remote 'grep -q draining "$HOME/.harness/serve.log"' "$old_transport legacy drain"
 # shellcheck disable=SC2016
 test "$(remote_ssh 'cat "$HOME/.harness/serve.pid"')" = "$legacy_pid"
 # shellcheck disable=SC2016 # expanded on the remote
 remote_ssh 'touch "$HOME/.harness/home/release"'
-for job in "$old_turn" "$first_turn" "$second_turn"; do
-    wait "$job" || {
-        cat "$tmp"/{legacy,first,second}.log >&2; exit 1
-    }
-done
-for turn in legacy first second; do grep -qx "$turn" "$tmp/turn-$turn"; done
+check_upgrade_turn() {
+    local status=0
+    wait "$2" || status=$?
+    if ((status)) || ! grep -qx "$1" "$tmp/turn-$1"; then
+        echo "$old_transport upgrade, $1 turn failed (status $status)" >&2
+        failed=1
+    fi
+}
+failed=0
+check_upgrade_turn legacy "$old_turn"
+check_upgrade_turn first "$first_turn"
+check_upgrade_turn second "$second_turn"
+if ((failed)); then
+    upgrade_diagnostics
+    exit 1
+fi
 # shellcheck disable=SC2016 # expanded on the remote
 test "$(remote_ssh 'sort "$HOME/.harness/home/executions"')" = "$(printf '%s\n' first legacy second)"
 # Legacy daemon is drained and gone; new per-client Unix-socket daemon is running.

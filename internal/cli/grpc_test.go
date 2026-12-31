@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -643,7 +644,27 @@ func TestLocalDaemonAddress(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	write(t, path, "left by a daemon that died")
+	stale, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale.SetUnlinkOnClose(false)
+	if err := stale.Close(); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(home, "link")
+	if err := os.Symlink(path, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeStaleSocket(link); err == nil {
+		t.Fatal("accepted a symlink to a stale socket")
+	}
+	if target, err := os.Readlink(link); err != nil || target != path {
+		t.Fatalf("changed socket link: %q, %v", target, err)
+	}
+	if _, err := os.Lstat(path); err != nil {
+		t.Fatalf("removed socket through symlink: %v", err)
+	}
 	d := testDaemonOn(t, addr)
 	if d.addr != addr {
 		t.Fatalf("daemon address %s, want %s", d.addr, addr)
@@ -654,7 +675,10 @@ func TestLocalDaemonAddress(t *testing.T) {
 	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("socket is not private to its user: %v, %v", info, err)
 	}
-	// With no address in the environment, commands reach that daemon.
+	// No PID file exists. A second launch must leave this daemon reachable.
+	if err := removeStaleSocket(path); !errors.Is(err, syscall.EADDRINUSE) {
+		t.Fatalf("live socket: %v", err)
+	}
 	t.Setenv(GRPCAddrEnv, "")
 	_, reply, err := Delegate(t.Context(), "", "", harness.Resolution{Harness: "fake", Model: "m1"}, t.TempDir(), "go", true, false, "", nil)
 	if err != nil || !strings.HasPrefix(reply.Text, "model=m1") {

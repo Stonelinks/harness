@@ -75,15 +75,46 @@ func ListenAndServe(ctx context.Context, drain <-chan struct{}, listen string, r
 	return serve(ctx, drain, listen, harness.Local{}, reg.IDs(), ids, func(addr string) { ready(addr, ids) })
 }
 
+// Under the deployment lock, a missing PID alone cannot prove the socket is stale.
+func removeStaleSocket(path string) error {
+	before, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if before.Mode()&os.ModeSocket == 0 {
+		return errors.New("expected a Unix socket")
+	}
+	conn, err := net.DialTimeout("unix", path, time.Second)
+	if err == nil {
+		_ = conn.Close()
+		return syscall.EADDRINUSE
+	}
+	if !errors.Is(err, syscall.ECONNREFUSED) {
+		return err
+	}
+	after, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(before, after) {
+		return errors.New("daemon socket changed during readiness check")
+	}
+	return os.Remove(path)
+}
+
 func serve(ctx context.Context, drain <-chan struct{}, listen string, local harness.Local, known, offered []string, ready func(string)) error {
 	network, at := "tcp", listen
 	if path, ok := strings.CutPrefix(listen, "unix:"); ok {
-		// The caller holds the daemon lock, so a socket left here is a dead daemon's.
 		network, at = "unix", path
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			return err
 		}
-		_ = os.Remove(path)
+		if err := removeStaleSocket(path); err != nil {
+			return err
+		}
 	}
 	l, err := net.Listen(network, at)
 	if err != nil {

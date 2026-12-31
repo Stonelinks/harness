@@ -259,14 +259,58 @@ func (r Remote) sayf(format string, args ...any) {
 // on a private Unix socket. Nothing registers it with the system: it is
 // started on demand and a reboot ends it. The prelude sets $R to its state
 // directory, $A to its address and $B to the harness it runs.
-const daemonEnsure = sshremote.DaemonPID + `if [ -z "$pid" ]; then ` +
-	`H=$(cat "$R/harness.sha256" 2>/dev/null || true); ` +
-	`if [ -n "$H" ] && [ -n "${BASE:-}" ] && [ -x "$BASE/builds/$H/bin/harness" ]; then B="$BASE/builds/$H/bin/harness"; export PATH="$BASE/builds/$H/bin:$PATH"; fi; ` +
-	`cp "$R/harness.sha256" "$R/serve.sha256" && : >"$R/serve.log" && ` +
-	`{ nohup "$B" serve --detach --listen "$A" >>"$R/serve.log" 2>&1 </dev/null 9>&- & echo $! >"$R/serve.pid"; }; i=0; ` +
-	`until grep -q serving "$R/serve.log"; do i=$((i+1)); ` +
-	`if [ "$i" -gt 100 ] || ! kill -0 "$(cat "$R/serve.pid")" 2>/dev/null; then echo "the daemon did not start:" >&2; cat "$R/serve.log" >&2; exit 1; fi; ` +
-	`sleep 0.1; done; fi; `
+// A previous launcher can leave a live PID before the socket is bound.
+// Keep its startup log separate until serving, even across interrupted launches.
+const daemonEnsure = sshremote.DaemonPID + `
+phase=reuse
+pending="$R/serve.starting"
+if [ -L "$pending" ] || { [ -e "$pending" ] && [ ! -f "$pending" ]; }; then
+    echo "the daemon did not start: invalid startup log" >&2
+    exit 1
+fi
+if [ -L "$S" ] || { [ -e "$S" ] && [ ! -S "$S" ]; }; then
+    echo "the daemon did not start: expected a Unix socket" >&2
+    exit 1
+fi
+if [ -z "$pid" ]; then
+    phase=launch
+    H=$(cat "$R/harness.sha256" 2>/dev/null || true)
+    if [ -n "$H" ] && [ -n "${BASE:-}" ] && [ -x "$BASE/builds/$H/bin/harness" ]; then
+        B="$BASE/builds/$H/bin/harness"
+        export PATH="$BASE/builds/$H/bin:$PATH"
+    fi
+    cp "$R/harness.sha256" "$R/serve.sha256" && : >"$pending" || exit 1
+    nohup "$B" serve --detach --listen "$A" >>"$pending" 2>&1 </dev/null 9>&- &
+    pid=$!
+    echo "$pid" >"$R/serve.pid" || exit 1
+fi
+i=0
+status=
+while :; do
+    socket=absent
+    if [ -S "$S" ] && [ ! -L "$S" ]; then socket=present; fi
+    if ! kill -0 "$pid" 2>/dev/null; then
+        reason=exited
+        if [ "$phase" = launch ]; then wait "$pid"; status="status $?, "; fi
+    elif [ "$socket" = present ] && [ ! -e "$pending" ] && [ "$phase" = reuse ]; then
+        break
+    elif [ "$socket" = present ] && grep -q '^harness: serving ' "$pending" 2>/dev/null; then
+        mv "$pending" "$R/serve.log" || exit 1
+        break
+    elif [ "$i" -ge 100 ]; then
+        reason="timed out"
+    else
+        i=$((i+1))
+        sleep 0.1
+        continue
+    fi
+    log=empty
+    if [ -e "$pending" ]; then logfile=$pending; else logfile="$R/serve.log"; fi
+    [ ! -s "$logfile" ] || log=nonempty
+    echo "the daemon did not start: $phase $reason (${status}socket=$socket, log=$log)" >&2
+    exit 1
+done
+`
 
 // Stop ends the caller's daemon: after its running delegations finish, or at
 // once with Force. On a pre-migration remote that has not activated this
