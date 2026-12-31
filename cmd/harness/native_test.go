@@ -260,6 +260,8 @@ func TestLocalNativeTimeout(t *testing.T) {
 	const stub = `#!/bin/sh
 case " $* " in
   *" --dangerously-skip-permissions "*) [ "$HARNESS_FAKE_UNGUARDED" = 1 ] || exit 90 ;;
+esac
+case " $* " in
   *" exit124 "*) exit 124 ;;
   *" ok "*) exit 0 ;;
 esac
