@@ -36,14 +36,23 @@ const usage = `harness - one command for every agent CLI, at one tier ladder (ea
   harness tiers [--refresh]                      table of every harness x tier, with the registry revision;
                                                  --refresh fetches the published registry through gh api
   harness resolve <harness> <tier|model>         model + effort + the local command line it maps to
-  harness [run] [--on <ssh-destination>] [--dir <path>] [--safe] [--tui] [--chrome] [--system-prompt-file <path>] [--title <text>] [harness] [tier|model] ["prompt"] [-- provider args]
+  harness [run] [--on <ssh-destination>] [--dir <path>] [--safe [--workspace-write [--read-only-dir <relative-path>]...]] [--tui] [--chrome] [--system-prompt-file <path>] [--title <text>] [harness] [tier|model] ["prompt"] [-- provider args]
                                                  run the native CLI locally or over SSH with the flags saved by remote setup.
                                                  Relative directories start at the current directory locally or the remote home.
                                                  harness: default a random installed one; tier: default hard;
                                                  a prompt needs run or a harness, tier or model before it;
                                                  no prompt (or --tui) opens the CLI's own TUI, a prompt runs it one-shot;
-                                                 yolo by default: every permission prompt and sandbox skipped (each CLI's
-                                                 own bypass flag); --safe keeps them (--yolo still accepted, a no-op).
+                                                 default runs bypass provider permission checks.
+                                                 One-shot --safe keeps provider checks and a read-only checkout.
+                                                 Only a private temporary directory is writable.
+                                                 For authorized native edits, harness run --safe --workspace-write
+                                                 adds the current directory or --dir for this turn. Verify the diff.
+                                                 On Linux, repeat --read-only-dir for each existing subtree to protect
+                                                 inside that checkout, including on a follow-up that requests writes.
+                                                 Name codex explicitly for safe text-only prompts. Its local tools cannot
+                                                 run in the file sandbox. Safe random picks exclude codex.
+                                                 Unsupported modes fail before the provider runs. Interactive --safe
+                                                 uses the provider's own checks and needs a terminal.
                                                  --chrome opts one local Claude invocation into Chrome; other providers and
                                                  remote runs or continuations reject it
                                                  --system-prompt-file appends a file's text to the agent's system prompt for
@@ -52,9 +61,10 @@ const usage = `harness - one command for every agent CLI, at one tier ladder (ea
                                                  Each run names its session on stderr
                                                  --title labels the new session in harness history; without it the title is
                                                  the provider's own, or drawn from the prompt. Continuations keep theirs
-  harness [run] --continue <session> [--safe] [--chrome] [--system-prompt-file <path>] ["prompt"]
+  harness [run] --continue <session> [--safe [--workspace-write [--read-only-dir <relative-path>]...]] [--chrome] [--system-prompt-file <path>] ["prompt"]
                                                  continue with the saved machine, provider, model, directory and permissions.
-                                                 --safe can reduce permissions. Omit the prompt to reopen a native TUI.
+                                                 Repeat --safe --workspace-write when an isolated native follow-up needs edits.
+                                                 Use a prompt for isolated sessions. Other native sessions can reopen a TUI.
                                                  Remote delegations continue over ACP and require a prompt.
   harness serve status                           the daemon delegations run through on this machine. Runs, resumes and
                                                  delegations start it, and replace one from another build once the turns
@@ -64,15 +74,15 @@ const usage = `harness - one command for every agent CLI, at one tier ladder (ea
                                                  serve in the foreground instead, on 127.0.0.1:4222 by default; commands
                                                  use it only when $HARNESS_GRPC_ADDR names it
   harness delegate [--on <ssh-destination>] [--dir <path>] [--safe] [--chrome] [--system-prompt-file <path>] [--title <text>] <harness> [tier|model] "prompt" [-- ssh flags]
-                                                 run the prompt on another harness through this machine's daemon and print
-                                                 its reply. Every run gets the MCP server "harness mcp": a delegate tool,
-                                                 and a recall tool that searches the Hindsight memory all harnesses save to. A delegated
-                                                 agent recalls from the memory of the machine that delegated. --on runs it on a
+                                                 --safe accepts new local read-only tasks. For remote safe work use run --safe --on.
+                                                 A default delegation uses this machine's daemon to run a task and print
+                                                 its reply. Default runs support nested delegation and, where configured,
+                                                 recall from the memory of the calling machine. --on runs the agent on a
                                                  machine set up with "harness remote setup", in --dir there (default its
                                                  home), starting that machine's daemon if it is not running
-  harness delegate --continue <session> [--safe] [--chrome] [--system-prompt-file <path>] "prompt"
+  harness delegate --continue <session> [--chrome] [--system-prompt-file <path>] "prompt"
                                                  send another prompt to a delegated conversation, on the machine it ran on.
-                                                 The delegate tool takes the same session
+                                                 The delegate tool takes the same session. Safe delegations cannot continue.
   harness skill                                  print the guide to using harness well: when to delegate, verify and
                                                  continue, with these commands, the tier table and the tools. Each run
                                                  keeps it installed as the "harness" skill of every agent CLI
@@ -237,7 +247,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 			if err != nil {
 				return err
 			}
-			return continueSession(f.rest[0], "", !f.yolo, false, f.chrome, f.systemPrompt, stdout, stderr)
+			return continueSession(f.rest[0], "", f, false, stdout, stderr)
 		case "tiers":
 			return cmdTiers(args[1:], stdout)
 		case "resolve":
@@ -386,13 +396,15 @@ func cmdResolve(args []string, stdout io.Writer) error {
 // execFlags are the options shared by run, delegate and resume, parsed in one
 // pass with positionals and trailing "--" arguments left for each verb.
 type execFlags struct {
-	on         string
-	dir        string
-	continueID string
-	title      string
-	yolo       bool
-	tui        bool
-	chrome     bool
+	on             string
+	dir            string
+	continueID     string
+	title          string
+	yolo           bool
+	workspaceWrite bool
+	readOnlyDirs   []string
+	tui            bool
+	chrome         bool
 	// systemPrompt is the text of --system-prompt-file, read at parse time.
 	systemPrompt string
 	rest         []string
@@ -407,8 +419,8 @@ type runTarget struct {
 	prompt  string
 }
 
-const runUsage = `usage: harness [run] [--on <ssh-destination>] [--dir <path>] [--safe] [--tui] [--chrome] [--system-prompt-file <path>] [--title <text>] [harness] [tier|model] ["prompt"] [-- extra CLI args]
-       harness [run] --continue <session> [--safe] [--chrome] [--system-prompt-file <path>] ["prompt"]`
+const runUsage = `usage: harness [run] [--on <ssh-destination>] [--dir <path>] [--safe [--workspace-write [--read-only-dir <relative-path>]...]] [--tui] [--chrome] [--system-prompt-file <path>] [--title <text>] [harness] [tier|model] ["prompt"] [-- extra CLI args]
+       harness [run] --continue <session> [--safe [--workspace-write [--read-only-dir <relative-path>]...]] [--chrome] [--system-prompt-file <path>] ["prompt"]`
 
 func parseExecFlags(args []string) (execFlags, error) {
 	out := execFlags{yolo: true}
@@ -434,6 +446,14 @@ func parseExecFlags(args []string) (execFlags, error) {
 		switch a {
 		case "--safe":
 			out.yolo = false
+		case "--workspace-write":
+			out.workspaceWrite = true
+		case "--read-only-dir":
+			if len(args) == 0 || !filepath.IsLocal(args[0]) || args[0] == "." || filepath.Clean(args[0]) != args[0] || strings.HasPrefix(args[0], "-") || strings.ContainsAny(args[0], "\r\n\x00") {
+				return out, usageErr("--read-only-dir needs a clean relative directory under the workspace")
+			}
+			out.readOnlyDirs = append(out.readOnlyDirs, args[0])
+			args = args[1:]
 		case "--yolo":
 			seenYolo = true
 		case "--tui":
@@ -451,6 +471,12 @@ func parseExecFlags(args []string) (execFlags, error) {
 		if err := sshremote.Validate(out.on); err != nil {
 			return out, usageErr("%v", err)
 		}
+	}
+	if len(out.readOnlyDirs) > 0 && !out.workspaceWrite {
+		return out, usageErr("--read-only-dir requires --safe --workspace-write")
+	}
+	if out.workspaceWrite && out.yolo {
+		return out, usageErr("--workspace-write requires --safe")
 	}
 	if !out.yolo && seenYolo {
 		return out, usageErr("--safe and --yolo cannot be used together")
@@ -516,7 +542,7 @@ func parseResume(args []string) (execFlags, error) {
 	if err != nil {
 		return f, err
 	}
-	if f.on != "" || f.dir != "" || f.continueID != "" || f.title != "" || f.tui || f.hasExtra || len(f.rest) != 1 || f.rest[0] == "" {
+	if f.on != "" || f.dir != "" || f.continueID != "" || f.title != "" || f.tui || f.workspaceWrite || f.hasExtra || len(f.rest) != 1 || f.rest[0] == "" {
 		return f, usageErr(resumeUsage)
 	}
 	return f, nil
@@ -575,7 +601,10 @@ func cmdRun(args []string, explicit bool, stdout, stderr io.Writer) error {
 		if f.tui && prompt != "" {
 			return usageErr(runUsage)
 		}
-		return continueSession(f.continueID, prompt, !f.yolo, false, f.chrome, f.systemPrompt, stdout, stderr)
+		if f.workspaceWrite && prompt == "" {
+			return usageErr("--workspace-write needs a one-shot prompt")
+		}
+		return continueSession(f.continueID, prompt, f, false, stdout, stderr)
 	}
 	if f.on != "" {
 		if os.Getenv(cli.ProjectManifestEnv) != "" {
@@ -603,8 +632,14 @@ func runHere(f execFlags, id, path string, stdout, stderr io.Writer) error {
 	if id != "" && tui != term.IsTerminal(int(os.Stdin.Fd())) {
 		return usageErr("remote provider selection disagrees with SSH terminal mode")
 	}
-	if t.harness == "" {
-		if t.harness, err = (harness.RandomPicker{}).Pick(reg.InstalledIDs()); err != nil {
+	random := t.harness == ""
+	if random {
+		installed := reg.InstalledIDs()
+		ready := f.eligible(installed, tui)
+		if len(ready) == 0 && len(installed) > 0 {
+			return usageErr("no installed provider supports this safe file task. Name codex explicitly for a text-only --safe prompt")
+		}
+		if t.harness, err = (harness.RandomPicker{}).Pick(ready); err != nil {
 			return err
 		}
 	}
@@ -629,10 +664,19 @@ func runHere(f execFlags, id, path string, stdout, stderr io.Writer) error {
 	if promptACP && (tui || f.hasExtra) {
 		return usageErr("%s takes --system-prompt-file only over ACP: give it a prompt and no provider arguments", res.Harness)
 	}
+	if err := f.scope(tui).CheckProvider(res.Harness); err != nil {
+		return usageErr("%v", err)
+	}
+	if err := f.validateScope(tui, reg.Agent(res.Harness) != nil, !m.SafeTools(), promptACP || m.NeedsACP(res.Harness), t.prompt); err != nil {
+		return err
+	}
 	if err := prepare(context.Background()); err != nil {
 		return err
 	}
-	ensureDaemon(stderr)
+	if f.yolo || tui {
+		ensureDaemon(stderr)
+	}
+	f.reportScope(stderr, res.Harness, random, tui)
 	if reg.Agent(res.Harness) != nil || m.NeedsACP(res.Harness) || promptACP {
 		if tui {
 			return usageErr("%s is an agent with no TUI: give it a prompt", res.Harness)
@@ -658,7 +702,11 @@ func runHere(f execFlags, id, path string, stdout, stderr io.Writer) error {
 
 	opts := harness.Options{Dir: dir, Prompt: t.prompt, Extra: f.extra, Yolo: f.yolo, Chrome: f.chrome, SystemPrompt: f.systemPrompt}
 	if res.Harness != harness.Antigravity { // agy takes per-run MCP servers only over ACP
-		opts.MCP = m.Tools(f.yolo)
+		if !f.yolo && !tui {
+			opts.MCP = cli.ReadTools()
+		} else {
+			opts.MCP = m.Tools(f.yolo)
+		}
 	} else if !recallInstalled() {
 		sayln(stderr, "harness: antigravity has no harness tools here; run: harness mcp install")
 	}
@@ -668,7 +716,12 @@ func runHere(f execFlags, id, path string, stdout, stderr io.Writer) error {
 	}
 	c, err := build(res, opts)
 	if err == nil {
-		err = c.SetTitle(f.title)
+		if err = c.SetScope(f.scope(tui), f.readOnlyDirs...); err == nil {
+			err = c.SetTitle(f.title)
+		}
+		if err != nil {
+			c.Cleanup()
+		}
 	}
 	if err != nil {
 		return err

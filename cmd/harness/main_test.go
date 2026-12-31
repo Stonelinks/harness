@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -44,6 +46,64 @@ func TestParseRun(t *testing.T) {
 	if _, err := parsePositionals(reg, []string{"two", "prompts"}); !errors.As(err, &e) || e.code != 2 {
 		t.Errorf("two prompts: %v", err)
 	}
+}
+
+func TestRandomSafeWarning(t *testing.T) {
+	if os.Getenv("HARNESS_TEST_RANDOM_SAFE") == "1" {
+		os.Args = append([]string{os.Args[0]}, os.Args[3:]...)
+		main()
+		os.Exit(0)
+	}
+	home, work := t.TempDir(), t.TempDir()
+	const registry = `{"harnesses":[{"id":"claude","models":[{"id":"test-model"}],"tiers":{"easy":{},"medium":{"model":"test-model"},"hard":{},"max":{}}}]}`
+	file := filepath.Join(home, "registry.json")
+	if err := os.WriteFile(file, []byte(registry), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const stub = `#!/bin/sh
+if (printf ok > result.txt) 2>/dev/null; then
+ printf edited
+else
+ printf unchanged
+fi
+`
+	if err := os.WriteFile(filepath.Join(home, "claude"), []byte(stub), 0o700); err != nil { //nolint:gosec // test provider
+		t.Fatal(err)
+	}
+	invoke := func(want, notice string, args ...string) {
+		t.Helper()
+		flags := append([]string{"-test.run=^TestRandomSafeWarning$", "--", "run"}, args...)
+		cmd := exec.CommandContext(t.Context(), os.Args[0], flags...) //nolint:gosec // re-execing test binary
+		cmd.Dir = work
+		cmd.Env = []string{"HOME=" + home, "PATH=" + home, "HARNESS_PATH_CLIS=1", "HARNESS_TEST_RANDOM_SAFE=1",
+			harness.RegistryEnv + "=" + file, cli.GRPCAddrEnv + "=unix:" + filepath.Join(home, "unused"), cli.HistoryEnv + "=off"}
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if runtime.GOOS == "linux" && notice != "" {
+			if _, miss := os.Stat("/usr/bin/bwrap"); os.IsNotExist(miss) {
+				if err == nil || len(out) != 0 || !strings.Contains(stderr.String(), "bwrap") {
+					t.Fatalf("missing bwrap: %v %q %s", err, out, stderr.String())
+				}
+				return
+			}
+		}
+		if err != nil || string(out) != want || (notice == "" && strings.Contains(stderr.String(), "--safe picked")) || (notice != "" && (!strings.Contains(stderr.String(), notice) || !strings.Contains(stderr.String(), "warning: --safe picked"))) {
+			t.Fatalf("run %v: %v, stdout %q, stderr %q", args, err, out, stderr.String())
+		}
+	}
+	const prompt = "Write one line to result.txt"
+	for range 3 {
+		invoke("unchanged", "claude at random. Checkout is read-only", "--safe", "medium", prompt)
+	}
+	invoke("unchanged", "claude. Checkout is read-only", "--safe", "claude", "medium", prompt)
+	invoke("unchanged", "claude. Checkout is read-only", "--safe", "test-model", prompt)
+	if _, err := os.Stat(filepath.Join(work, "result.txt")); !os.IsNotExist(err) {
+		t.Fatal("read-only run changed the checkout")
+	}
+	invoke("edited", "claude at random. Writes limited", "--safe", "--workspace-write", "medium", prompt)
+	invoke("edited", "Edits and commands that need approval will be refused unattended.", "--safe", "--workspace-write", "medium", prompt)
+	invoke("edited", "", "medium", prompt)
 }
 
 func TestExecutionFlags(t *testing.T) {

@@ -41,7 +41,7 @@ func TestContinueOnSavedHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	// An invalid saved host fails at the ssh boundary, before any network use.
-	err = store.New(db).CreateSession(t.Context(), &pb.Session{Id: "remote-1", Provider: "fake-bot", Dir: "/srv", Native: "n1", Host: "bad host", Updated: 1})
+	err = store.New(db).CreateSession(t.Context(), &pb.Session{Id: "remote-1", Yolo: true, Provider: "fake-bot", Dir: "/srv", Native: "n1", Host: "bad host", Updated: 1})
 	if err == nil {
 		err = store.New(db).CreateSession(t.Context(), &pb.Session{Id: "remote-2", Provider: harness.Claude, Dir: "/srv", Native: "n2", Host: "box", Updated: 1})
 	}
@@ -57,6 +57,9 @@ func TestContinueOnSavedHost(t *testing.T) {
 	}
 	var e *exit
 	var out bytes.Buffer
+	if err := run([]string{"--safe", "--continue", "remote-1", "hi"}, &out, &out); !errors.As(err, &e) || e.code != 2 || !strings.Contains(e.msg, "safe ACP continuation") {
+		t.Errorf("custom agent must reject safe continuation: %v", err)
+	}
 	if err := run([]string{"--continue", "remote-1", "hi"}, &out, &out); !errors.As(err, &e) || e.code != 1 || !strings.Contains(e.msg, "not an ssh destination") {
 		t.Errorf("continue with a prompt: %v", err)
 	}
@@ -74,6 +77,38 @@ func TestContinueOnSavedHost(t *testing.T) {
 	}
 	if err := run([]string{"--continue", "remote-3", "--system-prompt-file", prompt, "hi"}, &out, &out); !errors.As(err, &e) || e.code != 2 || !strings.Contains(e.msg, "native session on box") {
 		t.Errorf("native continuation with a system prompt: %v", err)
+	}
+}
+
+func TestSafeNativeCannotSwitchToACP(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv(cli.HistoryEnv, "")
+	path := cli.FromEnv().History
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(cli.MemoryBankEnv, "off")
+	t.Setenv(cli.ProjectManifestEnv, "")
+	db, err := store.Open(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	q := store.New(db)
+	for _, p := range []string{harness.Codex, harness.Antigravity} {
+		if err := q.CreateSession(t.Context(), &pb.Session{Id: p, Provider: p, Dir: home, Native: "n", Updated: 1}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := q.StartInvocation(t.Context(), &pb.Invocation{Session: p, Kind: "run", StartedAt: 1}); err != nil {
+			t.Fatal(err)
+		}
+		for _, yolo := range []bool{false, true} {
+			var out bytes.Buffer
+			if err := continueSession(p, "hi", execFlags{yolo: yolo, systemPrompt: "brief"}, false, &out, &out); err == nil || !strings.Contains(err.Error(), "cannot continue over ACP") {
+				t.Fatalf("%s yolo=%t: %v", p, yolo, err)
+			}
+		}
 	}
 }
 

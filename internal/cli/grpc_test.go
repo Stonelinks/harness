@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -339,9 +340,16 @@ func TestConcurrentLocalDaemonUpgrade(t *testing.T) {
 		return string(out)
 	}
 	t.Cleanup(func() { run("serve", "stop", "--force") })
-	launch := func() string { return run("run", "--safe", "codex", "easy", "go") }
-	launch()
 	pid := filepath.Join(stateDir(), "serve.pid")
+	// Isolated turns do not need the delegation daemon. Only default launches upgrade it.
+	if _, err := os.Stat("/usr/bin/bwrap"); err == nil || runtime.GOOS == "darwin" {
+		got := run("run", "--safe", "codex", "easy", "go")
+		if _, err := os.Stat(pid); !os.IsNotExist(err) || !strings.Contains(got, "fixture-reply") {
+			t.Fatalf("isolated launch: pid error %v, output %s", err, got)
+		}
+	}
+	launch := func() string { return run("run", "codex", "easy", "go") }
+	launch()
 	initial := string(read(t, pid))
 	write(t, filepath.Join(stateDir(), "serve.sha256"), "old\n")
 	write(t, filepath.Join(stateDir(), "harness.sha256"), "old\n")

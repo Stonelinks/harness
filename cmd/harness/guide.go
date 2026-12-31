@@ -22,7 +22,7 @@ const guideDescription = "Delegate work to other coding agents (claude, codex, k
 
 // mcpInstructions reaches every agent given the harness MCP server.
 const mcpInstructions = "harness runs other coding agents for you: claude, codex, kimi and antigravity, each at an easy, medium, hard or max tier, on this machine or a remote one. " +
-	"Delegate self-contained work, have a different agent verify what you wrote, and continue an agent's conversation instead of restarting it. " +
+	"Delegate self-contained work and have another agent verify the result. The default bypasses permission prompts. For unattended read-only work use harness run --safe. For authorized edits use harness run --safe --workspace-write with the intended --dir. Check the diff and respect provider denials. Safe local delegations are fresh read-only tasks. " +
 	"recall searches the memory every agent on this machine shares; use it before work that may have history. " +
 	"Call the guide tool once, before your first delegation, for the patterns, the tier table and every command."
 
@@ -41,7 +41,7 @@ func guide() (string, error) {
 	fmt.Fprintf(&b, "---\nname: harness\ndescription: %s\n---\n%s\n\n# harness\n\n", guideDescription, cli.SkillMarker)
 	b.WriteString(strings.TrimSpace(guidePatterns))
 	fmt.Fprintf(&b, "\n\n## Commands\n\n```text\n%s\n```\n\n## Tiers\n\n```text\n%s```\n\n## Tools\n\n", usage, tiers)
-	b.WriteString("An agent started by harness has these tools from its `harness` MCP server. From a shell, use the commands above.\n\n")
+	b.WriteString("The available tools depend on the launch policy and the configured memory bank. From a shell, use the commands above.\n\n")
 	for _, tool := range mcpTools(true) {
 		fmt.Fprintf(&b, "- `%s`: %s\n", tool["name"], tool["description"])
 	}

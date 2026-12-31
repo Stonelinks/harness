@@ -20,7 +20,8 @@ import (
 // continueSession routes a saved session by host first, without loading the
 // local registry. viaDelegate keeps ACP turns on the daemon; otherwise local
 // built-in harnesses reopen natively and local custom agents run over ACP.
-func continueSession(id, prompt string, safe, viaDelegate, chrome bool, systemPrompt string, stdout, stderr io.Writer) error {
+func continueSession(id, prompt string, f execFlags, viaDelegate bool, stdout, stderr io.Writer) error {
+	safe, chrome, systemPrompt := !f.yolo, f.chrome, f.systemPrompt
 	session, err := cli.SavedSession(id, safe)
 	if err != nil {
 		if viaDelegate {
@@ -32,22 +33,36 @@ func continueSession(id, prompt string, safe, viaDelegate, chrome bool, systemPr
 		return usageErr("chrome is only supported for local Claude sessions")
 	}
 	session.Chrome = chrome
+	// A manifest can disable approvals without requesting file isolation.
+	native, err := cli.IsNative(id)
+	if err != nil {
+		return err
+	}
+	tui := prompt == ""
+	if safe && !native && !tui {
+		return usageErr("safe ACP continuation is unavailable. Start a new --safe task")
+	}
+	f.yolo = session.Yolo || (!native && !tui)
+	_, customErr := harness.Embedded().Harness(session.Provider)
+	if err := f.scope(tui).CheckProvider(session.Provider); err != nil {
+		return usageErr("%v", err)
+	}
+	if err := f.validateScope(tui, customErr != nil, os.Getenv(cli.ProjectManifestEnv) != "", viaDelegate || (systemPrompt != "" && acpOnlyPrompt(session.Provider)), prompt); err != nil {
+		return err
+	}
+	f.reportScope(stderr, session.Provider, false, tui)
 	if session.Host != "" && os.Getenv(cli.ProjectManifestEnv) != "" {
 		return usageErr("project manifests are local only")
 	}
 	if viaDelegate {
-		return delegateOut(target{session: session}, "", "", prompt, session.Yolo, chrome, systemPrompt, stdout, stderr)
+		return delegateOut(target{session: session}, "", "", prompt, f.yolo, chrome, systemPrompt, stdout, stderr)
 	}
 	if session.Host != "" {
-		native, err := cli.IsNative(id)
-		if err != nil {
-			return err
-		}
 		if native {
 			if systemPrompt != "" {
 				return usageErr("session %s is a native session on %s: --system-prompt-file does not reach it", id, session.Host)
 			}
-			f := execFlags{on: session.Host, yolo: session.Yolo}
+			f := execFlags{on: session.Host, yolo: session.Yolo, workspaceWrite: f.workspaceWrite, readOnlyDirs: f.readOnlyDirs}
 			if prompt != "" {
 				f.rest = []string{prompt}
 			}
@@ -56,23 +71,29 @@ func continueSession(id, prompt string, safe, viaDelegate, chrome bool, systemPr
 		if prompt == "" {
 			return fmt.Errorf("session %s ran on %s: continue it there with a prompt: harness --continue %s \"prompt\"", id, session.Host, id)
 		}
-		return delegateOut(target{session: session}, "", "", prompt, session.Yolo, chrome, systemPrompt, stdout, stderr)
+		return delegateOut(target{session: session}, "", "", prompt, f.yolo, chrome, systemPrompt, stdout, stderr)
 	}
 	m, err := cli.ProjectManifest()
 	if err != nil {
 		return err
 	}
+	useACP := customErr != nil || m.NeedsACP(session.Provider) || (systemPrompt != "" && acpOnlyPrompt(session.Provider))
+	if useACP && !f.yolo {
+		return usageErr("safe native sessions cannot continue over ACP. Omit --system-prompt-file or start a new --safe task")
+	}
 	if err := prepare(context.Background()); err != nil {
 		return err
 	}
-	if _, err := harness.Embedded().Harness(session.Provider); err != nil || m.NeedsACP(session.Provider) || (systemPrompt != "" && acpOnlyPrompt(session.Provider)) {
+	if useACP {
 		if prompt == "" {
 			return usageErr("%s is an agent with no TUI: give it a prompt", session.Provider)
 		}
 		return agentTurn(m, session, harness.Resolution{}, "", prompt, session.Yolo, chrome, systemPrompt, "", stdout, stderr)
 	}
-	ensureDaemon(stderr)
-	code, err := m.Resume(id, prompt, safe, chrome, systemPrompt)
+	if session.Yolo || tui {
+		ensureDaemon(stderr)
+	}
+	code, err := m.Resume(id, prompt, safe, chrome, systemPrompt, f.scope(tui), f.readOnlyDirs...)
 	if err == nil && code != 0 {
 		return &exit{code: code}
 	}
@@ -133,7 +154,7 @@ func cmdHistory(args []string, out io.Writer) error {
 	if err != nil || id == "" {
 		return err
 	}
-	return continueSession(id, "", false, false, false, "", out, os.Stderr)
+	return continueSession(id, "", execFlags{yolo: true}, false, out, os.Stderr)
 }
 func pickHistory(fd int, out io.Writer, q string, rows []cli.Session) (string, error) {
 	state, err := term.MakeRaw(fd)

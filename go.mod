@@ -5,6 +5,7 @@ go 1.26.12
 require (
 	github.com/coder/acp-go-sdk v0.20.0
 	github.com/creack/pty v1.1.24
+	github.com/pelletier/go-toml/v2 v2.4.1
 	github.com/sqlc-dev/plugin-sdk-go v1.23.0
 	golang.org/x/term v0.49.0
 	google.golang.org/grpc v1.86.0

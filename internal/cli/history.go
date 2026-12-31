@@ -18,6 +18,8 @@ import (
 )
 
 type sessionLaunch struct {
+	scope        Scope
+	readOnlyDirs []string
 	*pb.Session
 	invocation   int64
 	extra        []string
@@ -94,7 +96,8 @@ func savedSession(ctx context.Context, queries *store.Queries, id string, safe b
 			return nil, fmt.Errorf("session %s has no provider conversation to continue", id)
 		}
 	}
-	s.Yolo = s.Yolo && !safe
+	// A turn imported into the isolated archive must never resume an older profile.
+	s.Yolo = s.Yolo && !safe && !(&sessionLaunch{Session: s}).isolated()
 	s.Updated = time.Now().UnixMilli()
 	return s, nil
 }
@@ -111,7 +114,7 @@ func SavedSession(id string, safe bool) (*pb.Session, error) {
 
 // Resume continues a conversation with its original provider in its working
 // directory: one-shot with a prompt, otherwise in the provider's TUI.
-func (m Manifest) Resume(id, prompt string, safe, chrome bool, systemPrompt string) (code int, err error) {
+func (m Manifest) Resume(id, prompt string, safe, chrome bool, systemPrompt string, scope Scope, readOnlyDirs ...string) (code int, err error) {
 	db, err := historyDB()
 	if err != nil {
 		return 1, err
@@ -129,7 +132,7 @@ func (m Manifest) Resume(id, prompt string, safe, chrome bool, systemPrompt stri
 	if session.Host != "" {
 		return 1, fmt.Errorf("session %s ran on %s: continue it there with a prompt: harness --continue %s \"prompt\"", id, session.Host, id)
 	}
-	r := sessionLaunch{Session: session, resumed: true}
+	r := sessionLaunch{Session: session, resumed: true, scope: scope, readOnlyDirs: readOnlyDirs}
 	if err := r.loadOffsets(ctx, queries); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return 1, err
 	}
@@ -139,6 +142,9 @@ func (m Manifest) Resume(id, prompt string, safe, chrome bool, systemPrompt stri
 		fmt.Fprintln(os.Stderr, "harness: history:", err)
 	} else {
 		defer func() { r.finishNative(db, code, err) }()
+	}
+	if r.Path == "" && r.scope != Unscoped {
+		return 1, errors.New("safe ACP continuation is unavailable. Start a new --safe task")
 	}
 	if r.Path == "" {
 		// ACP gives us a session ID, but only some adapters also keep a native file.
@@ -158,6 +164,12 @@ func (m Manifest) Resume(id, prompt string, safe, chrome bool, systemPrompt stri
 }
 
 func (r *sessionLaunch) resumeNative(prompt string, record *sessionLaunch, db *sql.DB, chrome bool, systemPrompt string, m Manifest) (int, error) {
+	if r.scope == Unscoped && r.isolated() {
+		return 1, errors.New("an isolated conversation requires a one-shot --safe prompt")
+	}
+	if r.scope != Unscoped && (record == nil || r.firstSeq != 0 || r.skipNative != 0) {
+		return 1, errors.New("safe continuation requires native history")
+	}
 	if m.NeedsACP(r.Provider) {
 		return 1, errors.New("this manifest requires an ACP prompt")
 	}
@@ -170,7 +182,11 @@ func (r *sessionLaunch) resumeNative(prompt string, record *sessionLaunch, db *s
 	flag := map[string]string{harness.Claude: "--resume", harness.Codex: "resume", harness.Kimi: "--session", harness.Antigravity: "--conversation"}[r.Provider]
 	opts := harness.Options{Dir: r.Dir, Yolo: r.Yolo, Chrome: chrome, Extra: []string{flag, r.Native}, Prompt: prompt, SystemPrompt: systemPrompt}
 	if r.Provider != harness.Antigravity {
-		opts.MCP = m.Tools(r.Yolo)
+		if r.scope != Unscoped {
+			opts.MCP = ReadTools()
+		} else {
+			opts.MCP = m.Tools(r.Yolo)
+		}
 	}
 	build, tui := TUICommand, prompt == ""
 	if !tui {
@@ -180,6 +196,7 @@ func (r *sessionLaunch) resumeNative(prompt string, record *sessionLaunch, db *s
 	if err != nil {
 		return 1, err
 	}
+	c.Scope, c.readOnlyDirs = r.scope, r.readOnlyDirs
 	return runLocal(c, tui, record, db)
 }
 

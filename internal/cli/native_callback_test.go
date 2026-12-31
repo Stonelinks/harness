@@ -285,7 +285,7 @@ if [ "$text" = stall ]; then exec sleep 8; fi
 	// A provider write the last invocation did not deliver.
 	write(t, saved.Path, string(read(t, saved.Path))+`{"type":"assistant","message":{"role":"assistant","content":"missed"}}`+"\n")
 	_, socket, finish = nativeForward(t, saved, saved.Yolo)
-	code, err = ResumeNativeCallback(saved, "second", socket)
+	code, err = ResumeNativeCallback(saved, "second", socket, Unscoped)
 	if err = finish(code, err); err != nil || code != 0 {
 		t.Fatalf("resume: %d %v", code, err)
 	}
@@ -308,7 +308,7 @@ if [ "$text" = stall ]; then exec sleep 8; fi
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	_, socket, finish = nativeForwardContext(ctx, t, saved, saved.Yolo)
-	code, err = ResumeNativeCallback(saved, "stall", socket)
+	code, err = ResumeNativeCallback(saved, "stall", socket, Unscoped)
 	if err = finish(code, err); err != nil || code != 124 {
 		t.Fatalf("resume timeout: %d %v", code, err)
 	}
@@ -320,7 +320,7 @@ if [ "$text" = stall ]; then exec sleep 8; fi
 	// A partial rewrite must never splice an old tail onto a new prefix.
 	write(t, saved.Path, `{"type":"user","message":{"role":"user","content":"replacement"}}`)
 	_, socket, finish = nativeForward(t, saved, saved.Yolo)
-	code, err = ResumeNativeCallback(saved, "third", socket)
+	code, err = ResumeNativeCallback(saved, "third", socket, Unscoped)
 	if err = finish(code, err); err == nil || !strings.Contains(err.Error(), "shorter") {
 		t.Fatalf("accepted truncated transcript: %v", err)
 	}
@@ -396,7 +396,7 @@ func TestNativeCallbackDisconnect(t *testing.T) {
 		}
 		write(t, filepath.Join(home, provider), "#!/bin/sh\necho \"$@\" > \"$HOME/args\"\n")
 		_, socket, finish = nativeForward(t, saved, saved.Yolo)
-		code, err := ResumeNativeCallback(saved, "again", socket)
+		code, err := ResumeNativeCallback(saved, "again", socket, Unscoped)
 		if err := finish(code, err); err != nil || code != 0 {
 			t.Fatalf("recover: %d %v", code, err)
 		}
@@ -412,6 +412,13 @@ func TestNativeCallbackDisconnect(t *testing.T) {
 	if _, err := startInvocation(db, acp, "acp", false); err != nil {
 		t.Fatal(err)
 	}
+	// A failed attempt to reopen an ACP record in a native TUI must
+	// leave the original permission policy and transport intact.
+	attempt, err := startInvocation(db, acp, "resume", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	finishInvocation(db, attempt, "failed", nil)
 	if native, err := IsNative(acp.Id); native || err != nil {
 		t.Fatalf("ACP classified as native: %v", err)
 	}

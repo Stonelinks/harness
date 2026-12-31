@@ -5,11 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -48,13 +48,18 @@ func TestNativeHelperArgs(t *testing.T) {
 		{
 			name:    "safe tui with prompt",
 			in:      []string{"--safe", "--on", "box", "--tui", "claude", "easy", "hi"},
-			want:    []string{"_native", "--safe", "--tui", "claude", "easy", "hi"},
+			want:    []string{"_native", "--safe-files-v1", "--tui", "claude", "easy", "hi"},
 			wantTUI: true,
 		},
 		{
 			name: "tier without harness",
 			in:   []string{"--on", "box", "easy", "hi"},
 			want: []string{"_native", "easy", "hi"},
+		},
+		{
+			name: "safe tier without harness",
+			in:   []string{"--on", "box", "--safe", "medium", "edit"},
+			want: []string{"_native", "--safe-files-v1", "medium", "edit"},
 		},
 		{
 			name: "empty extra preserves separator",
@@ -78,7 +83,7 @@ func TestNativeHelperArgs(t *testing.T) {
 				t.Fatalf("nativeHelperArgs = %q, want %q", got, tc.want)
 			}
 			// Round-trip through the remote parser without --on.
-			remoteF, err := parseExecFlags(got[1:])
+			remoteF, err := parseHelperFlags(got[1:])
 			if err != nil {
 				t.Fatalf("remote parseExecFlags(%q): %v", got[1:], err)
 			}
@@ -166,6 +171,13 @@ func TestRunRemoteCustomAgentRoutesToDelegate(t *testing.T) {
 	}
 }
 
+// The bootstrap image lacks bubblewrap. Keep the fixture's ordinary
+// timeout and stdin checks there, and assert the missing guard separately.
+func fixtureSafe() bool {
+	_, err := os.Stat("/usr/bin/bwrap")
+	return runtime.GOOS != "linux" || !os.IsNotExist(err)
+}
+
 func TestCodexStdin(t *testing.T) {
 	if os.Getenv("HARNESS_TEST_CODEX_STDIN") == "1" {
 		os.Args = append([]string{os.Args[0]}, os.Args[3:]...)
@@ -206,7 +218,11 @@ exit 17
 		out    string
 	}{{tty, "two words", 17, ""}, {r, "two words", 17, ""}, {nil, "-", 0, "piped"}} {
 		ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
-		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCodexStdin$", "--", "run", "--safe", "codex", "medium", tc.prompt) //nolint:gosec // re-execing test binary
+		args := []string{"-test.run=^TestCodexStdin$", "--", "run"}
+		if fixtureSafe() {
+			args = append(args, "--safe")
+		}
+		cmd := exec.CommandContext(ctx, os.Args[0], append(args, "codex", "medium", tc.prompt)...) //nolint:gosec // re-execing test binary
 		cmd.Env = []string{"HOME=" + home, "PATH=" + home + ":/usr/bin:/bin", "HARNESS_PATH_CLIS=1", "HARNESS_TEST_CODEX_STDIN=1", cli.GRPCAddrEnv + "=unix:" + filepath.Join(home, "unused"), cli.HistoryEnv + "=off"}
 		cmd.WaitDelay = time.Second
 		cmd.Stdin = strings.NewReader("piped")
@@ -243,13 +259,14 @@ func TestLocalNativeTimeout(t *testing.T) {
 	// prevents CombinedOutput from returning until the full sleep finishes.
 	const stub = `#!/bin/sh
 case " $* " in
-  *" --dangerously-skip-permissions "*) exit 90 ;;
+  *" --dangerously-skip-permissions "*) [ "$HARNESS_FAKE_UNGUARDED" = 1 ] || exit 90 ;;
   *" exit124 "*) exit 124 ;;
   *" ok "*) exit 0 ;;
 esac
+if [ "$1" = --strict-mcp-config ]; then shift; fi
 if [ "$1" = --session-id ]; then
-  mkdir -p "$CLAUDE_CONFIG_DIR/projects/work"
-  echo '{"type":"user","message":{"role":"user","content":"wait"}}' > "$CLAUDE_CONFIG_DIR/projects/work/$2.jsonl"
+  mkdir -p "$HOME/.claude/projects/work"
+  echo '{"type":"user","message":{"role":"user","content":"wait"}}' > "$HOME/.claude/projects/work/$2.jsonl"
 fi
 trap 'exit 0' TERM
 sh -c 'trap "" TERM; exec sleep 8' &
@@ -261,9 +278,24 @@ wait
 	}
 	invoke := func(want int, timeout bool, args ...string) string {
 		t.Helper()
-		flags := append([]string{"-test.run=^TestLocalNativeTimeout$", "--", "--safe"}, args...)
+		flags := []string{"-test.run=^TestLocalNativeTimeout$", "--"}
+		if fixtureSafe() {
+			flags = append(flags, "--safe")
+		}
+		flags = append(flags, args...)
 		cmd := exec.CommandContext(t.Context(), os.Args[0], flags...) //nolint:gosec // re-execing test binary
 		cmd.Env = append(os.Environ(), "HARNESS_TEST_LOCAL_TIMEOUT=1")
+		if !fixtureSafe() {
+			cmd.Env = append(cmd.Env, "HARNESS_FAKE_UNGUARDED=1")
+		}
+		if args[0] == "--tui" {
+			pt, tty, err := pty.Open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = pt.Close(); _ = tty.Close() }()
+			cmd.Stdin = tty
+		}
 		start := time.Now()
 		out, err := cmd.CombinedOutput()
 		if cmd.ProcessState.ExitCode() != want || time.Since(start) > 5*time.Second ||

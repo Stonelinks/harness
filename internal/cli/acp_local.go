@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 
 	"github.com/Stonelinks/harness"
 	pb "github.com/Stonelinks/harness/harness/v1"
@@ -140,25 +142,65 @@ func (m Manifest) AgentTurn(ctx context.Context, session *pb.Session, res harnes
 			return "", harness.ACPReply{}, err
 		}
 	}
+	guarded := session == nil && !yolo
 	turn, policy := m.bindTurn()
 	if policy != nil {
 		start.Session.Yolo = false
 	}
-	req := harness.ACPRequest{Chrome: chrome, SystemPrompt: systemPrompt, Approve: func(string) bool { return start.Session.Yolo }}
-	if len(turn.Servers) > 0 {
+	var denied atomic.Bool
+	req := harness.ACPRequest{Chrome: chrome, SystemPrompt: systemPrompt, Approve: func(string) bool {
+		if !start.Session.Yolo {
+			denied.Store(true)
+		}
+		return start.Session.Yolo
+	}}
+	if guarded {
+		if chrome || !m.SafeTools() {
+			return "", harness.ACPReply{}, errors.New("safe ACP requires a new built-in task and only verified read-only stdio tools")
+		}
+		scratch, err := os.MkdirTemp("", "harness-safe-")
+		if err != nil {
+			return "", harness.ACPReply{}, err
+		}
+		defer func() { _ = os.RemoveAll(scratch) }()
+		req.MCP = ReadTools()
+		maps.Copy(req.MCP, turn.Servers)
+		req.Via = harness.Local{Dir: start.Session.Dir, Wrap: func(cmd *exec.Cmd) error {
+			_, err := ReadOnly.wrap(cmd, start.Session.Provider, scratch, true)
+			return err
+		}}
+	} else if len(turn.Servers) > 0 {
 		req.MCP = turn.Tools(start.Session.Yolo)
 		req.Via = harness.Local{Dir: start.Session.Dir, Env: withoutManifest(os.Environ())}
 	}
 	if policy != nil {
 		req.RequestPermission = func(ctx context.Context, p acp.RequestPermissionRequest) acp.RequestPermissionOutcome {
 			if start.Session.Provider != harness.Claude {
+				denied.Store(true)
 				return acp.NewRequestPermissionOutcomeCancelled()
 			}
 			return policy.permission(ctx, p)
 		}
 	}
 	reply, err := recordTurn(ctx, start, session != nil, observe, func(emit emitUpdate) (acp.StopReason, error) {
-		return driveACP(ctx, start, req, emit)
+		if !guarded {
+			return driveACP(ctx, start, req, emit)
+		}
+		var answered atomic.Bool
+		stop, err := driveACP(ctx, start, req, func(u *pb.Update) error {
+			// The isolated ACP profile is discarded at the end of this turn.
+			if u.Native != "" {
+				return nil
+			}
+			if u.Append != nil && strings.TrimSpace(u.Append.Body) != "" {
+				answered.Store(true)
+			}
+			return emit(u)
+		})
+		if err == nil && stop == acp.StopReasonEndTurn && start.Session.Provider == harness.Antigravity && denied.Load() && !answered.Load() {
+			return stop, errors.New("permission denied and no answer from antigravity")
+		}
+		return stop, err
 	})
 	if FromEnv().History == "" { // nothing was saved to continue
 		return "", reply, err

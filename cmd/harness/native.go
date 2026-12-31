@@ -35,7 +35,13 @@ func nativeHelperArgs(f execFlags) []string {
 		args = append(args, "--title", f.title)
 	}
 	if !f.yolo {
-		args = append(args, "--safe")
+		args = append(args, "--safe-files-v1")
+		if f.workspaceWrite {
+			args = append(args, "--workspace-write")
+			for _, dir := range f.readOnlyDirs {
+				args = append(args, "--read-only-dir", dir)
+			}
+		}
 	}
 	if f.tui {
 		args = append(args, "--tui")
@@ -63,6 +69,12 @@ func runRemote(f execFlags, stdout, stderr io.Writer) error {
 		return err
 	}
 	tui := f.tui || t.prompt == ""
+	if err := f.scope(tui).CheckProvider(t.harness); err != nil {
+		return usageErr("%v", err)
+	}
+	if err := f.validateScope(tui, t.harness != "" && reg.Agent(t.harness) != nil, false, false, t.prompt); err != nil {
+		return err
+	}
 	if t.harness != "" && reg.Agent(t.harness) != nil {
 		if tui {
 			return usageErr("%s is an agent with no TUI: give it a prompt", t.harness)
@@ -159,7 +171,7 @@ func cmdNative(args []string, stdout, stderr io.Writer) (err error) {
 	}
 	id, path := args[0], args[1]
 	defer sshremote.RemoveCallback(path)
-	f, err := parseExecFlags(args[2:])
+	f, err := parseHelperFlags(args[2:])
 	if err != nil {
 		return err
 	}
@@ -188,12 +200,17 @@ func cmdNative(args []string, stdout, stderr io.Writer) (err error) {
 	}
 	if f.continueID != "" {
 		syncSkill()
-		ensureDaemon(stderr)
 		var prompt string
 		if len(f.rest) > 0 {
 			prompt = f.rest[0]
 		}
-		code, err := cli.ResumeNativeCallback(&pb.Session{Id: id, Yolo: f.yolo}, prompt, path)
+		if err := f.validateScope(prompt == "", false, false, false, prompt); err != nil {
+			return err
+		}
+		if prompt == "" || f.yolo {
+			ensureDaemon(stderr)
+		}
+		code, err := cli.ResumeNativeCallback(&pb.Session{Id: id, Yolo: f.yolo}, prompt, path, f.scope(prompt == ""), f.readOnlyDirs...)
 		if err == nil && code != 0 {
 			return &exit{code: code}
 		}

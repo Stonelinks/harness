@@ -29,6 +29,7 @@ In a terminal, a clean source build on `main` checks its embedded commit against
 harness tiers
 harness resolve codex hard
 harness --safe codex medium "Explain the tests in this checkout."
+harness run --safe --workspace-write --dir ./project medium "Fix the failing unit test."
 harness --safe --tui claude easy
 harness setup
 harness check --harness codex --tier easy
@@ -43,12 +44,22 @@ To try another model on one tier without replacing the registry, set `HARNESS_TI
 
 `harness setup` makes this machine ready the way `harness remote setup` does a remote: it uses the provider CLIs built with harness, installs any the build lacks with its vendor's installer, opens each sign-in that is needed and runs `harness check --tier easy`. It repeats only what is missing. Kimi needs `~/.kimi-code/config.toml` with `default_effort`. `--no-login` stops after installing.
 
-Use `--safe` for the provider's normal permission and sandbox settings. The CLI's default run mode enables provider permission bypass and trusts the working directory. Claude's interactive mode can save that trust in its user configuration. The Go API exposes permission controls to its caller.
+### Unattended file access
 
-With a prompt and no `--tui`, local `harness run --safe` launches the built-in provider's native CLI and omits the permission bypass and automatic workspace trust. The provider's settings determine which actions can run without approval. An unattended worker can finish without making the requested changes or running checks. Inspect its result and the diff before accepting the work. ACP delegation uses a separate client approval path.
+The default CLI run enables provider permission bypass and trusts the working directory. Claude’s interactive mode can save that trust. The Go API leaves permissions to the caller.
+
+- For plans and reviews use `harness run --safe --dir ./project hard "Review the changes."` The checkout stays read-only. Only a fresh private temporary directory, including the isolated provider profile, is writable.
+- For authorized implementation use `harness run --safe --workspace-write --dir ./project medium "Fix the failing unit test."` The named directory, or the current directory if omitted, also becomes writable. The write opt-in lasts one invocation. Repeat both flags for a follow-up that needs to edit.
+- For remote work use `harness run --safe --on my-host --dir /srv/project easy "Review the code."` The same restrictions apply on the destination. Use an explicit checkout for remote writes. A new local `harness delegate --safe` task runs read-only over ACP. Safe remote delegation and safe ACP continuation are unavailable. Interactive `--safe` needs a terminal and uses the provider’s own permissions.
+
+Safe one-shot runs require the system `sandbox-exec` on macOS or `/usr/bin/bwrap` with user namespaces on Linux. Harness refuses to launch if it cannot install the file restrictions. Use stable directories without nested mounts. Hard links must stay inside the writable tree. On Linux, `node_modules`, `.venv`, `.git/objects` and `build/intermediates` directories inside it are mounted read-only, including in nested projects. Protect additional existing subtrees with `--read-only-dir`, for example `harness run --safe --workspace-write --dir ./project --read-only-dir runtime --read-only-dir cache kimi medium "Fix the unit test."` Repeat all restrictions for each write-enabled follow-up. Other operating systems refuse this extra flag. Native safe sessions use a private provider profile. When history is enabled, Harness archives the matching conversation for a prompted continuation. A safe continuation cannot reopen this archive in a TUI. The host launcher still maintains its skill, history and configured memory bank.
+
+These limits apply to filesystem writes by the provider and its children. The worker can read files, use the network and interact with services it can reach. Use trusted checkouts, providers and read-only tools. Safe one-shot runs reject custom agents, browser access, extra provider arguments and project manifests that could request mutations or external servers. Their built-in MCP server exposes the guide and configured recall without nested delegation.
+
+A worker can still exit successfully after the provider denied an action. Inspect the actual changes and check results. Keep the same permission scope when handing unfinished work to another provider.
 
 - **Claude Code** (`claude -p`) can deny commands and file writes that need approval.
-- **Codex** (`codex exec`) can run in a read-only sandbox or lack network access, including loopback for local test servers.
+- **Codex** (`codex exec`) supports explicitly named text-only tasks with `--safe`. Its local sandbox cannot start inside the file guard on tested macOS and Linux systems. Safe automatic selection skips it. A request for `--workspace-write` with Codex fails before launch. Include any relevant non-sensitive excerpts in the prompt. The private profile preserves approval and shell-environment restrictions and rejects unsupported permission profiles or custom approval reviewers.
 - **Kimi** (`kimi -p`) has been able to edit workspace files and run local checks without prompting in tested configurations.
 - **Antigravity** (`agy -p`) can deny a command or file read that needs approval and end the turn without an answer. Harness reports a nonzero status when it detects this denial. For read-only analysis, include the relevant non-sensitive excerpts in the prompt. Check for partial work before handing a failed task to another permitted worker.
 
@@ -63,7 +74,7 @@ harness remote setup my-host
 harness remote status my-host
 harness --on my-host codex hard
 harness --on my-host --dir project codex hard "Fix the tests."
-harness delegate --safe --on my-host --dir /srv/project codex easy "Summarize the repository."
+harness run --safe --on my-host --dir /srv/project codex easy "Summarize the repository."
 harness remote list
 harness remote stop my-host
 ```
@@ -76,7 +87,7 @@ Use `harness history my-host` to find a session by destination. Both `harness re
 
 Set `HARNESS_RUN_TIMEOUT=10m` to limit one native run or prompted native continuation, locally or over SSH. Use a positive Go duration. The local limit applies to the provider process and timed one-shot runs receive no terminal input. The SSH limit starts after the memory check and includes SSH setup. On expiry Harness reports the timeout and any recorded session ID, stops the provider process group and exits with status 124 after cleanup. Remote history is available once the helper has opened the session. A disconnect can delay the last transcript updates until the next continuation. Leaving the variable unset keeps the default unlimited wait. Interactive sessions and ACP turns ignore it.
 
-Use `--chrome` to enable Claude in Chrome for one local Claude invocation. It works for one-shot runs, the TUI, native resume, `--continue`, delegation and continued delegations. Each invocation needs its own flag. Harness rejects the flag with `--on`, for remote saved sessions, and for every other provider. Native Claude receives `--chrome`. ACP sends `_meta.claudeCode.options.extraArgs.chrome = null` on both `session/new` and `session/resume`.
+Use `--chrome` to enable Claude in Chrome for one local Claude invocation outside unattended safe mode. It works for one-shot runs, the TUI, native resume, `--continue`, delegation and continued delegations. Each invocation needs its own flag. Harness rejects the flag with `--on`, for remote saved sessions, and for every other provider. Native Claude receives `--chrome`. ACP sends `_meta.claudeCode.options.extraArgs.chrome = null` on both `session/new` and `session/resume`.
 
 Use `--system-prompt-file <path>` to append a file's text to the agent's system prompt. One-shot runs, the TUI, `resume`, `--continue`, `delegate` and `delegate --continue` take it. Harness reads the file on each invocation and saves it nowhere, so a continuation without the flag gets no system prompt from harness. Native Claude gets `--append-system-prompt-file` with a temporary copy. Native Kimi gets an `AGENTS.md` in its throwaway `KIMI_CODE_HOME`, your own `~/.kimi-code/AGENTS.md` followed by the file. Codex and Antigravity take it only over ACP, so harness runs that turn over ACP: it needs a prompt and takes no TUI or `-- args`. Delegations carry the text to a remote daemon; `run --on` and continuations of remote native sessions reject it. Nothing is written to provider configuration. Claude fixes its system prompt at a conversation's first request and keeps it until compaction, so a file first given on a continuation takes effect only after the conversation is compacted.
 

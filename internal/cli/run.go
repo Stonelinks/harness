@@ -117,5 +117,42 @@ func runLocal(c *Cmd, tui bool, record *sessionLaunch, db *sql.DB) (int, error) 
 			}
 		}
 	}
-	return harness.RunObserved(c.Cmd, tui, obs)
+	if c.Scope == Unscoped {
+		return harness.RunObserved(c.Cmd, tui, obs)
+	}
+	if c.record == nil || c.record.Yolo || tui {
+		c.Cleanup()
+		return 1, errors.New("invalid --safe command")
+	}
+	scratch, err := os.MkdirTemp("", "harness-safe-")
+	if err != nil {
+		c.Cleanup()
+		return 1, err
+	}
+	defer func() { _ = os.RemoveAll(scratch) }()
+	var root string
+	obs.BeforeStart = func(cmd *exec.Cmd) error {
+		root, err = c.Scope.wrap(cmd, c.record.Provider, scratch, false, c.readOnlyDirs...)
+		if err == nil && record != nil && record.resumed {
+			err = record.seedSafe(root)
+		}
+		return err
+	}
+	// The sandbox owns a fresh profile. A helper's PID may differ from the provider's PID.
+	obs.Started = nil
+	code, err := harness.RunObserved(c.Cmd, false, obs)
+	if root != "" && record != nil && err == nil {
+		config := FromEnv()
+		config.Upload = config.Upload && record.callback == nil
+		done := config.backgroundUploads(db)
+		defer done()
+		if saveErr := record.finishSafe(db, root); saveErr != nil {
+			record.captureErr = saveErr
+			if code == 0 {
+				return 1, fmt.Errorf("isolated history: %w", saveErr)
+			}
+			fmt.Fprintln(os.Stderr, "harness: isolated history:", saveErr)
+		}
+	}
+	return code, err
 }

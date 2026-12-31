@@ -13,7 +13,10 @@ SELECT CAST(json_object(
 ) AS TEXT) AS detail FROM sessions AS s WHERE s.id = ?;
 
 -- name: IsNative :one
-SELECT EXISTS(SELECT 1 FROM invocations WHERE session = ? AND kind IN ('run', 'tui', 'resume'));
+SELECT CAST(COALESCE((
+    SELECT kind IN ('run', 'tui', 'resume')
+    FROM invocations WHERE session = sqlc.arg(session) ORDER BY id LIMIT 1
+), 0) AS INTEGER) AS native;
 
 -- name: NativeTruncated :one
 SELECT CAST(

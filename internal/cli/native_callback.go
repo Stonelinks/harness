@@ -26,7 +26,7 @@ import (
 	sqlite3 "modernc.org/sqlite/lib"
 )
 
-// IsNative distinguishes native launches from ACP turns, including built-in providers.
+// IsNative checks the original launch, independent of subsequent resume attempts.
 func IsNative(id string) (bool, error) {
 	db, err := historyDB()
 	if err != nil {
@@ -309,11 +309,11 @@ func RunNativeCallback(c *Cmd, tui bool, id, path string) (int, error) {
 
 // ResumeNativeCallback reopens the provider record on the destination, even
 // when the last connection ended before the caller learned its native ID.
-func ResumeNativeCallback(saved *pb.Session, prompt, path string) (int, error) {
+func ResumeNativeCallback(saved *pb.Session, prompt, path string, scope Scope, readOnlyDirs ...string) (int, error) {
 	if saved == nil {
 		return 1, errors.New("missing native session")
 	}
-	r := sessionLaunch{Session: saved, resumed: true}
+	r := sessionLaunch{Session: saved, resumed: true, scope: scope, readOnlyDirs: readOnlyDirs}
 	return r.runCallback(nil, prompt == "", prompt, path)
 }
 
@@ -333,6 +333,9 @@ func (r *sessionLaunch) runCallback(c *Cmd, tui bool, prompt, path string) (code
 		r.Session, err = savedSession(ctx, store.New(db), saved.Id, !saved.Yolo)
 		if err != nil {
 			return 1, err
+		}
+		if r.scope != Unscoped && !r.isolated() {
+			return 1, errors.New("a remote safe continuation requires a session started with the same isolation")
 		}
 		if saved.Native != "" && saved.Native != r.Native {
 			return 1, errors.New("native provider ID changed")

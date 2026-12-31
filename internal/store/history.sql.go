@@ -57,14 +57,17 @@ func (q *Queries) GetACPResume(ctx context.Context, session string) (AcpResume, 
 }
 
 const isNative = `-- name: IsNative :one
-SELECT EXISTS(SELECT 1 FROM invocations WHERE session = ? AND kind IN ('run', 'tui', 'resume'))
+SELECT CAST(COALESCE((
+    SELECT kind IN ('run', 'tui', 'resume')
+    FROM invocations WHERE session = ?1 ORDER BY id LIMIT 1
+), 0) AS INTEGER) AS native
 `
 
 func (q *Queries) IsNative(ctx context.Context, session string) (int64, error) {
 	row := q.db.QueryRowContext(ctx, isNative, session)
-	var column_1 int64
-	err := row.Scan(&column_1)
-	return column_1, err
+	var native int64
+	err := row.Scan(&native)
+	return native, err
 }
 
 const nativeTruncated = `-- name: NativeTruncated :one

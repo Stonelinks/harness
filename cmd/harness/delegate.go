@@ -92,7 +92,7 @@ func cmdServe(args []string, stdout, stderr io.Writer) error {
 }
 
 const delegateUsage = `usage: harness delegate [--on <ssh-destination>] [--dir <path>] [--safe] [--chrome] [--system-prompt-file <path>] [--title <text>] <harness> [tier|model] "prompt" [-- ssh flags]
-       harness delegate --continue <session> [--safe] [--chrome] [--system-prompt-file <path>] "prompt"`
+       harness delegate --continue <session> [--chrome] [--system-prompt-file <path>] "prompt"`
 
 func saySession(stderr io.Writer, id string) {
 	if id != "" {
@@ -131,7 +131,7 @@ func delegate(ctx context.Context, to target, harnessID, pin, prompt string, yol
 			return "", usageErr("chrome is only supported for local Claude sessions")
 		}
 		session.Chrome = chrome
-		if session.Host != "" {
+		if session.Host != "" || !session.Yolo {
 			native, err := cli.IsNative(session.Id)
 			if err != nil {
 				return "", err
@@ -157,8 +157,35 @@ func delegate(ctx context.Context, to target, harnessID, pin, prompt string, yol
 	if to.on != "" && os.Getenv(cli.ProjectManifestEnv) != "" {
 		return "", usageErr("project manifests are local only")
 	}
+	var manifest cli.Manifest
+	if !yolo {
+		if to.on != "" {
+			return "", usageErr("remote delegation cannot enforce --safe. Use harness run --safe --on with a native provider")
+		}
+		if session != nil {
+			return "", usageErr("safe ACP sessions are isolated. Start a fresh --safe delegation")
+		}
+		_, customErr := harness.Embedded().Harness(harnessID)
+		manifest, err = cli.ProjectManifest()
+		if err != nil {
+			return "", err
+		}
+		f := execFlags{chrome: chrome}
+		if err := f.validateScope(false, customErr != nil, !manifest.SafeTools(), true, prompt); err != nil {
+			return "", err
+		}
+		f.reportScope(progress, harnessID, false, false)
+	}
 	if err := prepare(ctx); err != nil {
 		return "", err
+	}
+	if !yolo {
+		id, _, err := manifest.AgentTurn(ctx, nil, res, to.dir, prompt, false, false, systemPrompt, to.title, func(u *pb.Update) {
+			if u.Append != nil {
+				sayf(out, "%s", u.Append.Body)
+			}
+		})
+		return id, err
 	}
 	// The machine's daemon, here or over ssh, and where a turn starts on it.
 	addr, dir, done, err := cli.Remote{Dest: to.on, SSHArgs: to.sshArgs, Out: progress}.Daemon(ctx)
@@ -192,6 +219,9 @@ func cmdDelegate(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if f.workspaceWrite {
+		return usageErr("--workspace-write needs a native one-shot run")
+	}
 	if f.tui {
 		return usageErr(delegateUsage)
 	}
@@ -202,7 +232,7 @@ func cmdDelegate(args []string, stdout, stderr io.Writer) error {
 		if f.on != "" || f.dir != "" || f.title != "" || f.hasExtra || len(f.rest) != 1 || f.rest[0] == "" {
 			return usageErr(delegateUsage)
 		}
-		return continueSession(f.continueID, f.rest[0], !f.yolo, true, f.chrome, f.systemPrompt, stdout, stderr)
+		return continueSession(f.continueID, f.rest[0], f, true, stdout, stderr)
 	}
 	if f.hasExtra && f.on == "" {
 		return usageErr(delegateUsage)
@@ -345,7 +375,7 @@ func mcpTools(delegates bool) []map[string]any {
 	}
 	return append(tools, map[string]any{
 		"name":        "delegate",
-		"description": "Hand a task to another coding agent, on this machine or with host on another one, and return its final reply. The agent works with its own tools and does not see this conversation, so the prompt must stand alone. The result also names a session: pass it back as session with a new prompt to continue that agent's conversation, which then remembers its earlier turns.",
+		"description": "Hand a task to another coding agent, on this machine or with host on another one, and return its final reply. The agent works with its own tools and does not see this conversation, so the prompt must stand alone. A normal session can continue with a new prompt. This tool uses the server's permission mode. A server started with --safe accepts only fresh local read-only tasks. With Codex these are text-only because its file tools cannot run in the sandbox. To authorize workspace edits use harness run --safe --workspace-write in a shell.",
 		"inputSchema": map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -417,7 +447,11 @@ func mcpCall(method string, params json.RawMessage, yolo, delegates bool) (resul
 		}
 		var reply strings.Builder
 		to := target{continueID: p.Arguments.Session, on: p.Arguments.Host, dir: p.Arguments.Dir, sshArgs: cli.SavedSSHArgs(p.Arguments.Host)}
-		id, err := delegate(context.Background(), to, p.Arguments.Harness, p.Arguments.Tier, p.Arguments.Prompt, yolo, false, "", &reply, io.Discard)
+		progress := io.Discard
+		if !yolo && p.Arguments.Harness == harness.Codex {
+			progress = &reply
+		}
+		id, err := delegate(context.Background(), to, p.Arguments.Harness, p.Arguments.Tier, p.Arguments.Prompt, yolo, false, "", &reply, progress)
 		if err != nil {
 			fmt.Fprintf(&reply, "\ndelegation failed: %v", err)
 		}

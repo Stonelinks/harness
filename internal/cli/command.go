@@ -5,8 +5,10 @@ import "github.com/Stonelinks/harness"
 // Cmd pairs a provider command with its optional CLI history record.
 type Cmd struct {
 	*harness.Cmd
-	record  *sessionLaunch
-	session string
+	Scope        Scope
+	readOnlyDirs []string
+	record       *sessionLaunch
+	session      string
 }
 
 // SessionID is the history ID of the last recorded Run; pass it to --continue.

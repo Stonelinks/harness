@@ -266,15 +266,25 @@ test "$(said "$oneshot" "exit 3")" = 1
 grep -q '"host": ".*127.0.0.1' <<<"$(harness history --session "$oneshot")"
 grep -q "^$oneshot .*127.0.0.1" <<<"$(harness history 127.0.0.1)"
 
-# --safe holds across continuation, and only lowers a yolo session.
-harness --safe --on "$dest" claude easy "safe start" >"$tmp/safe" 2>&1
-grep -qx "yolo no" "$tmp/safe"
-safe="$(id_in "$tmp/safe")"
-harness --continue "$safe" "still safe" >"$tmp/safe-again" 2>&1
-harness --continue "$safe" --safe "safe again" >>"$tmp/safe-again" 2>&1
-harness --continue "$oneshot" --safe "lowered" >>"$tmp/safe-again" 2>&1
-test "$(grep -c "^yolo no$" "$tmp/safe-again")" = 3
-grep -qx "resumed lowered" "$tmp/safe-again"
+# This image deliberately lacks the system file guard. Test that remote
+# selection and continuation refuse unsafe fallbacks before provider startup.
+before="$(runs)"
+if harness --safe --on "$dest" --dir proj claude easy "safe start" >"$tmp/safe" 2>&1; then
+    echo "remote --safe ran without its file guard" >&2
+    exit 1
+fi
+grep -q 'bwrap' "$tmp/safe"
+if harness --safe --workspace-write --on "$dest" --dir proj claude easy edit >"$tmp/write" 2>&1; then
+    echo "remote workspace writes ran without their file guard" >&2
+    exit 1
+fi
+grep -q 'bwrap' "$tmp/write"
+if harness --continue "$oneshot" --safe "lowered" >"$tmp/lowered" 2>&1; then
+    echo "a prior remote profile was reopened without isolation" >&2
+    exit 1
+fi
+grep -q "remote safe continuation" "$tmp/lowered"
+test "$(runs)" = "$before"
 grep -q '"title": "Remote native"' <<<"$(harness history --session "$oneshot")"
 
 # Two native runs and a delegation share the machine at once, each in its own session.

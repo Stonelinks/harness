@@ -2,13 +2,13 @@ harness runs every coding agent CLI on this machine (and on machines set up for 
 
 ## Delegate work you do not need to do yourself
 
-Hand a task to another agent when it is self-contained: a search across a large codebase, a refactor with a clear definition of done, a test run and its triage, research that would fill your own context. From a shell use `harness delegate`; if you have the `delegate` tool, use that.
+Hand a task to another agent when it is self-contained: a search across a large codebase, a refactor with a clear definition of done, a test run and its triage, research that would fill your own context. Choose the permission level first. For an unattended task, use `harness run` with the appropriate permission flags in Commands below. The `delegate` tool inherits the server’s permission mode.
 
 The other agent starts with nothing. It sees none of this conversation, so the prompt must carry the goal, the relevant paths, what is already known, and what a finished answer looks like. Ask for the result in the shape you need, because its final reply is all you get back.
 
-Its turn ends when it replies, and nothing wakes it afterwards. An agent that starts a long command in the background and replies "I will wait for it" has abandoned that work. For anything slow, tell it to wait in the foreground and reply only with the result. If a delegation does come back unfinished, continue its session and say so; do not start over.
+Its turn ends when it replies, and nothing wakes it afterwards. An agent that starts a long command in the background and replies "I will wait for it" has abandoned that work. For anything slow, tell it to wait in the foreground and reply only with the result. If a resumable delegation comes back unfinished, continue its session and describe the remaining work.
 
-Delegations can nest three deep. An agent that was itself delegated to hands work on with `harness delegate` from its shell.
+Default delegations can nest three deep. Isolated workers have no built-in delegation tool.
 
 ## Verify with a different agent
 
@@ -29,7 +29,7 @@ A cheap first pass that fails costs less than starting every task at the top.
 
 ## Continue a conversation, do not restart it
 
-Every run and delegation names its session. When the same agent should do more (fix what its review found, answer a follow-up, take the next step), continue that session instead of starting a new one and explaining everything again. The agent keeps what it learned, and the follow-up prompt can be short. A continued session keeps its harness, model, directory and machine.
+When history is enabled, use the session ID from a resumable task. Safe ACP tasks are single turns. When the same agent should do more (fix what its review found, answer a follow-up, take the next step), continue that session instead of starting a new one and explaining everything again. The agent keeps what it learned, and the follow-up prompt can be short. A continued session keeps its harness, model, directory and machine.
 
 Start a new session when the task is unrelated, or when you want a view that is not coloured by the earlier turns.
 
@@ -41,10 +41,16 @@ An SSH alias such as `example-build` can connect to a machine whose hostname is 
 
 ## Recall before you start
 
-Every conversation any harness has on this machine is saved to one shared memory. Before work that may have history (a project's conventions, an earlier decision, how a problem was solved last time), search it with the `recall` tool. Nothing needs saving by hand.
+When memory is configured, agents can search a shared bank of earlier conversations. Before work that may have history (a project's conventions, an earlier decision, how a problem was solved last time), search it with the `recall` tool. Nothing needs saving by hand.
 
 `harness history` searches past sessions by their text when you need a specific conversation and its session to continue.
 
 ## Permissions
 
-Runs bypass each CLI's permission prompts and sandbox by default. Pass the safe flag when delegating anything that should not act freely, such as work in a directory you do not own.
+The default run bypasses provider permission prompts. For unattended planning, review or investigation, request safe mode. The checkout stays read-only and the worker gets a private temporary directory. For an authorized implementation, use a native one-shot run and request both safe mode and workspace writes. Select the intended checkout explicitly. The exact flags appear in Commands below. On Linux, protect project-specific runtime directories by naming each relative path as read-only. Repeat the write opt-in and any protected directories for each follow-up that needs edits.
+
+For safe Codex tasks, name the provider explicitly and include the relevant text. Its file tools cannot run inside the unattended sandbox, so automatic safe selection skips it and workspace writes are unavailable. Claude and Antigravity can refuse unattended edits that require approval. Kimi has completed workspace edits in tested configurations.
+
+Provider checks can still deny actions. Inspect the result, diff and checks before accepting work, even on exit zero. Never remove the safety flags to retry a denial. If the machine or provider cannot enforce the requested scope, report the specific blocker. Interactive safe mode leaves decisions to the provider and the person at the terminal.
+
+Safe local delegation is for fresh read-only tasks. Use a native one-shot run for a remote safe task, a continued isolated session or an implementation. Safe workers use an isolated profile. Their built-in MCP tools support guidance and recall where available, without nested delegation. The filesystem boundary does not prevent reads, network calls or effects through an external service. Give workers only trusted tools and appropriate data.

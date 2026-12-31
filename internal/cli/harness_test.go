@@ -646,4 +646,17 @@ func TestAgentTurn(t *testing.T) {
 	if _, reply, err = (Manifest{}).AgentTurn(t.Context(), session, harness.Resolution{}, "", "again", false, false, "", "", nil); err != nil || reply.Text == "" {
 		t.Fatalf("continued AgentTurn = %+v, %v", reply, err)
 	}
+	// Manifest-managed approval is independent of explicit file isolation.
+	m := Manifest{ReadOnly: ReadPolicy{}, Servers: map[string]harness.Server{"docs": {Command: "docs"}}}
+	id, _, err = m.AgentTurn(t.Context(), nil, res, t.TempDir(), "go", true, false, "", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err = SavedSession(id, false)
+	if err != nil || session.Yolo {
+		t.Fatal("expected policy-managed session", err)
+	}
+	if _, reply, err = m.AgentTurn(t.Context(), session, harness.Resolution{}, "", "again", false, false, "", "", nil); err != nil || reply.Text == "" {
+		t.Fatalf("policy continuation: %v", err)
+	}
 }

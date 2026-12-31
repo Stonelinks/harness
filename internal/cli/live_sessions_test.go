@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/Stonelinks/harness"
+	pb "github.com/Stonelinks/harness/harness/v1"
 )
 
 type liveSession struct {
@@ -323,7 +324,20 @@ func TestLiveSessions(t *testing.T) {
 		if err := db.QueryRow("SELECT native,COALESCE(a.path,s.path) FROM sessions s LEFT JOIN acp_resume a ON a.session=s.id WHERE s.id=?", s.id).Scan(&native, &path); err != nil {
 			t.Fatal(err)
 		}
-		expected, err := nativePath(providerHome(s.provider, os.Environ()), s.provider, native)
+		home := providerHome(s.provider, os.Environ())
+		if slices.Contains(sessions[:n], s) {
+			r := sessionLaunch{Session: &pb.Session{Id: s.id}}
+			home = r.safeArchive()
+			original, err := nativePath(providerHome(s.provider, os.Environ()), s.provider, native)
+			if err != nil || original == "" {
+				t.Fatalf("%s missing original record", s.provider)
+			}
+			before, _, readErr := readTranscript(original, s.provider)
+			if readErr != nil || !liveMatches(before, s.words[:2]) {
+				t.Fatalf("%s isolated turn touched original conversation: %v", s.provider, readErr)
+			}
+		}
+		expected, err := nativePath(home, s.provider, native)
 		if err != nil || path == "" || expected != path || paths[path] {
 			t.Fatalf("%s: missing, shared or incorrect native path for %s", s.provider, s.id)
 		}
