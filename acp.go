@@ -165,24 +165,29 @@ func startConn(ctx context.Context, cmd *exec.Cmd, stderr io.Writer, grace time.
 		_, _ = io.Copy(stderr, p.Stderr)
 		close(stderrDone)
 	}()
+	var cleanupErr error
 	go func() {
 		_ = p.Wait()
 		// The adapter can exit before its CLI finishes writing the transcript.
-		waitGroup(cmd.Process.Pid, grace, force)
-		_ = p.Kill()
+		if !waitGroup(cmd.Process.Pid, grace, force) {
+			cleanupErr = p.Kill()
+		}
 		c.readDeadline()
 		close(exited)
 	}()
 
 	closeConn := sync.OnceValue(func() error {
 		_ = p.Stdin.Close() // give the adapter EOF to finish its transcript
+		var err error
 		select {
 		case <-exited:
+			err = cleanupErr
 		case <-ctx.Done():
+			err = p.Kill()
 		case <-time.After(grace):
+			err = p.Kill()
 		}
 		close(force)
-		err := p.Kill()
 		<-exited
 		_ = p.Stdout.Close()
 		select {
@@ -201,11 +206,16 @@ func startConn(ctx context.Context, cmd *exec.Cmd, stderr io.Writer, grace time.
 	return c, nil
 }
 
-// waitGroup returns when process group pgid is empty, after grace, or on force.
+// waitGroup reports whether the group vanished before grace or force.
 // The group's leader must have been reaped.
-func waitGroup(pgid int, grace time.Duration, force <-chan struct{}) {
+func waitGroup(pgid int, grace time.Duration, force <-chan struct{}) bool {
 	deadline := time.After(grace)
-	for syscall.Kill(-pgid, 0) == nil {
+	for {
+		// macOS can return EPERM while the last member exits. Only ESRCH proves the group is gone.
+		err := syscall.Kill(-pgid, 0)
+		if err != nil && !errors.Is(err, syscall.EPERM) {
+			return errors.Is(err, syscall.ESRCH)
+		}
 		// Where this process adopts orphans (PID 1 or a child subreaper), a dead
 		// member stays in the group until it is reaped here.
 		if pid, _ := syscall.Wait4(-pgid, nil, syscall.WNOHANG, nil); pid > 0 {
@@ -214,9 +224,9 @@ func waitGroup(pgid int, grace time.Duration, force <-chan struct{}) {
 		select {
 		case <-time.After(20 * time.Millisecond):
 		case <-deadline:
-			return
+			return false
 		case <-force:
-			return
+			return false
 		}
 	}
 }

@@ -174,9 +174,16 @@ func TestLocalCloseGrace(t *testing.T) {
 	t.Run("waits for the group", func(t *testing.T) {
 		dir := t.TempDir()
 		s := openLingering(t.Context(), t, dir, "2") // longer than the default grace
+		pid, err := strconv.Atoi(s.ID)
+		if err != nil || pid <= 1 {
+			t.Fatalf("bad group ID %q", s.ID)
+		}
 		start := time.Now()
 		if err := s.Close(); err != nil {
 			t.Fatal(err)
+		}
+		if err := syscall.Kill(-pid, 0); !errors.Is(err, syscall.ESRCH) {
+			t.Fatalf("group still present after orderly close: %v", err)
 		}
 		if _, err := os.Stat(filepath.Join(dir, "flushed")); err != nil {
 			t.Errorf("group killed before it finished: %v", err)
