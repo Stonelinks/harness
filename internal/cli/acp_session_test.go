@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -15,9 +16,131 @@ import (
 	"time"
 
 	"github.com/Stonelinks/harness"
+	pb "github.com/Stonelinks/harness/harness/v1"
 	"github.com/Stonelinks/harness/internal/store"
 	acp "github.com/coder/acp-go-sdk"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
+
+func TestRecordTurnCancelWhileLocked(t *testing.T) {
+	cfg := Config{History: filepath.Join(t.TempDir(), "history.db")}
+	writer, err := cfg.historyDB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = writer.Close() })
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	start := newTurn(harness.Resolution{Harness: "fake"}, t.TempDir(), "hello", false)
+	var locked time.Time
+	_, err = cfg.recordTurn(ctx, start, false, nil, func(emit emitUpdate) (acp.StopReason, error) {
+		tx, err := writer.BeginTx(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = tx.Rollback() })
+		locked = time.Now()
+		time.AfterFunc(100*time.Millisecond, cancel)
+		return "", emit(&pb.Update{Native: "s1"})
+	})
+	if !errors.Is(err, context.Canceled) || time.Since(locked) >= 2*time.Second {
+		t.Fatalf("cancelled update and cleanup took %s: %v", time.Since(locked), err)
+	}
+}
+
+func TestRecordedSessionWriterLock(t *testing.T) {
+	dir := t.TempDir()
+	cfg := Config{History: filepath.Join(dir, "history.db")}
+	writer, err := cfg.historyDB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = writer.Close() }()
+	// Hold the lock past one shortened busy timeout, then release during backoff.
+	contend := func() error {
+		tx, err := writer.BeginTx(t.Context(), nil)
+		if err == nil {
+			time.AfterFunc(50*time.Millisecond, func() { _ = tx.Rollback() })
+		}
+		return err
+	}
+	var updates []json.RawMessage
+	permissions := 0
+	s, err := cfg.OpenACPSession(t.Context(), "chat", harness.ACPSessionOptions{
+		Harness: "fake", Dir: dir, Model: "m1",
+		Via: harness.Local{Argv: []string{os.Args[0], "-test.run=^TestHelperProcess$"}, Env: []string{"HARNESS_TEST_HELPER=acp"}},
+		RequestPermission: func(_ context.Context, p acp.RequestPermissionRequest) acp.RequestPermissionOutcome {
+			permissions++
+			return harness.PermissionOutcome(false, p)
+		},
+		OnRawUpdate: func(raw json.RawMessage) error {
+			updates = append(updates, raw)
+			if len(updates) == 3 { // after the first assistant chunk
+				return contend()
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	s.db.SetMaxOpenConns(1)
+	if _, err := s.db.Exec("PRAGMA busy_timeout=5"); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := writer.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Rollback() }()
+	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Millisecond)
+	defer cancel()
+	if _, err := s.Prompt(ctx, "cancelled"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("prompt during backoff: %v", err)
+	}
+	ctx, stop := context.WithTimeout(t.Context(), 2*time.Second)
+	defer stop()
+	_, err = s.Prompt(ctx, "locked")
+	if busy, ok := errors.AsType[*sqlite.Error](err); !ok || busy.Code()&0xff != sqlite3.SQLITE_BUSY {
+		t.Fatalf("sustained lock: %v", err)
+	}
+	if err := lock.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.Exec("CREATE TRIGGER reject_prompt BEFORE INSERT ON events WHEN NEW.body = 'rejected' BEGIN SELECT RAISE(ABORT, 'rejected prompt'); END"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Prompt(t.Context(), "rejected"); err == nil || !strings.Contains(err.Error(), "rejected prompt") {
+		t.Fatalf("prompt write failure: %v", err)
+	}
+	if err := contend(); err != nil {
+		t.Fatal(err)
+	}
+	turn, err := s.Prompt(t.Context(), "once")
+	if err != nil || turn.Text != "model=m1 good=no evil=no unsupported=refused" || permissions != 2 || len(updates) != 7 {
+		t.Fatalf("turn: %+v, %v, %d permission requests, %d updates", turn, err, permissions, len(updates))
+	}
+	var count int
+	var outcome string
+	if err := writer.QueryRow("SELECT count(*), max(outcome) FROM invocations").Scan(&count, &outcome); err != nil || count != 1 || outcome != "succeeded" {
+		t.Fatalf("invocations: %d, %q, %v", count, outcome, err)
+	}
+	events := recordedEvents(t, writer, "chat")
+	if len(events) != 4 || events[0].Body != "once" || events[1].Body != turn.Text || events[2].Role != "tool call" || events[3].Body != "result" {
+		t.Fatalf("events: %v", events)
+	}
+	traces := recordedTraces(t, writer, "chat", "acp")
+	if len(traces) != len(updates) {
+		t.Fatalf("recorded %d traces for %d updates", len(traces), len(updates))
+	}
+	for i, trace := range traces {
+		if trace.Seq != int64(i) || !bytes.Equal(trace.Payload, updates[i]) {
+			t.Fatalf("trace %d out of order: %v", i, trace)
+		}
+	}
+}
 
 // A session reopened per turn under one ID keeps one recorded, uploaded
 // conversation, and a required bank that is down stops it before an agent starts.

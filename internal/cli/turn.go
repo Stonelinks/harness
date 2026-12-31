@@ -47,7 +47,7 @@ func (c Config) recordTurn(ctx context.Context, start *pb.Start, resumed bool, o
 		}
 		var id int64
 		if recordErr == nil {
-			id, recordErr = startInvocation(archive, start.Session, "acp", resumed)
+			id, recordErr = startInvocation(ctx, archive, start.Session, "acp", resumed)
 		}
 		if recordErr == nil {
 			db = archive
@@ -56,6 +56,9 @@ func (c Config) recordTurn(ctx context.Context, start *pb.Start, resumed bool, o
 		}
 	}
 	if recordErr != nil && !errors.Is(recordErr, errNoHistory) {
+		if ctx.Err() != nil {
+			return reply, ctx.Err()
+		}
 		fmt.Fprintln(os.Stderr, "harness: history:", recordErr)
 	}
 
@@ -74,7 +77,7 @@ func (c Config) recordTurn(ctx context.Context, start *pb.Start, resumed bool, o
 			u.Trace.Seq += base.Trace
 		}
 		if db != nil {
-			if err := saveUpdate(db, start.Session.Id, u); err != nil {
+			if err := saveUpdate(ctx, db, start.Session.Id, u); err != nil {
 				return err
 			}
 		}
@@ -95,14 +98,19 @@ func (c Config) recordTurn(ctx context.Context, start *pb.Start, resumed bool, o
 
 // Save a complete provider notification atomically, including its original
 // bytes. Record identities are checked against the turn opened by this caller.
-func saveUpdate(db *sql.DB, id string, u *pb.Update) error {
-	ctx := context.Background()
-	tx, err := db.BeginTx(ctx, nil)
+func saveUpdate(ctx context.Context, db *sql.DB, id string, u *pb.Update) error {
+	tx, err := beginHistoryTx(ctx, db)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	q := store.New(tx)
+	if err := writeUpdate(ctx, store.New(tx), id, u); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func writeUpdate(ctx context.Context, q *store.Queries, id string, u *pb.Update) error {
 	if u.Native != "" {
 		if err := q.SetSessionNativeID(ctx, &pb.Session{Id: id, Native: u.Native}); err != nil {
 			return err
@@ -128,6 +136,7 @@ func saveUpdate(db *sql.DB, id string, u *pb.Update) error {
 		if e == nil || e.Session != id || e.Seq < 0 {
 			return errors.New("invalid transcript event")
 		}
+		var err error
 		if e.Body == "" {
 			err = q.DeleteEvent(ctx, e)
 		} else {
@@ -147,5 +156,5 @@ func saveUpdate(db *sql.DB, id string, u *pb.Update) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }

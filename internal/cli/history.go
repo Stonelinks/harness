@@ -15,6 +15,8 @@ import (
 	pb "github.com/Stonelinks/harness/harness/v1"
 	"github.com/Stonelinks/harness/internal/store"
 	"github.com/google/uuid"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 type sessionLaunch struct {
@@ -137,7 +139,7 @@ func (m Manifest) Resume(id, prompt string, safe, chrome bool, systemPrompt stri
 		return 1, err
 	}
 	record := &r
-	r.invocation, err = startInvocation(db, r.Session, "resume", true)
+	r.invocation, err = startInvocation(ctx, db, r.Session, "resume", true)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "harness: history:", err)
 	} else {
@@ -237,7 +239,7 @@ func (r *sessionLaunch) open(dir, kind string) (*sql.DB, error) {
 	if r.Id == "" {
 		r.Id = uuid.NewString()
 	}
-	r.invocation, err = startInvocation(db, r.Session, kind, r.resumed)
+	r.invocation, err = startInvocation(context.Background(), db, r.Session, kind, r.resumed)
 	if err != nil {
 		_ = db.Close()
 		return nil, err
@@ -245,9 +247,23 @@ func (r *sessionLaunch) open(dir, kind string) (*sql.DB, error) {
 	return db, nil
 }
 
-func startInvocation(db *sql.DB, session *pb.Session, kind string, resumed bool) (int64, error) {
-	ctx := context.Background()
+// Retry only BEGIN IMMEDIATE. With the store's five-second busy timeout,
+// two attempts plus backoff take about ten seconds within the caller's deadline.
+func beginHistoryTx(ctx context.Context, db *sql.DB) (*sql.Tx, error) {
 	tx, err := db.BeginTx(ctx, nil)
+	if busy, ok := errors.AsType[*sqlite.Error](err); !ok || busy.Code()&0xff != sqlite3.SQLITE_BUSY {
+		return tx, err
+	}
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(100 * time.Millisecond):
+		return db.BeginTx(ctx, nil)
+	}
+}
+
+func startInvocation(ctx context.Context, db *sql.DB, session *pb.Session, kind string, resumed bool) (int64, error) {
+	tx, err := beginHistoryTx(ctx, db)
 	if err != nil {
 		return 0, err
 	}
@@ -270,8 +286,15 @@ func insertInvocation(ctx context.Context, tx *sql.Tx, session *pb.Session, kind
 }
 
 func finishInvocation(db *sql.DB, id int64, outcome string, code *int64) {
+	ctx := context.Background()
+	if outcome == "cancelled" || outcome == "timed_out" {
+		// Give cancellation a chance to reach history without another full busy wait.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 500*time.Millisecond)
+		defer cancel()
+	}
 	now := time.Now().UnixMilli()
-	err := store.New(db).FinishInvocation(context.Background(), &pb.Invocation{Id: id, FinishedAt: &now, Outcome: &outcome, ExitCode: code})
+	err := store.New(db).FinishInvocation(ctx, &pb.Invocation{Id: id, FinishedAt: &now, Outcome: &outcome, ExitCode: code})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "harness: history:", err)
 	}

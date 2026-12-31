@@ -22,8 +22,6 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/proto"
-	"modernc.org/sqlite"
-	sqlite3 "modernc.org/sqlite/lib"
 )
 
 // IsNative checks the original launch, independent of subsequent resume attempts.
@@ -143,11 +141,7 @@ func (r *nativeReceiver) Open(ctx context.Context, req *pb.NativeStart) (*pb.Nat
 		ctx, cancel = context.WithDeadline(ctx, r.deadline)
 		defer cancel()
 	}
-	// Retry only BEGIN IMMEDIATE. Two five-second busy waits fit the 15s Open RPC.
-	tx, err := r.db.BeginTx(ctx, nil)
-	if busy, ok := errors.AsType[*sqlite.Error](err); ok && busy.Code()&0xff == sqlite3.SQLITE_BUSY {
-		tx, err = r.db.BeginTx(ctx, nil)
-	}
+	tx, err := beginHistoryTx(ctx, r.db)
 	if err != nil {
 		return nil, err
 	}
@@ -348,7 +342,7 @@ func (r *sessionLaunch) runCallback(c *Cmd, tui bool, prompt, path string) (code
 	defer func() { _ = conn.Close() }()
 	r.callback = pb.NewNativeClient(conn)
 	r.Updated = time.Now().UnixMilli()
-	r.invocation, err = startInvocation(db, r.Session, r.nativeKind(tui), r.resumed)
+	r.invocation, err = startInvocation(ctx, db, r.Session, r.nativeKind(tui), r.resumed)
 	if err != nil {
 		return 1, err
 	}

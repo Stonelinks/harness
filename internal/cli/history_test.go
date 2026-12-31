@@ -660,7 +660,7 @@ func TestACPInterleavedMessages(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := saveUpdate(db, "s", s.update(payload)); err != nil {
+		if err := saveUpdate(t.Context(), db, "s", s.update(payload)); err != nil {
 			t.Fatal(err)
 		}
 	}

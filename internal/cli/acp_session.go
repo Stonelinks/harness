@@ -35,7 +35,7 @@ type RecordedSession struct {
 
 	mu           sync.Mutex
 	turn         *acpEvents // the prompt in flight, or nil
-	base         store.NextSeqsRow
+	turnCtx      context.Context
 	fingerprints map[int][]imageFingerprint
 }
 
@@ -144,7 +144,7 @@ func (s *RecordedSession) PromptWithImages(ctx context.Context, text string, ima
 	}
 	defer func() {
 		s.mu.Lock()
-		s.turn = nil
+		s.turn, s.turnCtx = nil, nil
 		s.mu.Unlock()
 		finishInvocation(s.db, invocation, acpOutcome(turn.StopReason, err, ctx.Err()), nil)
 	}()
@@ -158,8 +158,14 @@ func (s *RecordedSession) begin(ctx context.Context, text string, images []harne
 	if s.turn != nil {
 		return 0, errors.New("ACP session already has a prompt in progress")
 	}
-	q := store.New(s.db)
-	err := q.GetSession(ctx, &pb.Session{Id: s.id})
+	// Commit the invocation with its prompt so a failed save leaves neither.
+	tx, err := beginHistoryTx(ctx, s.db)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	q := store.New(tx)
+	err = q.GetSession(ctx, &pb.Session{Id: s.id})
 	resumed := err == nil
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return 0, err
@@ -169,7 +175,7 @@ func (s *RecordedSession) begin(ctx context.Context, text string, images []harne
 		session.Title, session.TitleSource = s.title, titleExplicit
 	}
 	session.Id, session.Updated = s.id, time.Now().UnixMilli()
-	invocation, err := startInvocation(s.db, session, "acp", resumed)
+	invocation, err := insertInvocation(ctx, tx, session, "acp", resumed)
 	if err != nil {
 		return 0, err
 	}
@@ -177,15 +183,17 @@ func (s *RecordedSession) begin(ctx context.Context, text string, images []harne
 	if err != nil {
 		return 0, err
 	}
-	h := &acpEvents{session: s.id, systemPrompt: s.opts.SystemPrompt}
+	h := &acpEvents{session: s.id, systemPrompt: s.opts.SystemPrompt, next: base.Event, rawSeq: base.Trace}
 	u := &pb.Update{Native: s.ID, Replace: []*pb.Event{h.event(h.sequence(), "user", text)}}
-	s.turn, s.base = h, base
+	if err := writeUpdate(ctx, q, s.id, u); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	s.turn, s.turnCtx = h, ctx
 	for _, image := range images {
 		s.rememberImage(image.Data)
-	}
-	if err := s.save(u); err != nil {
-		s.turn = nil
-		return 0, err
 	}
 	return invocation, nil
 }
@@ -219,7 +227,7 @@ func (s *RecordedSession) record(raw json.RawMessage) error {
 		}
 		if u := (&acpEvents{systemPrompt: s.opts.SystemPrompt}).update(raw); u != nil && u.Title != "" {
 			// Optional metadata should never cancel an idle agent.
-			_ = saveUpdate(s.db, s.id, &pb.Update{Title: u.Title})
+			_ = saveUpdate(context.Background(), s.db, s.id, &pb.Update{Title: u.Title})
 		}
 		return nil
 	}
@@ -227,25 +235,9 @@ func (s *RecordedSession) record(raw json.RawMessage) error {
 		if len(s.fingerprints) > 0 {
 			u.Title = ""
 		}
-		return s.save(u)
+		return saveUpdate(s.turnCtx, s.db, s.id, u)
 	}
 	return nil
-}
-
-// save numbers u after the session's saved events, as recordTurn does.
-func (s *RecordedSession) save(u *pb.Update) error {
-	if u.Append != nil {
-		u.Append.Seq += s.base.Event
-	}
-	for _, e := range u.Replace {
-		if e != nil {
-			e.Seq += s.base.Event
-		}
-	}
-	if u.Trace != nil {
-		u.Trace.Seq += s.base.Trace
-	}
-	return saveUpdate(s.db, s.id, u)
 }
 
 // Scrub decoded values so escaped JSON is covered without changing field names.

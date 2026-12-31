@@ -409,12 +409,12 @@ func TestNativeCallbackDisconnect(t *testing.T) {
 	}
 	db := testHistoryDB(t)
 	acp := &pb.Session{Id: uuid.NewString(), Host: "box", Provider: harness.Claude}
-	if _, err := startInvocation(db, acp, "acp", false); err != nil {
+	if _, err := startInvocation(t.Context(), db, acp, "acp", false); err != nil {
 		t.Fatal(err)
 	}
 	// A failed attempt to reopen an ACP record in a native TUI must
 	// leave the original permission policy and transport intact.
-	attempt, err := startInvocation(db, acp, "resume", true)
+	attempt, err := startInvocation(t.Context(), db, acp, "resume", true)
 	if err != nil {
 		t.Fatal(err)
 	}
