@@ -58,6 +58,8 @@ These limits apply to filesystem writes by the provider and its children. The wo
 
 A worker can still exit successfully after the provider denied an action. Inspect the actual changes and check results. Keep the same permission scope when handing unfinished work to another provider.
 
+On macOS, the file guard can block pseudoterminal (PTY) creation even with `--workspace-write`. If `TestRelay` reports “operation not permitted”, keep the worker’s restrictions in place and have an authorized coordinator run `go test -race -count=1 -run '^TestRelay$' .` on the host. System Git can also report an `xcrun` cache write denial when reading the checkout. Check Git’s exit status and output to see whether the read succeeded.
+
 - **Claude Code** (`claude -p`) can deny commands and file writes that need approval.
 - **Codex** (`codex exec`) supports explicitly named text-only tasks with `--safe`. Its local sandbox cannot start inside the file guard on tested macOS and Linux systems. Safe automatic selection skips it. A request for `--workspace-write` with Codex fails before launch. Include any relevant non-sensitive excerpts in the prompt. The private profile preserves approval and shell-environment restrictions and rejects unsupported permission profiles or custom approval reviewers.
 - **Kimi** (`kimi -p`) has been able to edit workspace files and run local checks without prompting in tested configurations.

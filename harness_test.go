@@ -626,7 +626,7 @@ func TestRelay(t *testing.T) {
 	cmd := exec.Command("/bin/sh", "-c", `printf 'booting\n'; sleep 0.2; printf 'context: 3%%\n'; read line; printf 'got<%s>\n' "$line"`)
 	ptmx, err := pty.Start(cmd)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("start prompt relay in a PTY (a sandbox may block terminal access): %v", err)
 	}
 	defer func() { _ = ptmx.Close() }()
 	var out bytes.Buffer
@@ -642,7 +642,7 @@ func TestRelay(t *testing.T) {
 	cmd = exec.Command("/bin/sh", "-c", "sleep 30")
 	ptmx2, err := pty.Start(cmd)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("start relay timeout test in a PTY (a sandbox may block terminal access): %v", err)
 	}
 	defer func() { _ = ptmx2.Close() }()
 	err = relay(ptmx2, &out, "x", 200*time.Millisecond, func() { _ = cmd.Process.Kill() })
