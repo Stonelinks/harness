@@ -631,6 +631,13 @@ func runHere(f execFlags, id, path string, stdout, stderr io.Writer) error {
 		return err
 	}
 	tui := f.tui || t.prompt == ""
+	if dir == "" && f.scope(tui) == cli.ReadOnly {
+		// os.Getwd can return a symlink from PWD, such as /tmp on macOS.
+		dir, err = syscall.Getwd()
+		if err != nil {
+			return os.NewSyscallError("getwd", err)
+		}
+	}
 	if id != "" && tui != term.IsTerminal(int(os.Stdin.Fd())) {
 		return usageErr("remote provider selection disagrees with SSH terminal mode")
 	}

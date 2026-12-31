@@ -55,6 +55,10 @@ func TestRandomSafeWarning(t *testing.T) {
 		os.Exit(0)
 	}
 	home, work := t.TempDir(), t.TempDir()
+	alias := filepath.Join(home, "work")
+	if err := os.Symlink(work, alias); err != nil {
+		t.Fatal(err)
+	}
 	const registry = `{"harnesses":[{"id":"claude","models":[{"id":"test-model"}],"tiers":{"easy":{},"medium":{"model":"test-model"},"hard":{},"max":{}}}]}`
 	file := filepath.Join(home, "registry.json")
 	if err := os.WriteFile(file, []byte(registry), 0o600); err != nil {
@@ -70,12 +74,13 @@ fi
 	if err := os.WriteFile(filepath.Join(home, "claude"), []byte(stub), 0o700); err != nil { //nolint:gosec // test provider
 		t.Fatal(err)
 	}
+	pwd := work
 	invoke := func(want, notice string, args ...string) {
 		t.Helper()
 		flags := append([]string{"-test.run=^TestRandomSafeWarning$", "--", "run"}, args...)
 		cmd := exec.CommandContext(t.Context(), os.Args[0], flags...) //nolint:gosec // re-execing test binary
 		cmd.Dir = work
-		cmd.Env = []string{"HOME=" + home, "PATH=" + home, "HARNESS_PATH_CLIS=1", "HARNESS_TEST_RANDOM_SAFE=1",
+		cmd.Env = []string{"HOME=" + home, "PWD=" + pwd, "PATH=" + home, "HARNESS_PATH_CLIS=1", "HARNESS_TEST_RANDOM_SAFE=1",
 			harness.RegistryEnv + "=" + file, cli.GRPCAddrEnv + "=unix:" + filepath.Join(home, "unused"), cli.HistoryEnv + "=off"}
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
@@ -96,6 +101,9 @@ fi
 	for range 3 {
 		invoke("unchanged", "claude at random. Checkout is read-only", "--safe", "medium", prompt)
 	}
+	pwd = alias
+	invoke("unchanged", "claude at random. Checkout is read-only", "--safe", "medium", prompt)
+	pwd = work
 	invoke("unchanged", "claude. Checkout is read-only", "--safe", "claude", "medium", prompt)
 	invoke("unchanged", "claude. Checkout is read-only", "--safe", "test-model", prompt)
 	if _, err := os.Stat(filepath.Join(work, "result.txt")); !os.IsNotExist(err) {
