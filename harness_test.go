@@ -67,6 +67,13 @@ func TestEmbedded(t *testing.T) {
 	if r.Revision == "" || len(r.Harnesses) != 4 {
 		t.Fatalf("embedded registry: revision %q, %d harnesses", r.Revision, len(r.Harnesses))
 	}
+	agy, err := r.Harness(Antigravity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(agy.Models) == 0 || agy.Models[0].ID != "gemini-helium-medium" {
+		t.Errorf("expected gemini-helium-medium first, got %v", agy.Models)
+	}
 	for _, id := range []string{Claude, Codex, Kimi, Antigravity} {
 
 		for _, tier := range Tiers {
@@ -98,7 +105,13 @@ func TestResolve(t *testing.T) {
 		{"codex", "opus", Resolution{"codex", "hard", "gpt-6.3-astra", "high", ""}, ""},
 		{"codex", "gpt-6-luna", Resolution{"codex", "", "gpt-6-luna", "", ""}, ""},
 		{"kimi", "medium", Resolution{"kimi", "medium", "", "low", ""}, ""},
+		{"agy", "easy", Resolution{"antigravity", "easy", "gemini-helium-low", "", ""}, ""},
+		{"agy", "medium", Resolution{"antigravity", "medium", "gemini-4-carbon-medium", "", ""}, ""},
+		{"agy", "hard", Resolution{"antigravity", "hard", "gemini-4-neon-high", "", ""}, ""},
 		{"agy", "max", Resolution{"antigravity", "max", "gemini-4-neon-xhigh", "", ""}, ""},
+		{"agy", "gemini-helium-medium", Resolution{"antigravity", "", "gemini-helium-medium", "", ""}, ""},
+		{"agy", "gemini-3.8-flash-medium", Resolution{"antigravity", "", "gemini-3.8-flash-medium", "", ""}, ""},
+		{"agy", "gemini-3.8-flash-low", Resolution{"antigravity", "", "gemini-3.8-flash-low", "", ""}, ""},
 		{"claude", "gpt-6-luna", Resolution{}, "is not a tier"},
 		{"nope", "easy", Resolution{}, "unknown harness"},
 	}

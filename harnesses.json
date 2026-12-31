@@ -1,5 +1,5 @@
 {
-  "_revision": "5f70a8524696",
+  "_revision": "61f16630ec18",
   "harnesses": [
     {
       "id": "claude",
@@ -134,6 +134,9 @@
       "id": "antigravity",
       "label": "Antigravity",
       "models": [
+        {
+          "id": "gemini-helium-medium"
+        },
         {
           "id": "gemini-3.8-flash-medium"
         },
