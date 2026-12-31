@@ -45,11 +45,13 @@ type ACPSessionOptions struct {
 	SystemPrompt        string
 	SystemPromptReplace bool
 
-	// Callbacks run in wire order. They may send Cancel, but must not wait
-	// for another reply or close the session from inside a callback. They can
-	// run before OpenACPSession returns: a session's updates are delivered from
-	// the agent's reply to session/new or session/resume on. Earlier ones, such
-	// as history an agent replays while it resumes, are dropped.
+	// Update, permission and notification callbacks run in wire order. Elicitation
+	// callbacks may overlap them so later requests and updates can still be served.
+	// They may send Cancel, but must not wait for another reply or close the
+	// session from inside a callback. Update callbacks can run before
+	// OpenACPSession returns: a session's updates are delivered from the agent's
+	// reply to session/new or session/resume on. Earlier ones, such as history an
+	// agent replays while it resumes, are dropped.
 	OnUpdate func(acp.SessionUpdate)
 	// OnRawUpdate sees the original session/update params, including unknown
 	// update types and provider fields. An error ends the session.
@@ -64,6 +66,13 @@ type ACPSessionOptions struct {
 	// call ID or options, and denies one for another session, without asking.
 	// Everything else in the params is unchecked.
 	RequestPermissionRaw func(context.Context, json.RawMessage) acp.RequestPermissionOutcome
+	// RequestElicitation answers an active prompt's session-scoped form request.
+	// Its context ends when the prompt ends or is canceled, or the session ends.
+	RequestElicitation func(context.Context, acp.CreateElicitationRequest) acp.CreateElicitationResponse
+	// RequestElicitationRaw takes precedence over RequestElicitation and receives
+	// the original request params, including _meta and unknown fields. Requests
+	// are still decoded and checked for form mode and the active session.
+	RequestElicitationRaw func(context.Context, json.RawMessage) acp.CreateElicitationResponse
 	// OnNotification sees each notification other than session/update, such
 	// as provider extensions, unfiltered by session. An error ends the session.
 	OnNotification func(method string, params json.RawMessage) error
@@ -98,6 +107,11 @@ type ACPSession struct {
 	preamble string           // the system prompt, until a first prompt carries it
 	conn     *wire.Conn
 	done     chan struct{}
+
+	elicitationWG     sync.WaitGroup
+	elicitationMu     sync.Mutex
+	elicitationCtx    context.Context
+	cancelElicitation context.CancelCauseFunc
 
 	settings  map[acp.SessionConfigOptionCategory]*setting // the map is fixed at open
 	currentMu sync.Mutex                                   // guards each setting's current; callbacks may take it
@@ -173,6 +187,17 @@ func openACPSession(ctx context.Context, opts ACPSessionOptions, observer *ACPOb
 	if opts.Chrome && (opts.Harness != Claude || remote) {
 		return nil, errors.New("chrome is only supported for local Claude sessions")
 	}
+	if opts.RequestElicitation != nil || opts.RequestElicitationRaw != nil {
+		caps := opts.ClientCapabilities
+		elicitation, _ := caps["elicitation"].(map[string]any)
+		if elicitation["form"] == nil {
+			caps, err = setMeta(caps, map[string]any{}, "elicitation", "form")
+		}
+		if err != nil {
+			return nil, fmt.Errorf("ClientCapabilities: %w", err)
+		}
+		opts.ClientCapabilities = caps
+	}
 	meta := maps.Clone(opts.Meta)
 	if opts.Chrome {
 		if meta, err = setMeta(meta, nil, "claudeCode", "options", "extraArgs", "chrome"); err != nil {
@@ -218,6 +243,8 @@ func openACPSession(ctx context.Context, opts ACPSessionOptions, observer *ACPOb
 	go func() {
 		defer close(s.done)
 		_ = conn.Serve(rw, wire.MaxLine, s.update, s.request)
+		s.endElicitation(wire.ErrClosed)
+		s.elicitationWG.Wait()
 	}()
 	s.InitializeResult, err = conn.Initialize(ctx, "harness", opts.ClientCapabilities)
 	if err == nil {
@@ -522,6 +549,11 @@ func (s *ACPSession) PromptWithImages(ctx context.Context, text string, images [
 		}
 	}
 	s.text = &buf
+	if s.opts.RequestElicitation != nil || s.opts.RequestElicitationRaw != nil {
+		s.elicitationMu.Lock()
+		s.elicitationCtx, s.cancelElicitation = context.WithCancelCause(s.ctx)
+		s.elicitationMu.Unlock()
+	}
 	preamble := s.preamble
 	if preamble != "" {
 		text = preamble + "\n\n" + text
@@ -538,6 +570,7 @@ func (s *ACPSession) PromptWithImages(ctx context.Context, text string, images [
 			err = &wire.Error{Code: rpc.Code, Message: "image prompt failed"}
 		}
 	}
+	s.endElicitation(context.Canceled)
 	s.mu.Lock()
 	if err == nil {
 		s.preamble = "" // a rejected turn keeps it for the retry
@@ -580,6 +613,11 @@ func (s *ACPSession) Steer(ctx context.Context, text string) (string, error) {
 
 // Cancel asks the provider to stop the active turn. Prompt receives its reply.
 func (s *ACPSession) Cancel() error {
+	s.elicitationMu.Lock()
+	if s.cancelElicitation != nil {
+		s.cancelElicitation(context.Canceled)
+	}
+	s.elicitationMu.Unlock()
 	if err := context.Cause(s.ctx); err != nil {
 		return err
 	}
@@ -601,7 +639,9 @@ func (s *ACPSession) Close() error {
 	s.mu.Lock() // release callbacks after the last in-flight handler
 	s.opts.OnUpdate, s.opts.OnRawUpdate, s.opts.OnNotification, s.observer = nil, nil, nil, nil
 	s.opts.RequestPermission, s.opts.RequestPermissionRaw = nil, nil
+	s.opts.RequestElicitation, s.opts.RequestElicitationRaw = nil, nil
 	s.mu.Unlock()
+	s.elicitationWG.Wait()
 	return err
 }
 
@@ -654,6 +694,9 @@ func (s *ACPSession) update(method string, raw json.RawMessage) {
 }
 
 func (s *ACPSession) request(method string, raw json.RawMessage) (any, *wire.Error) {
+	if method == acp.ClientMethodElicitationCreate {
+		return s.requestElicitation(raw)
+	}
 	if method != acp.ClientMethodSessionRequestPermission {
 		return nil, wire.MethodNotFound(method)
 	}

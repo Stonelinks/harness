@@ -277,6 +277,9 @@ type ACPRequest struct {
 	Approve func(command string) bool
 	// RequestPermission takes precedence over Approve. See ACPSessionOptions.
 	RequestPermission func(context.Context, acp.RequestPermissionRequest) acp.RequestPermissionOutcome
+	// RequestElicitation and RequestElicitationRaw: see ACPSessionOptions.
+	RequestElicitation    func(context.Context, acp.CreateElicitationRequest) acp.CreateElicitationResponse
+	RequestElicitationRaw func(context.Context, json.RawMessage) acp.CreateElicitationResponse
 	// OnUpdate, when set, sees each of the session's updates as it arrives.
 	OnUpdate func(acp.SessionUpdate)
 	// Meta, ClientCapabilities and PermissionMode: see ACPSessionOptions.
@@ -329,6 +332,7 @@ func driveACPTurn(ctx context.Context, req ACPRequest, observer ACPObserver) (AC
 		MCP: req.MCP, Chrome: req.Chrome, ResumeID: req.ResumeID, OnUpdate: req.OnUpdate, OnRawUpdate: observer.Update,
 		Meta: req.Meta, ClientCapabilities: req.ClientCapabilities, PermissionMode: req.PermissionMode,
 		SystemPrompt: req.SystemPrompt, SystemPromptReplace: req.SystemPromptReplace,
+		RequestElicitation: req.RequestElicitation, RequestElicitationRaw: req.RequestElicitationRaw,
 	}
 	if req.RequestPermission != nil {
 		opts.RequestPermission = req.RequestPermission

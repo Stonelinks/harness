@@ -38,6 +38,10 @@ func MethodNotFound(method string) *Error {
 	return &Error{Code: -32601, Message: "method not found: " + method}
 }
 
+// DeferredResponse is returned by a request handler to keep serving messages
+// while its response is pending. Only its result is written asynchronously.
+type DeferredResponse func() (any, *Error)
+
 type frame struct {
 	JSONRPC string          `json:"jsonrpc"`
 	ID      json.RawMessage `json:"id,omitempty"`
@@ -75,7 +79,8 @@ func NewConn(w io.Writer) *Conn {
 }
 
 // Serve reads r to EOF. Run it once per connection. Both handlers run in wire
-// order, before subsequent replies, so they must not wait for a Call on c.
+// order, before subsequent replies, so they must not wait for a Call on c. A
+// DeferredResponse is the exception: its function runs while Serve continues.
 // A nil notify ignores notifications. A nil request rejects incoming requests.
 // maxLine counts bytes excluding the line ending and defaults to MaxLine if <= 0.
 func (c *Conn) Serve(r io.Reader, maxLine int, notify func(string, json.RawMessage), request func(string, json.RawMessage) (any, *Error)) (err error) {
@@ -141,15 +146,27 @@ func (c *Conn) answer(f frame, request func(string, json.RawMessage) (any, *Erro
 		out.Error = &Error{Code: -32602, Message: "invalid request params"}
 	default:
 		result, rpcErr := request(f.Method, f.Params)
-		out.Error = rpcErr
-		if rpcErr == nil {
-			var err error
-			if out.Result, err = json.Marshal(result); err != nil {
-				out.Error = &Error{Code: -32603, Message: err.Error()}
-			}
+		if deferred, ok := result.(DeferredResponse); ok && rpcErr == nil {
+			go func() {
+				result, rpcErr := deferred()
+				_ = c.write(context.Background(), responseFrame(f.ID, result, rpcErr))
+			}()
+			return nil
 		}
+		out = responseFrame(f.ID, result, rpcErr)
 	}
 	return c.write(context.Background(), out)
+}
+
+func responseFrame(id json.RawMessage, result any, rpcErr *Error) frame {
+	out := frame{JSONRPC: "2.0", ID: id, Error: rpcErr}
+	if rpcErr == nil {
+		var err error
+		if out.Result, err = json.Marshal(result); err != nil {
+			out.Error = &Error{Code: -32603, Message: err.Error()}
+		}
+	}
+	return out
 }
 
 func (c *Conn) deliver(id int64, rep reply) {

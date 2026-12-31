@@ -113,6 +113,39 @@ func TestNotificationsAndAgentRequests(t *testing.T) {
 	}
 }
 
+func TestDeferredResponseKeepsServing(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
+	_, a, _ := connect(t, nil, func(method string, _ json.RawMessage) (any, *Error) {
+		if method == "wait" {
+			return DeferredResponse(func() (any, *Error) {
+				close(started)
+				<-release
+				return map[string]string{"answer": "ready"}, nil
+			}), nil
+		}
+		return map[string]string{"method": method}, nil
+	})
+	go func() {
+		a.write(`{"jsonrpc":"2.0","id":1,"method":"wait","params":{}}`)
+		a.write(`{"jsonrpc":"2.0","id":2,"method":"next","params":{}}`)
+	}()
+	<-started
+	if r := a.read(t); r["id"] != float64(2) || r["result"].(map[string]any)["method"] != "next" {
+		t.Fatalf("synchronous reply = %v", r)
+	}
+	close(release)
+	if r := a.read(t); r["id"] != float64(1) || r["result"].(map[string]any)["answer"] != "ready" {
+		t.Fatalf("deferred reply = %v", r)
+	}
+}
+
 func TestCallFailsWhenTheAgentGoesAway(t *testing.T) {
 	c, a, closeAgent := connect(t, nil, nil)
 	done := make(chan error, 1)
