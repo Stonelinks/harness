@@ -228,6 +228,13 @@ func (c *Conn) Call(ctx context.Context, method string, params, result any) erro
 	return c.call(ctx, method, params, result, nil)
 }
 
+// CallFunc runs onSuccess on the read loop before the next message. Like a
+// notification handler, it must not wait for another reply. It can outlive a
+// canceled call.
+func (c *Conn) CallFunc(ctx context.Context, method string, params any, onSuccess func(json.RawMessage)) error {
+	return c.call(ctx, method, params, nil, onSuccess)
+}
+
 func (c *Conn) call(ctx context.Context, method string, params, result any, onSuccess func(json.RawMessage)) error {
 	if err := ctx.Err(); err != nil {
 		return err
