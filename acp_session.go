@@ -54,6 +54,8 @@ type ACPSessionOptions struct {
 	OnUpdate func(acp.SessionUpdate)
 	// OnSettings receives a detached snapshot at open and after each change.
 	OnSettings func(ACPSettings)
+	// OnCommandsChanged receives each replacement list, including empty ones.
+	OnCommandsChanged func([]SessionCommand)
 	// OnRawUpdate sees the original session/update params, including unknown
 	// update types and provider fields. An error ends the session.
 	OnRawUpdate func(json.RawMessage) error
@@ -114,7 +116,8 @@ type ACPSession struct {
 	elicitationCtx    context.Context
 	cancelElicitation context.CancelCauseFunc
 
-	currentMu   sync.Mutex // callbacks may read settings and beforePlan
+	currentMu   sync.Mutex // callbacks may read settings, beforePlan and commands
+	commands    []SessionCommand
 	settings    ACPSettings
 	beforePlan  string
 	modeUpdates uint64 // guarded by mu, even a same-value update overrides a legacy setter
@@ -512,6 +515,7 @@ func (s *ACPSession) Close() error {
 	s.mu.Lock() // release callbacks after the last in-flight handler
 	s.opts.OnUpdate, s.opts.OnRawUpdate, s.opts.OnNotification, s.observer = nil, nil, nil, nil
 	s.opts.OnSettings = nil
+	s.opts.OnCommandsChanged = nil
 	s.opts.RequestPermission, s.opts.RequestPermissionRaw = nil, nil
 	s.opts.RequestElicitation, s.opts.RequestElicitationRaw = nil, nil
 	s.mu.Unlock()
@@ -560,6 +564,9 @@ func (s *ACPSession) update(method string, raw json.RawMessage) {
 	}
 	if c := n.Update.ConfigOptionUpdate; c != nil {
 		s.changeSettings(func(a *ACPSettings) { a.merge(c.ConfigOptions) })
+	}
+	if c := n.Update.AvailableCommandsUpdate; c != nil {
+		s.replaceCommands(c.AvailableCommands)
 	}
 	if s.opts.OnUpdate != nil {
 		s.opts.OnUpdate(n.Update)
