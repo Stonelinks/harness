@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -10,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Stonelinks/harness"
 	"github.com/Stonelinks/harness/internal/cli"
@@ -311,6 +314,88 @@ func TestProjectManifestRejections(t *testing.T) {
 		if err := run(args, &out, &out); err == nil || !strings.Contains(err.Error(), "manifest") {
 			t.Errorf("%q: %v", args, err)
 		}
+	}
+}
+
+func TestAgentDiscovery(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv(harness.RegistryEnv, "")
+	file, log := filepath.Join(home, "agents.json"), filepath.Join(home, "requests")
+	t.Setenv(harness.AgentsEnv, file)
+	t.Setenv("REQUESTS", log)
+	const script = `
+: >> "$REQUESTS"
+echo "$0" >&2
+while IFS= read -r line; do
+  echo "$line" >> "$REQUESTS"
+  echo "$RESPONSE"
+done`
+	reg := harness.Registry{Agents: []harness.Agent{
+		{ID: "desk-bot", ACP: []string{"/bin/sh", "-c", script, "private-arg"}},
+		{ID: "missing", ACP: []string{filepath.Join(home, "absent")}},
+	}}
+	data, err := json.Marshal(reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	invoke := func(args ...string) error {
+		t.Helper()
+		out.Reset()
+		err := run(args, &out, &out)
+		for _, private := range []string{home, "/bin/sh", "private-arg", "REQUESTS"} {
+			if strings.Contains(out.String(), private) || (err != nil && strings.Contains(err.Error(), private)) {
+				t.Fatalf("%q exposed private data", args)
+			}
+		}
+		return err
+	}
+	if err := invoke("tiers"); err != nil || !strings.Contains(out.String(), `"desk-bot"  ACP "sh"`) {
+		t.Fatalf("tiers: %v\n%s", err, &out)
+	}
+	if err := invoke("skill"); err != nil || strings.Contains(out.String(), "desk-bot") {
+		t.Fatalf("local agent in shared skill or skill error: %v", err)
+	}
+	if err := invoke("resolve", "desk-bot", "easy"); err != nil || !json.Valid(out.Bytes()) {
+		t.Fatalf("resolve: %v\n%s", err, &out)
+	}
+	for _, want := range []string{`"harness": "desk-bot"`, `"tier": "easy"`, `"model": null`, `"effort": null`, `ACP \"sh\"`, "tier ignored", "3 arguments hidden"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("resolve missing %s: %s", want, &out)
+		}
+	}
+	for _, args := range [][]string{{"resolve", "desk-bot", "unknown"}, {"check", "desk-bot", "--tier", "easy"}, {"check", "desk-bot", "missing"}, {"check", "missing"}} {
+		if invoke(args...) == nil {
+			t.Errorf("accepted %q", args)
+		}
+	}
+	if _, err := os.Stat(log); !os.IsNotExist(err) {
+		t.Fatal("discovery started the agent")
+	}
+	t.Setenv("RESPONSE", `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}`)
+	if err := invoke("check", "desk-bot"); err != nil || !strings.Contains(out.String(), "PASS") {
+		t.Fatalf("check: %v\n%s", err, &out)
+	}
+	var request struct{ Method string }
+	data, err = os.ReadFile(log) //nolint:gosec // temporary test log
+	if err != nil || json.Unmarshal(data, &request) != nil || request.Method != "initialize" {
+		t.Fatalf("expected only initialize, got %s, %v", data, err)
+	}
+	for _, reply := range []string{`{"id":1,"result":null}`, `{"id":1,"result":{"protocolVersion":2}}`, `{"id":1,"error":{"code":-1,"message":"private-arg"}}`} {
+		t.Setenv("RESPONSE", reply)
+		if invoke("check", "desk-bot") == nil {
+			t.Errorf("accepted %s", reply)
+		}
+	}
+	t.Setenv("RESPONSE", "")
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	if err := checkAgent(ctx, reg.Agent("desk-bot")); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("unresponsive agent: %v", err)
 	}
 }
 

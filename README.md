@@ -131,7 +131,9 @@ Anything that serves ACP on its standard streams can be driven like a harness: a
 { "agents": [{ "id": "helpdesk", "label": "Helpdesk bot", "acp": ["helpdesk-acp", "--team", "support"] }] }
 ```
 
-`harness helpdesk "Is the VPN down?"` then runs one turn and records it, `harness --continue <session> "And now?"` continues it, and `harness delegate helpdesk "…"` reaches it from another agent. An agent chooses its own model, so a tier is accepted and ignored, and it has no TUI. It is left out of `harness tiers`, `harness check` and the random pick. Delegation goes through the daemon, which knows the agents only when it was started with the same `HARNESS_AGENTS`. On a remote machine the agent's command has to be installed there. In Go, `Registry.Agent`, `Registry.Resolve` and `ACPCommand` treat an agent's id like a harness id, so `ACPPrompt` and `OpenACPSession` take it unchanged.
+`harness tiers` lists configured agents separately. `harness resolve helpdesk easy` shows the ACP executable and explains that the agent chooses its own model and ignores the tier. Both commands hide paths and arguments and leave the agent stopped. `harness check helpdesk` starts the configured command, checks for an ACP version 1 `initialize` reply within ten seconds, then closes the connection without opening a session or sending a prompt. Only use trusted agent commands. The default check and random pick skip agents.
+
+`harness helpdesk "Is the VPN down?"` runs one turn and records it, `harness --continue <session> "And now?"` continues it, and `harness delegate helpdesk "…"` reaches it from another agent. An agent has no TUI. Delegation goes through the daemon, which knows the agents only when it was started with the same `HARNESS_AGENTS`. On a remote machine the agent's command has to be installed there. In Go, `Registry.Agent`, `Registry.Resolve` and `ACPCommand` treat an agent's id like a harness id, so `ACPPrompt` and `OpenACPSession` take it unchanged.
 
 ## Use the Go module
 

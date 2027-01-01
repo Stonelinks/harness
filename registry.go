@@ -29,7 +29,7 @@ const (
 	// and the embedded copy.
 	RegistryEnv = "HARNESS_REGISTRY"
 	// AgentsEnv names a JSON file, {"agents": [...]}, whose agents are added
-	// to whichever registry Load returns.
+	// to whichever registry Load or Refresh returns.
 	AgentsEnv = "HARNESS_AGENTS"
 	// TierEnvPrefix starts the variables that override one tier of one harness,
 	// HARNESS_TIER_<HARNESS>_<TIER>="model [effort]" (a fixed-model harness takes
@@ -184,10 +184,14 @@ func Embedded() *Registry {
 // uses the network.
 func Load(opts LoadOptions) (*Registry, Source, error) {
 	r, src, err := load(opts)
-	if err == nil {
-		err = r.OverrideTiers()
-	}
 	if err != nil {
+		return nil, Source{}, err
+	}
+	return r.withEnvironment(src)
+}
+
+func (r *Registry) withEnvironment(src Source) (*Registry, Source, error) {
+	if err := r.OverrideTiers(); err != nil {
 		return nil, Source{}, err
 	}
 	file := os.Getenv(AgentsEnv)
@@ -265,7 +269,7 @@ func ghAPI(ctx context.Context, arg string) ([]byte, error) {
 }
 
 // Refresh fetches the published registry through `gh api`, writes it to the
-// cache and returns it. Later Loads use that cache.
+// cache and applies the same local overrides as Load only to the result.
 func Refresh(ctx context.Context, opts LoadOptions) (*Registry, Source, error) {
 	repo, path := opts.Repo, opts.Path
 	if repo == "" {
@@ -318,10 +322,7 @@ func Refresh(ctx context.Context, opts LoadOptions) (*Registry, Source, error) {
 	if err := os.WriteFile(cache, out, 0o600); err != nil {
 		return nil, Source{}, err
 	}
-	if err := r.OverrideTiers(); err != nil {
-		return nil, Source{}, err
-	}
-	return r, Source{Origin: "cache", Path: cache, Revision: rev, FetchedAt: now}, nil
+	return r.withEnvironment(Source{Origin: "cache", Path: cache, Revision: rev, FetchedAt: now})
 }
 
 // OverrideTiers applies HARNESS_TIER_<HARNESS>_<TIER> values to r. Use it on

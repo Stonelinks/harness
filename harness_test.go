@@ -515,15 +515,25 @@ func TestLoadAndRefresh(t *testing.T) {
 	write(t, filepath.Join(bin, "gh"), "#!/bin/sh\ncase \"$2\" in\n*commits*) echo '[{\"sha\": \"fedcba9876543210\"}]' ;;\n*) /bin/cat \"${0%/*}/contents.json\" ;;\nesac\n")
 	t.Setenv("PATH", bin)
 
+	agents := filepath.Join(home, "agents.json")
+	write(t, agents, `{"agents":[{"id":"bot","acp":["fake","private-arg"]}]}`)
+	t.Setenv(AgentsEnv, agents)
 	r, src, err := Refresh(context.Background(), opts)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if r.Agent("bot") == nil {
+		t.Fatal("missing local agent after refresh")
+	}
+	if data, err := os.ReadFile(src.Path); err != nil || strings.Contains(string(data), "private-arg") {
+		t.Fatalf("expected cache without local arguments, read error %v", err)
+	}
+	t.Setenv(AgentsEnv, "")
 	if src.Origin != "cache" || src.Revision != "fedcba987654" || r.Harnesses[0].Tiers["easy"].Model != "fresh-model" {
 		t.Errorf("Refresh = %+v", src)
 	}
 	r, src, err = Load(opts)
-	if err != nil || src.Origin != "cache" || src.Revision != "fedcba987654" || r.Harnesses[0].Tiers["easy"].Model != "fresh-model" {
+	if err != nil || src.Origin != "cache" || src.Revision != "fedcba987654" || r.Harnesses[0].Tiers["easy"].Model != "fresh-model" || r.Agent("bot") != nil {
 		t.Errorf("Load after Refresh = %+v, %v", src, err)
 	}
 	if !strings.Contains(src.String(), "cache") {

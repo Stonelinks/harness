@@ -15,10 +15,13 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
+	"time"
 	"unicode/utf8"
 
 	"github.com/Stonelinks/harness"
+	"github.com/Stonelinks/harness/acp"
 	pb "github.com/Stonelinks/harness/harness/v1"
 	"github.com/Stonelinks/harness/internal/cli"
 	"github.com/Stonelinks/harness/internal/sshremote"
@@ -33,9 +36,10 @@ const usage = `harness - one command for every agent CLI, at one tier ladder (ea
   harness history --session <id>                 show delegation links, invocations, and the transcript as JSON
   harness resume [--safe] [--chrome] [--system-prompt-file <path>] <id>
                                                  reopen a native conversation on its original machine
-  harness tiers [--refresh]                      table of every harness x tier, with the registry revision;
+  harness tiers [--refresh]                      registry revision, harness tiers and configured ACP agents
                                                  --refresh fetches the published registry through gh api
   harness resolve <harness> <tier|model>         model + effort + the local command line it maps to
+  harness resolve <agent> <tier>                 show its ACP executable without launching it (tier ignored)
   harness [run] [--on <ssh-destination>] [--dir <path>] [--safe [--workspace-write [--read-only-dir <relative-path>]...]] [--tui] [--chrome] [--system-prompt-file <path>] [--title <text>] [harness] [tier|model] ["prompt"] [-- provider args]
                                                  run the native CLI locally or over SSH with the flags saved by remote setup.
                                                  Relative directories start at the current directory locally or the remote home.
@@ -108,6 +112,7 @@ const usage = `harness - one command for every agent CLI, at one tier ladder (ea
   harness remote stop <ssh-destination> [--force] [-- ssh flags]
                                                  stop that machine's daemon once its running delegations finish, or at
                                                  once with --force
+  harness check <agent>                          start its ACP command and initialize without sending a prompt
   harness check [--harness h,..] [--tier t,..]   one shell probe per unique (harness, model, effort); exit 0 all pass,
                                                  1 any fail, 3 only unverified (reply ok, model/effort not observed)
   harness check --forms [--harness h,..] [--tier t]
@@ -178,7 +183,7 @@ const (
 	historyUsage = "usage: harness history [query]\n       harness history --session <id>"
 	resumeUsage  = "usage: harness resume [--safe] [--chrome] [--system-prompt-file <path>] <id>"
 	tiersUsage   = "usage: harness tiers [--refresh]"
-	resolveUsage = "usage: harness resolve <harness> <tier|model>"
+	resolveUsage = "usage: harness resolve <harness> <tier|model>\n       harness resolve <agent> <tier>"
 	skillUsage   = "usage: harness skill"
 	mcpUsage     = "usage: harness mcp install\n       harness mcp [--safe] [--no-delegate]   (the stdio MCP server agent CLIs start)"
 )
@@ -306,7 +311,18 @@ func cmdTiers(args []string, stdout io.Writer) error {
 	}
 	sayln(stdout, src)
 	sayf(stdout, "%s", table)
+	if len(reg.Agents) > 0 {
+		sayln(stdout, "\nConfigured agents")
+		for _, agent := range reg.Agents {
+			sayf(stdout, "%q  %s\n", agent.ID, agentCommand(agent.ACP))
+		}
+	}
 	return nil
+}
+
+// Paths and arguments can contain private configuration.
+func agentCommand(argv []string) string {
+	return fmt.Sprintf("ACP %q (tier ignored, %d arguments hidden)", filepath.Base(argv[0]), len(argv)-1)
 }
 
 // tierTable is every harness's model and effort at each tier, one row each.
@@ -370,9 +386,14 @@ func cmdResolve(args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	command, err := harness.Describe(res)
-	if err != nil {
-		return err
+	var command string
+	if agent := reg.Agent(res.Harness); agent != nil {
+		command = agentCommand(agent.ACP)
+	} else {
+		command, err = harness.Describe(res)
+		if err != nil {
+			return err
+		}
 	}
 	orNull := func(s string) *string {
 		if s == "" {
@@ -777,6 +798,7 @@ func agentTurn(m cli.Manifest, session *pb.Session, res harness.Resolution, dir,
 }
 
 const checkUsage = `usage: harness check [--harness h,..] [--tier t,..]
+       harness check <agent>
        harness check --forms [--harness h,..] [--tier t]
        harness check --tools --manifest <file> [--harness h,..] [--tier t]`
 
@@ -794,7 +816,7 @@ func cmdCheck(args []string, stdout, stderr io.Writer) error {
 	if tools && !manifest {
 		return usageErr("check --tools needs --manifest <file>: a JSON file naming the MCP servers (and skills) every harness should reach")
 	}
-	if len(pos) != 0 || manifest != tools {
+	if len(pos) > 1 || (len(pos) == 1 && len(flags) != 0) || manifest != tools {
 		return usageErr(checkUsage)
 	}
 	onlyH, err := listValue(flags, "--harness")
@@ -829,6 +851,21 @@ func cmdCheck(args []string, stdout, stderr io.Writer) error {
 	reg, src, err := harness.Load(harness.LoadOptions{})
 	if err != nil {
 		return err
+	}
+	if len(pos) == 1 {
+		agent := reg.Agent(pos[0])
+		if agent == nil {
+			return usageErr("unknown agent %q, see harness tiers", pos[0])
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		if err := checkAgent(ctx, agent); err != nil {
+			return &exit{code: 1, msg: fmt.Sprintf("%q: %v", agent.ID, err)}
+		}
+		sayf(stdout, "PASS\t%q\tACP initialize\n", agent.ID)
+		return nil
 	}
 	for _, h := range onlyH {
 		if _, err := reg.Harness(h); err != nil {
@@ -908,6 +945,35 @@ func cmdCheck(args []string, stdout, stderr io.Writer) error {
 		return &exit{code: 1}
 	case 3:
 		return &exit{code: 3}
+	}
+	return nil
+}
+
+func checkAgent(ctx context.Context, agent *harness.Agent) error {
+	rw, err := (harness.Local{Argv: agent.ACP}).Connect(ctx, agent.ID)
+	if err != nil {
+		return errors.New("could not start ACP command")
+	}
+	conn := acp.NewConn(rw)
+	var reader sync.WaitGroup
+	reader.Go(func() { _ = conn.Serve(rw, 0, nil, nil) })
+	raw, err := conn.Initialize(ctx, "harness", nil)
+	closeErr := rw.Close()
+	reader.Wait()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		return errors.New("ACP initialize failed")
+	}
+	var result struct {
+		ProtocolVersion int `json:"protocolVersion"`
+	}
+	if json.Unmarshal(raw, &result) != nil || result.ProtocolVersion != 1 {
+		return errors.New("expected ACP protocol version 1")
+	}
+	if closeErr != nil {
+		return errors.New("could not stop ACP command")
 	}
 	return nil
 }
